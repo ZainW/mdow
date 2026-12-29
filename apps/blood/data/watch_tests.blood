@@ -1,0 +1,140 @@
+namespace data.watch
+
+priv fn set(paths: [str]) -> Set<str> {
+    let out = Set.new<str>()
+    for p in paths { let _ = out.insert(p.clone()) }
+    out
+}
+
+/// Everything reported until it's quiet, but for the files `write_text` writes before it renames them.
+priv fn heard(mut w: Watcher) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    while w.wait(200) { hear(w.changes(), mut out) }
+    hear(w.changes(), mut out)
+    out
+}
+
+priv fn hear(paths: [str], mut out: Vec<str>) {
+    for p in paths {
+        let own = (data.paths.file_name(p) ?? "").contains(".blood-tmp-")
+        if !own && !out.contains(p) { out.push(p.clone()) }
+    }
+}
+
+test "reports a changed file" {
+    // A Mac's desk watches folders itself (`pkg/ui/mac/desk_mac.m`).
+    if !(std.os.target() is .Linux) { return }
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("mdow-watch")?
+        let root = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let file = data.paths.join(root, "doc.md")
+        std.sys.write_text(file, "one")?
+        let w = Watcher {}
+        assert w.fd().is_none() && w.changes().is_empty()
+        w.set(set([file.clone()]), set([]))
+        assert w.fd().is_some()
+        assert heard(mut w).is_empty()
+        std.sys.write_text(file, "edit")?
+        assert heard(mut w).contains(file)
+        // Written to where it is, as some editors do.
+        let _ = std.sys.Process.run(std.sys.Command { args: ["-c", "echo more >> \"$0\"", file.clone()], ..std.sys.command("sh") })?
+        assert heard(mut w) == [file.clone()]
+        w.close()
+        assert w.fd().is_none()
+    }
+}
+
+test "a file replaced by a rename, made and deleted is reported" {
+    // A Mac's desk watches folders itself (`pkg/ui/mac/desk_mac.m`).
+    if !(std.os.target() is .Linux) { return }
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("mdow-watch")?
+        let root = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let (file, other) = (data.paths.join(root, "doc.md"), data.paths.join(root, "swap"))
+        std.sys.write_text(file, "one")?
+        let w = Watcher {}
+        w.set(set([]), set([root.clone()]))
+        std.sys.write_text(other, "two")?
+        std.sys.Fs.rename(other, file)?
+        let first = heard(mut w)
+        assert first.contains(file) && first.contains(other)
+        std.sys.Fs.remove(file)?
+        assert heard(mut w) == [file.clone()]
+        w.close()
+    }
+}
+
+test "only the folders asked for are watched" {
+    // A Mac's desk watches folders itself (`pkg/ui/mac/desk_mac.m`).
+    if !(std.os.target() is .Linux) { return }
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("mdow-watch")?
+        let root = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let sub = data.paths.join(root, "sub")
+        std.sys.Fs.make_dir_all(sub)?
+        let deep = data.paths.join(sub, "a.md")
+        let w = Watcher {}
+        w.set(set([]), set([root.clone()]))
+        std.sys.write_text(deep, "one")?
+        assert !heard(mut w).contains(deep)
+        w.set(set([]), set([root.clone(), sub.clone()]))
+        // What was put in it before it was watched.
+        assert w.changes() == [deep.clone()]
+        std.sys.write_text(deep, "two")?
+        assert heard(mut w) == [deep.clone()]
+        w.set(set([]), set([root.clone()]))
+        let _ = heard(mut w)
+        std.sys.write_text(deep, "three")?
+        assert heard(mut w).is_empty()
+        w.close()
+    }
+}
+
+test "a folder deleted and made again is watched again" {
+    // A Mac's desk watches folders itself (`pkg/ui/mac/desk_mac.m`).
+    if !(std.os.target() is .Linux) { return }
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("mdow-watch")?
+        let root = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let sub = data.paths.join(root, "sub")
+        let file = data.paths.join(sub, "a.md")
+        std.sys.Fs.make_dir_all(sub)?
+        let w = Watcher {}
+        w.set(set([]), set([root.clone(), sub.clone()]))
+        std.sys.Fs.remove_tree(sub)?
+        assert heard(mut w).contains(sub)
+        std.sys.Fs.make_dir_all(sub)?
+        assert heard(mut w) == [sub.clone()]
+        w.set(set([]), set([root.clone(), sub.clone()]))
+        std.sys.write_text(file, "one")?
+        assert heard(mut w) == [file.clone()]
+        w.close()
+    }
+}
+
+test "a folder by two names is reported by both" {
+    // A Mac's desk watches folders itself (`pkg/ui/mac/desk_mac.m`).
+    if !(std.os.target() is .Linux) { return }
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("mdow-watch")?
+        let root = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let (one, two) = (data.paths.join(root, "one"), data.paths.join(root, "two"))
+        std.sys.Fs.make_dir_all(one)?
+        std.sys.Fs.symlink(one, two)?
+        let w = Watcher {}
+        w.set(set([]), set([one.clone(), two.clone()]))
+        std.sys.write_text(data.paths.join(one, "a.md"), "")?
+        let both = heard(mut w)
+        assert both.contains(data.paths.join(one, "a.md")) && both.contains(data.paths.join(two, "a.md"))
+        // Letting go of one name keeps the other's watch.
+        w.set(set([]), set([two.clone()]))
+        std.sys.write_text(data.paths.join(one, "b.md"), "")?
+        assert heard(mut w) == [data.paths.join(two, "b.md")]
+        w.close()
+    }
+}

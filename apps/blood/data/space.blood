@@ -1,0 +1,66 @@
+/// Trimming, splitting and lowercase as Rust has them. `str.trim` and `str.split_whitespace` only
+/// know ASCII, and `str.lower` writes a capital sigma at a word's end as "σ", not "ς".
+namespace data.space
+
+pub fn trim(s: str) -> str { doc.trim(s).to_owned() }
+
+pub fn trim_start(s: str) -> str { s[doc.first_word(s, 0)..].clone() }
+
+pub fn trim_end(s: str) -> str { s[..doc.last_word(s, 0)].clone() }
+
+pub fn is_blank(s: str) -> bool { doc.first_word(s, 0) == s.len() }
+
+pub fn split_whitespace(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let from = doc.first_word(s, 0)
+    while from < s.len() {
+        let to = from
+        while to < s.len() {
+            let c = std.text.decode_char(s, to)
+            if std.text.is_whitespace(c.c) { break }
+            to += c.len
+        }
+        out.push(s[from..to].clone())
+        from = doc.first_word(s, to)
+    }
+    out
+}
+
+/// Lowercase as Rust's `to_lowercase` writes it: a capital sigma that ends its word is "ς", and
+/// "İ" is an i and a dot.
+pub fn lowercase(text: str) -> str {
+    if !text.contains("Σ") && !text.contains("İ") { return text.lower() }
+    let out = ""
+    let in_word = false
+    let i: u64 = 0
+    while i < text.len() {
+        let ch = text.decode_char(i)
+        i += ch.len
+        if ch.c == 0x3a3 { out.push(if in_word && !cased_next(text, i) { "ς" } else { "σ" }) }
+        else if ch.c == 0x130 { out.push("i\u{307}") }
+        else { out.push_char(std.text.lower_char(ch.c)) }
+        if !passed_over(ch.c) { in_word = cased(ch.c) }
+    }
+    out
+}
+
+priv fn cased_next(text: str, from: u64) -> bool {
+    let i = from
+    while i < text.len() {
+        let ch = text.decode_char(i)
+        if !passed_over(ch.c) { return cased(ch.c) }
+        i += ch.len
+    }
+    false
+}
+
+/// Marks and punctuation that don't end a word (Unicode's Case_Ignorable, for the ones found
+/// beside Greek).
+priv fn passed_over(c: std.text.Char) -> bool {
+    c is 39 | 46 | 58 | 94 | 96 | 0xa8 | 0xad | 0xaf | 0xb4 | 0xb7 | 0xb8 | 0x2018 | 0x2019 || (c >= 0x2b0 && c <= 0x36f) || (c >= 0x200b && c <= 0x200f)
+}
+
+/// Letters with a case. The ones listed have no single letter as their capital.
+priv fn cased(c: std.text.Char) -> bool {
+    std.text.lower_char(c) != std.text.upper_char(c) || c is 0xaa | 0xba | 0xdf | 0x149 | 0x1f0 | 0x390 | 0x3b0 | 0x587 || (c >= 0xfb00 && c <= 0xfb06)
+}

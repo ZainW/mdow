@@ -1,0 +1,378 @@
+namespace media
+
+priv fn src(i: u64) -> doc.ImageSrc { .File("/nonexistent/$i.png") }
+
+/// A pass as the app makes one: request everything open documents show, then retain it.
+priv fn pass(mut m: Media, n: u64) {
+    let keys = Set.new<str>()
+    for i in 0..n {
+        m.request_image(src(i))
+        let _ = keys.insert(image_key(src(i)))
+    }
+    m.retain(keys)
+}
+
+/// Does what was asked for, as a worker would, and lands it.
+priv fn work(mut m: Media) needs { Works } {
+    let jobs = std.mem.take(mut m.jobs)
+    for job in move jobs {
+        let out: Vec<Landed> = []
+        run(move job, mut out)
+        for l in move out { m.land(move l) }
+    }
+}
+
+priv fn pending(m: Media) -> bool {
+    for a in m.assets.values_view() {
+        if a is .Pending { return true }
+    }
+    false
+}
+
+test "a_full_cache_keeps_what_is_still_wanted" {
+    provide { std.sys.Host } {
+        let m = Media {}
+        let n = CACHE_LIMIT + 10
+        pass(mut m, n)
+        work(mut m)
+        assert !pending(m)
+        // The document gains a picture: the ones it had stay.
+        pass(mut m, n + 1)
+        for i in 0..n + 1 { assert m.get(image_key(src(i))).is_some() }
+        // It loses most of them: the cache lets go of those.
+        pass(mut m, 5)
+        assert m.assets.len() < CACHE_LIMIT
+    }
+}
+
+/// How many threads this process has.
+priv fn threads() -> u64 needs { std.sys.Fs } {
+    let listed: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list("/proc/self/task")
+    if listed is .Some(tasks) { tasks.len() } else { 0 }
+}
+
+/// Does `jobs` one after another, as one worker would.
+priv fn worker(jobs: [Job]) -> Vec<Landed> needs { Works } {
+    let out: Vec<Landed> = []
+    for job in jobs { run(job.clone(), mut out) }
+    out
+}
+
+// `Media` starts no threads here: the app hands its jobs to four workers, which this test stands
+// in for. And a formula is `Ready` only once a window has its picture, which a test has none of,
+// so the five hundred are counted where they wait for one.
+test "thousands_of_requests_share_a_few_threads_and_all_land" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let before = threads()
+        let m = Media {}
+        let p = look.Palette.get(false)
+        for i in 0..1500 { m.request_image(src(i)) }
+        for i in 0..500 { m.request_inline_math("x^{$i}", p, 16.0) }
+        // Other tests run alongside and have threads of their own, but not hundreds.
+        assert threads() < before + 50
+        let began = std.sys.Clock.now()
+        while !m.jobs.is_empty() {
+            assert std.sys.Clock.now() - began < 60_000_000_000
+            let shares: Vec<Vec<Job>> = [[], [], [], []]
+            let jobs = std.mem.take(mut m.jobs)
+            let n: u64 = 0
+            for job in move jobs {
+                shares[n % REMOTE_THREADS].push(move job)
+                n += 1
+            }
+            let landed: Vec<Vec<Landed>> = []
+            provide { std.sys.Env.Snapshot } { scope {
+                let working: Vec<std.tasks.Task<Vec<Landed>, std.tasks.NoError>> = []
+                for k in 0..shares.len() { working.push(fork { worker(shares[k]) }) }
+                assert threads() < before + 50
+                for task in move working { landed.push(std.tasks.Task.join_ok<Vec<Landed>>(move task)) }
+            } }
+            for made in move landed { for l in move made { m.land(move l) } }
+        }
+        assert m.assets.len() == 2000
+        for i in 0..1500 { assert m.get(image_key(src(i))) is .Some(.Failed(_)) }
+        let waiting: u64 = 0
+        for l in m.decoding { if l is .Raster { .. } { waiting += 1 } }
+        assert waiting == 500
+        assert m.depths.len() == 500
+        let pending: u64 = 0
+        for a in m.assets.values_view() { if a is .Pending { pending += 1 } }
+        assert pending == 500
+    }
+}
+
+test "a formula's key is the one the Rust app gives it" {
+    assert math_key("x", 1, 16.0) == "math:1:16:735b2f4734cda621"
+    assert inline_math_key("x^2", 7, 15.4) == "imath:7:15:c10e34e978425a33"
+    assert math_key("", 1, 14.5) == "math:1:15:30406ea523c53def"
+    assert math_key("abcdefg", 1, 13.5) == "math:1:14:2295ef44bd078ae9"
+    assert math_key("abcdefgh", 1, 20.0) == "math:1:20:5cd7657fa7f96c16"
+    assert math_key("\\frac{a}{b} + \\sqrt{2}", 1, 17.6) == "math:1:18:657f9fc94a5ca3e6"
+    assert inline_math_key("αβγ ∑", 7, 12.0) == "imath:7:12:5301ef15a9eb387f"
+}
+
+test "a_server_that_never_answers_times_out" {
+    provide { std.sys.Host } {
+        let server = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move server)
+        let url = "http://127.0.0.1:${std.sys.Net.local_port(server)?}/x.png"
+        let started = std.sys.Clock.now()
+        assert fetch(url, 300) is .Err(_)
+        assert std.sys.Clock.now() - started < 5_000_000_000
+    }
+}
+
+/// A red dot beside a blue one, as a PNG file.
+priv fn two_dots() -> Vec<u8> {
+    let made = (try image.png_encode(image.Image { w: 2, h: 1, pixels: [255, 0, 0, 255, 0, 0, 255, 255] }))
+    if made is .Ok(png) { png } else { [] }
+}
+
+/// Answers `count` requests as a small web server would: the picture at `/dots.png`, a redirect to
+/// it at `/moved`, and nothing anywhere else.
+priv fn serve(listener: std.os.Fd, count: u64) needs { std.sys.Net } {
+    for _ in 0..count {
+        let .Ok(conn) = (try std.sys.Net.accept(listener)) else { return }
+        let asked = std.bytes.Bytes.new()
+        while !std.text.from_utf8_lossy(asked.view_of()).contains("\r\n\r\n") {
+            let .Ok(n) = (try std.sys.Net.recv(conn, mut asked)) else { break }
+            if n == 0 { break }
+        }
+        let head = std.text.from_utf8_lossy(asked.view_of())
+        let reply = std.bytes.Bytes.new()
+        if head.starts_with("GET /dots.png ") && head.contains("User-Agent: Mdow\r\n") {
+            let png = two_dots()
+            reply.push_str("HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: ${png.len()}\r\nConnection: close\r\n\r\n")
+            reply.push_bytes(png)
+        } else if head.starts_with("GET /moved ") {
+            reply.push_str("HTTP/1.1 302 Found\r\nLocation: /dots.png\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        } else {
+            reply.push_str("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        }
+        let _ = (try std.sys.Net.send(conn, reply.view_of()))
+        std.sys.Net.close_quiet(move conn)
+    }
+}
+
+test "a picture on the web is fetched, a redirect to it followed, and a missing one fails" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let server = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move server)
+        let base = "http://127.0.0.1:${std.sys.Net.local_port(server)?}"
+        scope {
+            let serving: std.tasks.Task<(), std.tasks.NoError> = fork { serve(server, 4) }
+            defer { let _ = std.tasks.Task.join<(), std.tasks.NoError>(move serving) }
+            let m = Media {}
+            for path in ["/dots.png", "/moved", "/nothing"] { m.request_image(.Remote("$base$path")) }
+            assert m.jobs.len() == 3 && m.jobs[0] is .Remote { .. }
+            let landed: Vec<Landed> = []
+            let jobs = std.mem.take(mut m.jobs)
+            for job in move jobs { run(move job, mut landed) }
+            assert landed.len() == 3
+            assert landed[0] is .Raster { w: 2, h: 1, rgba, size, .. } && rgba == [255u8, 0, 0, 255, 0, 0, 255, 255] && size == [2.0f32, 1.0]
+            assert landed[1] is .Raster { w: 2, h: 1, .. }
+            assert landed[2] is .Failed(key, why) && key == "url:$base/nothing" && why == "http status: 404"
+        }
+    }
+}
+
+/// A GIF a pixel square that shows red for 50 ms, then blue for as short as it can, three times.
+priv fn blink() -> Vec<u8> {
+    let gif: Vec<u8> = []
+    gif.push_bytes(b"GIF89a\x01\x00\x01\x00\x80\x00\x00")
+    gif.push_bytes(b"\xff\x00\x00\x00\x00\xff")
+    gif.push_bytes(b"\x21\xff\x0bNETSCAPE2.0\x03\x01\x02\x00\x00")
+    gif.push_bytes(b"\x21\xf9\x04\x00\x05\x00\x00\x00")
+    gif.push_bytes(b"\x2c\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02\x44\x01\x00")
+    gif.push_bytes(b"\x21\xf9\x04\x00\x00\x00\x00\x00")
+    gif.push_bytes(b"\x2c\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02\x4c\x01\x00")
+    gif.push_bytes(b"\x3b")
+    gif
+}
+
+test "a GIF that moves lands with every frame, and each is due in its turn" {
+    provide { std.sys.Host } {
+        let landed = decode("k", blink(), .None)
+        let .Raster { w, h, rgba, size, motion, .. } = move landed else {
+            assert false
+            return
+        }
+        assert w == 1 && h == 1 && size == [1.0f32, 1.0]
+        assert rgba == [255u8, 0, 0, 255]
+        let .Some(m) = move motion else {
+            assert false
+            return
+        }
+        assert m.rest.len() == 1 && m.rest[0] == [0u8, 0, 255, 255]
+        // A delay of nothing is a tenth of a second, as in browsers.
+        assert m.ends == [50_000_000u64, 150_000_000]
+        assert m.plays == .Some(3)
+        assert m.due(0) == (0, .Some(50_000_000))
+        assert m.due(60_000_000) == (1, .Some(150_000_000))
+        assert m.due(160_000_000) == (0, .Some(200_000_000))
+        // After its third play it rests on its last frame.
+        assert m.due(450_000_000) == (1, .None)
+    }
+}
+
+/// An icon of two pictures: one of two colours, and one two pixels wide of all of them, whose
+/// mask clears its second pixel.
+priv fn icon_file() -> Vec<u8> {
+    let small: Vec<u8> = []
+    small.push_bytes(b"\x28\x00\x00\x00\x01\x00\x00\x00\x02\x00\x00\x00\x01\x00\x01\x00\x00\x00\x00\x00")
+    small.resize_u8(40, 0)
+    small.push_bytes(b"\x00\x00\x00\x00\xff\xff\xff\x00")
+    small.push_bytes(b"\x80\x00\x00\x00\x00\x00\x00\x00")
+    let large: Vec<u8> = []
+    large.push_bytes(b"\x28\x00\x00\x00\x02\x00\x00\x00\x02\x00\x00\x00\x01\x00\x20\x00\x00\x00\x00\x00")
+    large.resize_u8(40, 0)
+    // Blue, green, red and alpha: a red pixel, then a green one half clear.
+    large.push_bytes(b"\x00\x00\xff\xff\x00\xff\x00\x80")
+    large.push_bytes(b"\x40\x00\x00\x00")
+    let file: Vec<u8> = []
+    file.push_bytes(b"\x00\x00\x01\x00\x02\x00")
+    file.push_bytes(b"\x01\x01\x02\x00\x01\x00\x01\x00")
+    file.push_bytes([small.len().to_u8(), 0, 0, 0, 38, 0, 0, 0])
+    file.push_bytes(b"\x02\x01\x00\x00\x01\x00\x20\x00")
+    file.push_bytes([large.len().to_u8(), 0, 0, 0, (38 + small.len()).to_u8(), 0, 0, 0])
+    file.push_bytes(small)
+    file.push_bytes(large)
+    file
+}
+
+test "an icon gives its picture of the most colours, cleared where its mask says" {
+    provide { std.sys.Host } {
+        let landed = decode("k", icon_file(), .None)
+        assert landed is .Raster { w: 2, h: 1, rgba, size, motion: .None, .. } && rgba == [255u8, 0, 0, 255, 0, 255, 0, 0] && size == [2.0f32, 1.0]
+        // One cut short is no picture.
+        let file = icon_file()
+        assert decode("k", file[..file.len() - 9], .None) is .Failed(_, why) && why == "ICO: ICO entry payload out of bounds"
+    }
+}
+
+test "a kind of picture the Rust app doesn't read is refused" {
+    provide { std.sys.Host } {
+        let ppm: Vec<u8> = []
+        ppm.push_bytes(b"P6\n1 1\n255\n\xff\x00\x00")
+        assert decode("k", ppm, .None) is .Failed(_, why) && why == "unsupported image format"
+        assert decode("k", b"P5\n1 1\n255\n\x01", .None) is .Failed(_, "unsupported image format")
+        assert decode("k", b"P4\n1 1\n\x00", .None) is .Failed(_, "unsupported image format")
+        assert decode("k", b"qoif\x00\x00\x00\x01\x00\x00\x00\x01\x04\x00\xc0\x00\x00\x00\x00\x00\x00\x00\x01", .None) is .Failed(_, "unsupported image format")
+        assert decode("k", b"not a picture at all", .None) is .Failed(_, why) && why == "unsupported image format"
+        // And a PNG is read.
+        assert decode("k", two_dots(), .None) is .Raster { w: 2, h: 1, .. }
+    }
+}
+
+/// A badge as badge makers write them: a label in a box, its words ten times too large and
+/// scaled down, fitted to a length.
+priv fn badge(words: str) -> str {
+    let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"39\" height=\"20\"><rect width=\"39\" height=\"20\" fill=\"#555\"/>"
+    svg.push("<g fill=\"#fff\" text-anchor=\"middle\" font-family=\"No Such Family,sans-serif\" font-size=\"110\">")
+    svg.push("<text x=\"205\" y=\"140\" transform=\"scale(.1)\" textLength=\"290\">${words}</text></g></svg>")
+    svg
+}
+
+/// The most red in any pixel of a picture.
+priv fn lightest(l: Landed) -> u8 {
+    let most: u8 = 0
+    if l is .Raster { rgba, .. } { for i in 0..rgba.len() / 4 { most = std.num.max(most, rgba[i * 4]) } }
+    most
+}
+
+test "a drawing finds a family in either personal fonts directory on demand" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let font = std.sys.Fs.read("kit/assets/fonts/Charter-Regular.ttf")?
+        let svg = "<svg width=\"100\" height=\"24\"><text x=\"1\" y=\"16\" font-family=\"Harbour\">tides</text></svg>"
+        for dir in [".fonts", ".local/share/fonts"] {
+            let home = temp.join(if dir == ".fonts" { "one" } else { "two" })?
+            let path = std.path.join(home, dir)
+            let env = std.sys.EnvMap.from([("HOME", home.clone())])?
+            provide { std.sys.Env.Fixed(env) } {
+                // A Mac has Times New Roman for a family nobody knows.
+                if std.os.target() is .Linux { assert !std.text.from_utf8_lossy(lettered(svg)).contains("<path") }
+                std.sys.Fs.make_dir_all(path)?
+                std.sys.Fs.write(std.path.join(path, "Harbour-Regular.ttf"), font)?
+                assert std.text.from_utf8_lossy(lettered(svg)).contains("<path")
+            }
+        }
+        assert named_font("kit/assets/fonts/Charter-Regular.ttf", "charter", false)
+        assert !named_font("kit/assets/fonts/Charter-Regular.ttf", "charter", true)
+    }
+}
+
+test "a drawing's words are drawn as the outlines of their letters" {
+    provide { std.sys.Host } {
+        let made = std.text.from_utf8_lossy(lettered(badge("tides &amp; times")))
+        // The path keeps what the words were painted and placed with, and sits where they sat.
+        assert !made.contains("<text") && made.contains("<path transform=\"scale(.1)\" d=\"M")
+        assert made.contains("font-size=\"110\"><path") && made.ends_with("Z\"/></g></svg>")
+        // No words, no path; and a drawing with none comes back as it went.
+        assert !std.text.from_utf8_lossy(lettered(badge("  "))).contains("<path")
+        let plain = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"2\" height=\"2\"><rect width=\"2\" height=\"2\"/></svg>"
+        assert std.text.from_utf8_lossy(lettered(plain)) == plain
+        // The words are white on the badge's grey: with them it has pixels lighter than without.
+        assert lightest(decode("k", badge(""), .None)) == 0x55
+        assert lightest(decode("k", badge("tides"), .None)) > 0xe0
+    }
+}
+
+/// The middle pixel of a drawing, kept in `dir`, that is `inside` and nothing else.
+priv fn middle(inside: str, dir: Option<str>) -> [u8; 4] needs { std.sys.Fs, std.sys.Env } {
+    let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" width=\"20\" height=\"10\">$inside</svg>"
+    let .Ok((w, h, rgba, _)) = draw_in(svg, dir) else { return [1, 2, 3, 4] }
+    let at = ((h / 2 * w + w / 2) * 4).to_u64()
+    [rgba[at], rgba[at + 1], rgba[at + 2], rgba[at + 3]]
+}
+
+priv fn linked(dir: str, href: str, name: str) -> [u8; 4] needs { std.sys.Fs, std.sys.Env } {
+    middle("<image $href=\"$name\" width=\"20\" height=\"10\" preserveAspectRatio=\"none\"/>", .Some(dir.clone()))
+}
+
+test "a drawing shows the pictures it links to in files beside it" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let red = image.png_encode(image.Image { w: 1, h: 1, pixels: [255, 0, 0, 255] })?
+        std.sys.Fs.make_dir_all(temp.join("in")?)?
+        std.sys.Fs.write(temp.join("in/red.png")?, red)?
+        // What it is comes from how it starts, not from its name.
+        std.sys.Fs.write(temp.join("in/red.dat")?, red)?
+        std.sys.write_text(temp.join("in/blue.svg")?, "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"4\" height=\"2\"><rect width=\"4\" height=\"2\" fill=\"#00f\"/></svg>")?
+        std.sys.write_text(temp.join("in/words.txt")?, "red")?
+        let dir = temp.join("in")?
+        assert linked(dir, "href", "red.png") == [255, 0, 0, 255]
+        assert linked(dir, "xlink:href", "red.png") == [255, 0, 0, 255]
+        assert linked(dir, "href", "red.dat") == [255, 0, 0, 255]
+        assert linked(dir, "href", "blue.svg") == [0, 0, 255, 255]
+        for name in ["gone.png", "words.txt", "", "#a", "in"] { assert linked(dir, "href", name) == [0, 0, 0, 0] }
+        // One that isn't there leaves the rest.
+        assert middle("<rect width=\"20\" height=\"10\" fill=\"#0f0\"/><image href=\"gone.png\" width=\"20\" height=\"10\"/>", .Some(dir)) == [0, 255, 0, 255]
+        // A drawing from the web is kept nowhere.
+        assert middle("<image href=\"red.png\" width=\"20\" height=\"10\"/>", .None) == [0, 0, 0, 0]
+    }
+}
+
+test "media revision moves when what rows draw from it changes" {
+    let m = media.Media.new()
+    let r0 = m.rev
+    m.land(.Depth("math:0:16:x", 2.0))
+    assert m.rev != r0
+    let r1 = m.rev
+    m.land(.Failed("file:/no", "No image"))
+    assert m.rev != r1
+    let r2 = m.rev
+    m.request_image(.Missing)
+    assert m.rev != r2
+    let r3 = m.rev
+    m.recolored(0)
+    assert m.rev != r3
+    let r4 = m.rev
+    m.land(.Failed("file:/later", "Later"))
+    let r5 = m.rev
+    assert r5 != r4
+    m.retry(|p: str| p == "/later")
+    assert m.rev != r5
+}

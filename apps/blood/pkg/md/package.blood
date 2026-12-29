@@ -1,0 +1,8 @@
+/// `md`: the Markdown and GFM reader. One linear pass reads blocks, one reads inlines with a delimiter
+/// stack; `parse_reader` hands them to Mdow, and `to_html` writes HTML. Pure Blood: no FFI, no C.
+Package {
+    name: "md"
+    deps: [Dep { name: "html", source: .Blood }]
+    src: "."
+    caps: []
+}

@@ -1,0 +1,251 @@
+/// One Mdow at a time, as a model: three launches that may each stop between any two system calls,
+/// be killed at any moment, quit, or give up waiting, with or without a dead Mdow's socket in the way.
+///
+/// Proved over every order of those steps: at most one Mdow listens, a Mdow that listens is the one
+/// the socket's name leads to, a launch that ends has had its files opened, and every launch that
+/// isn't killed gets there. The model is `claim`, `Gate.next`, `Desk.greet`/`hear` and `Door.close`
+/// written again by hand, so it says nothing of a slip in them: `launch_tests` runs the real ones at once.
+/// It trusts the system for two things: a lock goes with the process that held it, and what was
+/// sent before a socket closed can still be read.
+namespace mdow.launch_model
+
+@derive(Copy, Eq, Hash)
+priv enum At {
+    /// Asks for the lock.
+    Lock
+    /// Has it, or thinks nobody listens, and takes away what's at the socket's name.
+    Clear
+    Bind
+    Listen
+    /// Listens, and its loop runs.
+    Open
+    /// Its loop is over, and it still listens.
+    Closing
+    /// It listens no more.
+    Shut
+    /// Connects to the one that listens.
+    Reach
+    /// Has sent its files and waits to hear that they're taken.
+    Wait
+    /// Shows its files in a window of its own that no launch finds.
+    Alone
+    /// Ended: another took its files.
+    Handed
+    Gone
+    Killed
+}
+
+@derive(Copy, Eq, Hash)
+priv enum Name { Free, Dead, Of(u8) }
+
+/// How far a message got.
+@derive(Copy, Eq, Hash)
+priv enum Sent { No, Queued, Read, Taken, Cut }
+
+@derive(Copy, Eq, Hash)
+priv struct S {
+    at: [At; 3]
+    name: Name
+    lock: Option<u8> = .None
+    sent: [Sent; 3] = [.No, .No, .No]
+    /// Whom each has written to.
+    to: [u8; 3] = [0, 0, 0]
+    /// Whose files show in a window.
+    shown: [bool; 3] = [false, false, false]
+}
+
+@derive(Copy, Eq, Hash, Show)
+priv enum Act { Step(u8), Read(u8), Hear(u8), Quit(u8), GiveUp(u8), Kill(u8), Rest }
+
+@derive(Copy, Eq)
+priv enum Bug {
+    None
+    /// How it was at first: whoever finds nobody listening removes the socket and binds its own.
+    NoLock
+    /// How it was at first: the thread at the door says "taken", and the loop hears of it later.
+    EarlyWord
+    /// The lock is let go of before the socket is removed.
+    UnlockFirst
+    /// The loop goes on taking files once it's over.
+    LateHear
+    /// A launch that's cut off thinks its files were taken.
+    CutIsTaken
+    /// Closing the door leaves those who wait at it waiting.
+    Uncut
+}
+
+@derive(Copy)
+priv struct Launches { n: u8 = 3, bug: Bug = .None }
+
+priv fn listens(s: S, i: u8) -> bool { s.at[i.to_u64()] is .Open | .Closing }
+
+/// Whoever waits on `i` hears that it's gone.
+priv fn cut(mut s: S, i: u8) {
+    for c in 0..3 { if s.at[c] is .Wait && s.to[c] == i && s.sent[c] is .Queued | .Read { s.sent[c] = .Cut } }
+}
+
+priv fn Launches.go(m: Launches, s: S, i: u8) -> Option<S> {
+    let n = s
+    let k = i.to_u64()
+    let unlocked = m.bug is .NoLock
+    match s.at[k] {
+        .Lock => {
+            if unlocked { n.at[k] = .Bind }
+            else if s.lock.is_none() { n.lock = .Some(i); n.at[k] = .Clear }
+            else { n.at[k] = .Reach }
+        }
+        .Clear => { n.name = .Free; n.at[k] = .Bind }
+        .Bind => {
+            if s.name is .Free { n.name = .Of(i); n.at[k] = .Listen }
+            else if unlocked { n.at[k] = .Reach }
+            else { n.at[k] = .Alone; n.shown[k] = true; n.lock = .None }
+        }
+        .Listen => { n.at[k] = .Open; n.shown[k] = true }
+        .Reach => {
+            if s.name is .Of(o) && listens(s, o) { n.at[k] = .Wait; n.sent[k] = .Queued; n.to[k] = o }
+            else { n.at[k] = if unlocked { .Clear } else { .Lock } }
+        }
+        .Wait => match s.sent[k] {
+            .Taken => { n.at[k] = .Handed; n.sent[k] = .No }
+            .Cut => {
+                n.sent[k] = .No
+                if m.bug is .CutIsTaken { n.at[k] = .Handed }
+                else { n.at[k] = .Lock }
+            }
+            _ => return .None
+        }
+        .Closing => {
+            n.at[k] = .Shut
+            if s.name == .Of(i) { n.name = .Dead }
+            if m.bug is .UnlockFirst { n.lock = .None }
+            if !(m.bug is .Uncut) { cut(mut n, i) }
+        }
+        .Shut => { n.at[k] = .Gone; n.name = .Free; if s.lock == .Some(i) { n.lock = .None } }
+        _ => return .None
+    }
+    .Some(n)
+}
+
+impl verify.Model<S, Act> for Launches {
+    fn init(m: Self, mut out: Vec<S>) {
+        let third: At = if m.n < 3 { .Killed } else { .Lock }
+        out.push(S { at: [.Lock, .Lock, third], name: .Free })
+        out.push(S { at: [.Lock, .Lock, third], name: .Dead })
+    }
+    fn actions(m: Self, s: S, mut out: Vec<Act>) {
+        for i in 0u8..m.n {
+            for a in [Act.Step(i), .Read(i), .Hear(i), .Quit(i), .GiveUp(i), .Kill(i)] {
+                if verify.Model.step(m, s, a) is .Some(_) { out.push(a) }
+            }
+        }
+        // Always: without it, whatever may happen would have to, and a launch left waiting would be sure to give up.
+        out.push(.Rest)
+    }
+    fn step(m: Self, s: S, a: Act) -> Option<S> {
+        let n = s
+        match a {
+            .Step(i) => return m.go(s, i)
+            .Read(c) => {
+                let k = c.to_u64()
+                if !(s.sent[k] is .Queued) || !listens(s, s.to[k]) { return .None }
+                n.sent[k] = if m.bug is .EarlyWord { .Taken } else { .Read }
+            }
+            .Hear(c) => {
+                let k = c.to_u64()
+                let o = s.at[s.to[k].to_u64()]
+                let runs = o is .Open || (m.bug is .LateHear && o is .Closing)
+                if m.bug is .EarlyWord {
+                    if !runs || s.shown[k] || !(s.sent[k] is .Taken || s.at[k] is .Handed) { return .None }
+                } else {
+                    if !runs || !(s.sent[k] is .Read) { return .None }
+                    n.sent[k] = .Taken
+                }
+                // What the loop takes once it's over, no window shows.
+                if o is .Open { n.shown[k] = true }
+            }
+            .Quit(i) => { if !(s.at[i.to_u64()] is .Open) { return .None }; n.at[i.to_u64()] = .Closing }
+            .GiveUp(i) => {
+                let k = i.to_u64()
+                if !(s.at[k] is .Reach) && !(s.at[k] is .Wait && s.sent[k] is .Queued | .Read) { return .None }
+                n.at[k] = .Alone
+                n.shown[k] = true
+                n.sent[k] = .No
+            }
+            .Kill(i) => {
+                let k = i.to_u64()
+                if s.at[k] is .Handed | .Gone | .Killed { return .None }
+                n.at[k] = .Killed
+                n.sent[k] = .No
+                if s.lock == .Some(i) { n.lock = .None }
+                if s.name == .Of(i) { n.name = .Dead }
+                cut(mut n, i)
+            }
+            .Rest => {}
+        }
+        .Some(n)
+    }
+    fn check(_m: Self, s: S, mut broken: Vec<verify.FailureId>) {
+        let open: u64 = 0
+        for i in 0u8..3u8 {
+            let k = i.to_u64()
+            if s.at[k] is .Open {
+                open += 1
+                if s.name != .Of(i) { broken.push(verify.FailureId.invariant("door", .Custom("unreachable"))) }
+            }
+            // Its files are on their way while the one that has them still runs its loop.
+            let coming = s.at[s.to[k].to_u64()] is .Open
+            if s.at[k] is .Handed && !s.shown[k] && !coming { broken.push(verify.FailureId.invariant("files", .Custom("lost"))) }
+        }
+        if open > 1 { broken.push(verify.FailureId.invariant("door", .Custom("two"))) }
+    }
+}
+
+impl verify.Named<Act> for Launches {
+    fn action_name(_m: Self, a: Act) -> str { "$a" }
+}
+
+@derive(Copy, Eq, Hash)
+priv enum Is { Settled }
+
+impl verify.Temporal<S, Act, Is, u8> for Launches {
+    fn holds(_m: Self, _p: Is, s: S) -> bool {
+        for a in s.at { if !(a is .Open | .Closing | .Shut | .Alone | .Handed | .Gone | .Killed) { return false } }
+        true
+    }
+    /// Each process gets on with what it's doing, and a loop takes what's waiting. Nobody has to quit.
+    fn law(_m: Self, a: Act) -> Option<u8> {
+        match a {
+            .Step(i) => .Some(i)
+            .Read(i) => .Some(3 + i)
+            .Hear(i) => .Some(6 + i)
+            _ => .None
+        }
+    }
+    fn law_bit(_m: Self, law: u8) -> u8 { law }
+    fn properties(_m: Self, mut props: Vec<verify.Property<Is>>, mut fair: Vec<verify.Fairness<u8>>) {
+        props.push(.AlwaysEventually { pred: .Settled })
+        for i in 0u8..9u8 { fair.push(.Weak { law: i }) }
+    }
+}
+
+priv fn explored(n: u8, bug: Bug) -> verify.Proof<Act> {
+    verify.spec<Launches, S, Act>(Launches { n, bug }).try_explore(.{ name: "launch" }).verdict
+}
+
+test "model: launches, however they interleave and die, leave one Mdow that's found and lose no files" {
+    let sp = verify.spec<Launches, S, Act>(Launches {})
+    sp.liveness(sp.explore(.{ name: "launch" }), .{ name: "launch" })
+}
+
+test "model: the launches' checks catch what they're for, the code as it was among it" {
+    let stuck = verify.spec<Launches, S, Act>(Launches { n: 2, bug: .Uncut })
+    let hangs = stuck.try_liveness(stuck.explore(.{ name: "launch" }), .{ name: "launch" })
+    verify.assert_all_break([
+        verify.breaks("no lock", explored(2, .NoLock), op: .Some("door"), kind: .Some(.Custom("unreachable")))
+        verify.breaks("taken before the loop has it", explored(2, .EarlyWord), op: .Some("files"), kind: .Some(.Custom("lost")))
+        verify.breaks("unlocks before it tidies", explored(2, .UnlockFirst), op: .Some("door"), kind: .Some(.Custom("unreachable")))
+        verify.breaks("takes files once it's over", explored(2, .LateHear), op: .Some("files"), kind: .Some(.Custom("lost")))
+        verify.breaks("cut off means taken", explored(2, .CutIsTaken), op: .Some("files"), kind: .Some(.Custom("lost")))
+        verify.breaks("waiting launches aren't told", hangs, kind: .Some(.Liveness))
+    ])
+}

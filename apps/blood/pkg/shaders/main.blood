@@ -1,0 +1,75 @@
+/// Writes pkg/ui/linux/shaders_spirv.h from shaders.wgsl.inc. Run it after a change to that:
+///
+///     blood run shaders.main
+///
+/// Each entry point gets a module of its own, as some drivers need. They're checked here, once, so nothing checks them
+/// when Mdow starts. Every index into a buffer or an array is held within it, whatever the card itself would do.
+namespace shaders
+
+const FROM: str = "pkg/ui/linux/shaders.wgsl.inc"
+const TO: str = "pkg/ui/linux/shaders_spirv.h"
+const MARK: str = "\n// part: "
+
+/// An entry point, and the parts of the file it needs besides the first, which has no name.
+struct Entry { name: str, stage: bnaga.ShaderStage, parts: Vec<str> }
+
+priv fn entries() -> Vec<Entry> {
+    [
+        Entry { name: "quad_vs", stage: .Vertex, parts: ["quad"] },
+        Entry { name: "quad_fs", stage: .Fragment, parts: ["quad"] },
+        Entry { name: "vibrancy_fs", stage: .Fragment, parts: ["quad", "hole"] },
+        Entry { name: "glyph_vs", stage: .Vertex, parts: ["glyph"] },
+        Entry { name: "glyph_fs", stage: .Fragment, parts: ["glyph"] },
+        Entry { name: "stroke_vs", stage: .Vertex, parts: ["stroke"] },
+        Entry { name: "stroke_fs", stage: .Fragment, parts: ["stroke"] },
+        Entry { name: "image_vs", stage: .Vertex, parts: ["image"] },
+        Entry { name: "image_fs", stage: .Fragment, parts: ["image"] },
+        Entry { name: "tri_vs", stage: .Vertex, parts: ["triangle"] },
+        Entry { name: "tri_fs", stage: .Fragment, parts: ["triangle"] },
+    ]
+}
+
+struct Failed { why: str }
+
+priv fn words_of(all: Vec<str>, e: Entry) -> Vec<u32> fails { Failed } {
+    let text = all[0].clone()
+    for part in e.parts {
+        for p in all { if p.starts_with("$part\n") { text.push(p[part.len()..p.len()]) } }
+    }
+    let m = try { bnaga.lower(bnaga.wgsl.parse(text, bnaga.wgsl.Options {})?)? } catch { x => fail Failed { why: "${e.name}: ${x.emit_to_string(text)}" } }
+    let info = try { bnaga.validate(m, bnaga.ValidationOptions {})? } catch { x => fail Failed { why: "${e.name}: ${x.emit_to_string_with_path(text, FROM)}" } }
+    let entry = bnaga.EntryPointName { stage: e.stage, name: e.name.clone() }
+    let options = bnaga.spv.Options {
+        flags: bnaga.spv.LABEL_VARYINGS,
+        bounds: bnaga.back.BoundsChecks { index: .Restrict, buffer: .Restrict, image_load: .Restrict, binding_array: .Restrict },
+    }
+    // Leaves out what this entry point has no use for.
+    let own = try { bnaga.specialize(m, .Some(entry.clone()), [])? } catch { x => fail Failed { why: "${e.name}: ${x.text()}" } }
+    if move own is .Some(x) { return try { bnaga.spv.write(x.module, x.info, move options, .Some(move entry))? } catch { y => fail Failed { why: "${e.name}: ${y.text()}" } } }
+    try { bnaga.spv.write(m, info, move options, .Some(move entry))? } catch { x => fail Failed { why: "${e.name}: ${x.text()}" } }
+}
+
+pub fn header(wgsl: str) -> str fails { Failed } {
+    let all = wgsl.split(MARK)
+    let out = "#pragma once\n\n// Made by `blood run shaders.main` from shaders.wgsl.inc. Change that, not this.\n#include <stdint.h>\n"
+    for e in entries() {
+        let words = words_of(all, e)?
+        out.push("\nstatic const uint32_t spirv_${e.name}[] = {")
+        for i in 0..words.len() { out.push("${if i % 16 == 0 { "\n    " } else { " " }}${words[i]},") }
+        out.push("\n};\n")
+    }
+    out
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemFs, std.sys.SystemStdio } {
+        try {
+            std.sys.Fs.write(TO, std.bytes.of_str(header(std.sys.Fs.read_text(FROM)?)?))?
+            0
+        } catch {
+            Failed { why } => { std.sys.Stdio.eprintln(why); 1 }
+            std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("$path: $kind"); 1 }
+            std.Malformed { .. } => { std.sys.Stdio.eprintln("$FROM isn't text"); 1 }
+        }
+    }
+}

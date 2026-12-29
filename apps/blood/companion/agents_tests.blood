@@ -1,0 +1,49 @@
+namespace companion.agents
+
+test "agents round trip and limit what runs" {
+    for a in ALL { assert Agent.from_raw(a.raw()) == .Some(a) }
+    assert allows("read") && allows("search") && !allows("execute") && !allows("edit")
+    assert !Agent.Cursor.edits() && Agent.Codex.edits()
+}
+
+test "setup commands suit the system" {
+    let brew = false
+    for a in ALL {
+        for c in a.setup_commands() {
+            if c.starts_with("brew") { brew = true }
+        }
+    }
+    assert brew == (std.os.target() is .MacOs)
+}
+
+test "an agent's command is the one set, else its program where programs are" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("mdow-agents")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let bin = "${dir.path()}/bin"
+        std.sys.Fs.make_dir_all(bin)?
+        companion.testing.program("$bin/codex", "")?
+        companion.testing.program("$bin/cursor-agent", "")?
+        std.sys.write_text("$bin/claude", "not a program")?
+        let dirs: Vec<str> = ["${dir.path()}/nowhere", bin.clone()]
+        let none = Map.new<str, str>()
+        provide { std.sys.Env.Fixed(companion.testing.env([("HOME", dir.path())])?) } {
+            assert Agent.Codex.command(none, dirs)? == ["$bin/codex", "app-server"]
+            assert Agent.Cursor.command(none, dirs)? == ["$bin/cursor-agent", "acp"]
+            std.sys.Fs.make_dir_all("${dir.path()}/.local/bin")?
+            companion.testing.program("${dir.path()}/.local/bin/agent", "")?
+            assert Agent.Cursor.command(none, dirs)? == ["${dir.path()}/.local/bin/agent", "acp"]
+
+            let .Err(gone) = try Agent.Claude.command(none, dirs) else { fail std.NotFound {} }
+            assert gone.message == "Couldn’t find Claude Code. Install it, or set its command under companionAgentCommands in ~/${if std.os.target() is .MacOs { "Library/Application Support/Mdow Blood" } else { ".config/mdow-blood" }}/settings.json."
+            assert (try Agent.OpenCode.command(none, dirs)).is_err()
+
+            let set = Map.new<str, str>()
+            set.insert("codex", " $bin/codex  --profile docs ")
+            set.insert("claude", "/nowhere/claude")
+            assert Agent.Codex.command(set, dirs)? == ["$bin/codex", "--profile", "docs"]
+            let .Err(wrong) = try Agent.Claude.command(set, dirs) else { fail std.NotFound {} }
+            assert wrong.message == "Claude Code isn’t at /nowhere/claude. Fix its command under companionAgentCommands in ~/${if std.os.target() is .MacOs { "Library/Application Support/Mdow Blood" } else { ".config/mdow-blood" }}/settings.json."
+        }
+    }
+}

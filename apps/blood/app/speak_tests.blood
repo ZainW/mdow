@@ -1,0 +1,143 @@
+/// What a screen reader is given of the screens, and what comes back from it.
+namespace mdow.speak
+
+priv fn page_of(r: mdow.Rig) -> Page {
+    Page { window: r.id, title: "Mdow", scale: 2.0, size: ui.Size { w: 1100.0, h: 800.0 }, active: true, sem: r.scene.a11y.snapshot() }
+}
+
+priv fn said(t: atspi.Tree, s: atspi.Span) -> str { std.text.from_utf8_lossy(t.text.view_range(s.at.to_u64(), s.at.to_u64() + s.len.to_u64())) }
+
+priv fn find(t: atspi.Tree, role: u32, name: str) -> Option<atspi.Node> {
+    for n in t.nodes { if n.role == role && said(t, n.name) == name { return .Some(n) } }
+    .None
+}
+
+test "a button says that it opens a menu, and has the keyboard again after it" {
+    provide { std.sys.Host, ui.WindowHost, mdow.SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("tides.md")?
+        std.sys.write_text(path, "# Tides\n\nRead `the gauge` and [the notes](notes.md).\n")?
+        let r = mdow.shell_rig([path])?
+        defer r.close()
+        r.scene.set_heard(true)
+        r.update { mut _, mut _, mut _ => {} }
+        r.scene.invalidate()
+        r.settle_down(3)
+        let t = tree_of(page_of(r))
+        assert t.active && t.nodes[0].role == atspi.FRAME && t.nodes[0].w == 2200
+        let .Some(more) = find(t, atspi.BUTTON, "More Actions") else { assert false; return }
+        assert more.presses && more.states & atspi.HAS_POPUP != 0 && more.states & atspi.FOCUSABLE != 0
+        r.input(.Focus { id: ui.Id { bits: more.id } })
+        r.input(.Activate { id: ui.Id { bits: more.id } })
+        r.settle_down(3)
+        let open = tree_of(page_of(r))
+        let .Some(menu) = find(open, atspi.MENU, "Context menu") else { assert false; return }
+        assert open.focus == menu.id && find(open, atspi.BUTTON, "More Actions").is_none()
+        r.press(.Down)
+        r.settle_down(1)
+        let moved = tree_of(page_of(r))
+        assert find(moved, atspi.MENU_ITEM, "Open in Editor") is .Some(item) && moved.focus == item.id
+        r.press(.Escape)
+        r.settle_down(3)
+        assert tree_of(page_of(r)).focus == more.id
+    }
+}
+
+test "a paragraph is read whole, without the room round its code, and says where its link is" {
+    provide { std.sys.Host, ui.WindowHost, mdow.SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("tides.md")?
+        std.sys.write_text(path, "# Tides\n\nRéad `the gauge` and [the notes](notes.md).\n")?
+        let r = mdow.shell_rig([path])?
+        defer r.close()
+        r.scene.set_heard(true)
+        r.update { mut _, mut _, mut _ => {} }
+        r.scene.invalidate()
+        r.settle_down(3)
+        let t = tree_of(page_of(r))
+        let .Some(p) = find(t, atspi.LABEL, "Réad the gauge and the notes.") else { assert false; return }
+        assert p.has_words && p.line_count == 1 && t.lines[p.lines.to_u64()].letters == 29
+        let .Some(link) = find(t, atspi.LINK, "the notes") else { assert false; return }
+        assert link.caret == 19 && link.anchor == 28 && said(t, link.uri) == "notes.md"
+        assert find(t, atspi.HEADING, "Tides") is .Some(h) && h.level == 1
+        // Parents come first, and every node hangs from one before it.
+        for i in 1..t.nodes.len() { assert t.nodes[i].parent.to_u64() < i }
+    }
+}
+
+/// A tree that says of itself what no window would.
+priv fn broken(n: ui.engine.Sem, facts: [ui.engine.SemFact], bytes: [u8]) -> atspi.Tree {
+    tree_of(Page {
+        window: 1, title: "", scale: 1.0, size: ui.Size { w: 10.0, h: 10.0 }, active: false
+        sem: ui.engine.SemCopy { nodes: [n].to_vec(), facts: facts.to_vec(), bytes: bytes.to_vec(), focus: ui.Id.none() }
+    })
+}
+
+test "a fact that is cut short or out of range is dropped, not read past its end" {
+    provide { std.sys.Host, ui.WindowHost, mdow.SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("a.md")?
+        std.sys.write_text(path, "word\n")?
+        let r = mdow.shell_rig([path])?
+        defer r.close()
+        let c = r.scene.a11y.snapshot()
+        let n = c.nodes[c.nodes.len() - 1]
+        n.part = .Text
+        n.label_at = 4294967290
+        n.label_len = 4294967295
+        n.facts_at = 0
+        n.facts = 1
+        for f in [ui.Fact.Letters, .Caret, .Covers, .Range, .Words] {
+            // A count of letters far past what's there, and then half a number.
+            let huge = (1.0e30f32).to_bits()
+            let bytes: Vec<u8> = [(huge & 255).to_u8(), ((huge >> 8) & 255).to_u8(), ((huge >> 16) & 255).to_u8(), ((huge >> 24) & 255).to_u8()].to_vec()
+            for _ in 0..12 { bytes.push(0) }
+            for len in [0u32, 3, 4, 15, 16, 4294967295] {
+                let t = broken(n, [ui.engine.SemFact { fact: f, at: 0, len }], bytes)
+                for k in t.nodes { assert k.lines.to_u64() + k.line_count.to_u64() <= t.lines.len() }
+            }
+        }
+    }
+}
+
+test "a letter's place in a field is found by its number, and past the end is the end" {
+    assert byte_of("héllo", 0) == 0 && byte_of("héllo", 2) == 3 && byte_of("héllo", 5) == 6
+    assert byte_of("héllo", 18446744073709551615) == 6 && byte_of("", 3) == 0
+}
+
+test "what a reader wants to see is scrolled to, in a document too" {
+    provide { std.sys.Host, ui.WindowHost, mdow.SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("long.md")?
+        let text = "# Top\n\n"
+        for i in 0..24 { text.push("Line $i of a page that is taller than the window.\n\n") }
+        std.sys.write_text(path, "$text## Foot\n")?
+        let r = mdow.shell_rig([path])?
+        defer r.close()
+        r.settle_down(3)
+        let .Some(foot) = find(tree_of(page_of(r)), atspi.HEADING, "Foot") else { assert false; return }
+        assert foot.states & atspi.SHOWING == 0
+        let up = mdow.path_of(r.scene, ui.Id { bits: foot.id })
+        assert r.update { mut _, mut s, mut _ => s.reveal_in_rows(up) }
+        r.settle_down(5)
+        assert find(tree_of(page_of(r)), atspi.HEADING, "Foot") is .Some(seen) && seen.states & atspi.SHOWING != 0 && seen.y < foot.y
+        assert !r.update { mut _, mut s, mut _ => s.reveal_in_rows([ui.Id { bits: 5 }]) }
+    }
+}
+
+test "code in a reply is in a group named by its language" {
+    provide { std.sys.Host, ui.WindowHost, mdow.SettingsWork } {
+        let r = mdow.replied("```rust\nlet a = 1;\n```\n\nand\n\n```\nplain\n```")?
+        defer r.close()
+        let t = tree_of(page_of(r))
+        let .Some(group) = find(t, atspi.PANEL, "rust") else { assert false; return }
+        let blocks = [n for n in t.nodes if n.role == atspi.STATIC]
+        assert blocks.len() == 2
+        assert blocks.any({ b => b.parent != atspi.NONE && t.nodes[b.parent.to_u64()].id == group.id })
+        assert blocks.any({ b => b.parent != atspi.NONE && t.nodes[b.parent.to_u64()].id != group.id })
+    }
+}

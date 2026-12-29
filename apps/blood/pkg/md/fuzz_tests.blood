@@ -1,0 +1,22 @@
+/// Markdown nobody would write, for `--fuzz`: it's read to its end, and what comes out is text.
+namespace md
+
+priv const FUZZ_MARKS: [str; 44] = [
+    "a", "b c", "é", "😺", "\n", "\n\n", "\r\n", "\t", "    ", "  \n", "# ", "===\n", "---\n", "***", "* ", "- ", "1. ", "- [x] ", "> ", "`", "```\n", "~~~", "~~",
+    "_", "*", "**", "[", "]", "](", ")", "![", "[^1]", "[^1]: ", "<", ">", "&amp;", "\\", "|", "|---|\n", "http://a.b", "<!--", "-->", "[a]: /b\n", "<b>",
+]
+
+priv fn fuzz_text(mut t: std.Tape) -> str {
+    let out = ""
+    for _ in 0..t.pick(60) { out.push(FUZZ_MARKS[t.pick(FUZZ_MARKS.len())]) }
+    out
+}
+
+test "fuzz: any Markdown ends as whole HTML in each dialect" (seed: u64, mut t: std.Tape) {
+    let text = fuzz_text(mut t)
+    for options in [Options.plain(), Options.commonmark(), Options.gfm()] {
+        let html = to_html_with(text, options)
+        let whole: Option<str> = (try std.text.from_utf8_slice(std.bytes.of_str(html))).ok()
+        assert whole == .Some(html)
+    }
+}

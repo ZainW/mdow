@@ -1,0 +1,200 @@
+/// sRGB colour parsing for `\color` / `\textcolor` / `\colorbox` / `\definecolor`.
+///
+/// Supported models: `named`, `rgb`, `RGB`, `HTML`, `cmyk`, `gray`. Other models return
+/// `Error.Unsupported`. Bad specs return `Error.Malformed`. Channel arithmetic uses `Dim`. No
+/// floats.
+namespace media.tex
+
+/// sRGB colour with 8 bits per channel.
+@derive(Copy, Eq)
+pub struct Color {
+    /// Red channel.
+    pub r: u8
+    /// Green channel.
+    pub g: u8
+    /// Blue channel.
+    pub b: u8
+}
+
+/// Build from red, green, and blue bytes.
+pub fn Color.rgb(r: u8, g: u8, b: u8) -> Color { Color { r, g, b } }
+
+priv fn push_hex2(mut s: str, v: u8) { s.push(std.text.fmt_hex_u64(v.to_u64(), 2)) }
+
+/// CSS hex form `#rrggbb`.
+pub fn Color.css_hex(c: Color) -> str {
+    let s = "#"
+    push_hex2(mut s, c.r)
+    push_hex2(mut s, c.g)
+    push_hex2(mut s, c.b)
+    s
+}
+
+priv const BASE: [(str, u8, u8, u8); 8] = [
+    ("black", 0, 0, 0),
+    ("white", 255, 255, 255),
+    ("red", 255, 0, 0),
+    ("green", 0, 255, 0),
+    ("blue", 0, 0, 255),
+    ("cyan", 0, 255, 255),
+    ("magenta", 255, 0, 255),
+    ("yellow", 255, 255, 0),
+]
+
+/// The eight base names, then the 68 dvips names: a later name wins, as in latex-rust's table.
+priv fn builtin(name: str) -> Option<Color> {
+    for c in DVIPS {
+        if c.0 == name { return .Some(Color.rgb(c.1, c.2, c.3)) }
+    }
+    for c in BASE {
+        if c.0 == name { return .Some(Color.rgb(c.1, c.2, c.3)) }
+    }
+    .None
+}
+
+/// Colours visible to a single parse.
+///
+/// Starts with the built-in names (eight `color` base colours plus the 68 `dvipsnames`) and grows
+/// when `\definecolor` is seen.
+pub struct ColorTable {
+    priv named: Map<str, Color>
+    priv builtins: bool
+}
+
+/// Table pre-filled with built-in names.
+pub fn ColorTable.new() -> ColorTable { ColorTable { named: Map.new(), builtins: true } }
+
+/// Table with no names. Used only as a placeholder when the real table is moved into a
+/// sub-parser.
+pub fn ColorTable.empty() -> ColorTable { ColorTable { named: Map.new(), builtins: false } }
+
+/// Number of names in the table.
+pub fn ColorTable.len(t: ColorTable) -> u64 {
+    if !t.builtins { return t.named.len() }
+    let n = t.named.len() + BASE.len() + DVIPS.len()
+    for name in t.named.keys_view() {
+        if builtin(name) is .Some(_) { n -= 1 }
+    }
+    n
+}
+
+/// True if the table has no names.
+pub fn ColorTable.is_empty(t: ColorTable) -> bool { t.len() == 0 }
+
+/// Look up a name.
+pub fn ColorTable.get(t: ColorTable, name: str) -> Color fails { Error } {
+    if t.named.lookup(name) is .Some(c) { return c }
+    if t.builtins && builtin(name) is .Some(c) { return c }
+    fail Error.Unsupported("named color $name")
+}
+
+/// Define a name from a model and spec, then return the resolved colour.
+pub fn ColorTable.define(mut t: ColorTable, name: str, model: str, spec: str) -> Color fails { Error } {
+    let c = color_spec(model, spec, .Some(t))?
+    t.named.insert(name.clone(), c)
+    c
+}
+
+/// Rust's `char::is_whitespace`.
+pub fn is_white(c: u32) -> bool {
+    (c >= 9 && c <= 13) || c == 0x20 || c == 0x85 || c == 0xa0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200a)
+        || c == 0x2028 || c == 0x2029 || c == 0x202f || c == 0x205f || c == 0x3000
+}
+
+/// Parse a colour from `model` and `spec`.
+///
+/// `table` supplies names for model `named`. Pass `None` to use only built-ins.
+pub fn color_spec(model: str, spec: str, table: Option<view ColorTable>) -> Color fails { Error } {
+    let kind = doc.trim(model)
+    let said = doc.trim(spec)
+    match kind {
+        "named" => {
+            if table is .Some(t) { return t.get(said)? }
+            if builtin(said) is .Some(c) { return c }
+            fail Error.Unsupported("named color $said")
+        }
+        "rgb" => {
+            let v = unit_components(said, 3)?
+            Color.rgb(unit_to_u8(v[0])?, unit_to_u8(v[1])?, unit_to_u8(v[2])?)
+        }
+        "RGB" => {
+            let v = unit_components(said, 3)?
+            Color.rgb(byte_channel(v[0])?, byte_channel(v[1])?, byte_channel(v[2])?)
+        }
+        "HTML" => parse_html(said)?
+        "cmyk" => {
+            let v = unit_components(said, 4)?
+            cmyk_to_rgb(v[0], v[1], v[2], v[3])?
+        }
+        "gray" => {
+            let v = unit_components(said, 1)?
+            let g = unit_to_u8(v[0])?
+            Color.rgb(g, g, g)
+        }
+        _ => fail Error.Unsupported("color model $kind")
+    }
+}
+
+/// Look up a built-in named colour.
+pub fn named_color(name: str) -> Color fails { Error } {
+    if builtin(name) is .Some(c) { return c }
+    fail Error.Unsupported("named color $name")
+}
+
+priv fn parse_html(spec: str) -> Color fails { Error } {
+    let t = doc.trim(spec)
+    let from: u64 = 0
+    while from < t.len() && t.byte(from) == '#' { from += 1 }
+    let s: view str = t[from..]
+    if s.len() != 6 { fail Error.Malformed("HTML color $spec") }
+    let n: u64 = 0
+    for i in 0..6 {
+        let .Some(digit) = std.enc.hex_nibble(s.byte(i)) else { fail Error.Malformed("HTML color $spec") }
+        n = n * 16 + digit.to_u64()
+    }
+    Color.rgb(((n >> 16) & 0xff).to_u8(), ((n >> 8) & 0xff).to_u8(), (n & 0xff).to_u8())
+}
+
+priv fn unit_components(spec: str, n: u64) -> Vec<Dim> fails { Error } {
+    let out: Vec<Dim> = []
+    for part in spec.split(",") {
+        let p = doc.trim(part)
+        if !p.is_empty() { out.push(Dim.parse(p)) }
+    }
+    if out.len() != n { fail Error.Malformed("color spec `$spec` (need $n components)") }
+    out
+}
+
+priv fn cmyk_to_rgb(c: Dim, m: Dim, y: Dim, k: Dim) -> Color fails { Error } {
+    let one = Dim.one()
+    let rest = one.sub(k)
+    let r = one.sub(c).mul(rest)
+    let g = one.sub(m).mul(rest)
+    let b = one.sub(y).mul(rest)
+    Color.rgb(unit_to_u8(r)?, unit_to_u8(g)?, unit_to_u8(b)?)
+}
+
+priv fn unit_to_u8(d: Dim) -> u8 fails { Error } {
+    if d.is_nan() { fail Error.Malformed("color component NaN") }
+    let zero = Dim.zero()
+    let one = Dim.one()
+    let clamped = if d.lt(zero) { zero } else if d.gt(one) { one } else { d.clone() }
+    floor_u8(clamped.mul(Dim.from_i64(255)).add(Dim.ratio(1, 2)))
+}
+
+priv fn byte_channel(d: Dim) -> u8 fails { Error } {
+    if d.is_nan() { fail Error.Malformed("RGB component NaN") }
+    if d.lt(Dim.zero()) || d.gt(Dim.from_i64(255)) { fail Error.Malformed("RGB component out of 0..255") }
+    floor_u8(d.add(Dim.ratio(1, 2)))
+}
+
+priv fn floor_u8(d: Dim) -> u8 {
+    let ans: u64 = 0
+    let bit: u64 = 128
+    while bit > 0 {
+        let cand = std.num.min(ans + bit, 255)
+        if Dim.from_i64(cand.to_i64()).le(d) { ans = cand }
+        bit = bit / 2
+    }
+    ans.to_u8()
+}

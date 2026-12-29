@@ -1,0 +1,201 @@
+/// An SVG as pixels: sized as usvg sizes it, drawn by `svg`.
+namespace media
+
+/// What the root `<svg>` says of its size, as written.
+priv struct Root {
+    width: Option<str> = .None
+    height: Option<str> = .None
+    view_box: Option<str> = .None
+}
+
+/// The root element of a file that is XML all through, every element closed in its turn. `svg`
+/// draws what it can of a broken file; the Rust app draws none of it.
+priv fn root(bytes: [u8]) -> Option<Root> {
+    let scanner = xml.Scanner.new()
+    scanner.push(bytes)
+    scanner.finish()
+    let open: Vec<Vec<u8>> = []
+    let found: Option<Root> = .None
+    loop {
+        let next: Option<xml.Step> = try scanner.next()
+        let step = next?
+        match step {
+            .Token { token } => {
+                let buf = scanner.buffer()
+                if found is .None && (token.kind is .StartTag || token.kind is .EmptyTag) {
+                    if !token.named(buf, "svg") { return .None }
+                    let r = Root {}
+                    if token.attr(buf, "width") is .Some(a) { r.width = .Some(a.value(buf)) }
+                    if token.attr(buf, "height") is .Some(a) { r.height = .Some(a.value(buf)) }
+                    if token.attr(buf, "viewBox") is .Some(a) { r.view_box = .Some(a.value(buf)) }
+                    found = .Some(r)
+                }
+                match token.kind {
+                    .StartTag => {
+                        let name: Vec<u8> = []
+                        name.push_bytes(token.qualified(buf))
+                        open.push(name)
+                    }
+                    .EndTag => {
+                        let name = open.try_pop()?
+                        if !std.bytes.eq(name, token.qualified(buf)) { return .None }
+                    }
+                    _ => {}
+                }
+            }
+            .Eof => return if open.is_empty() { found } else { .None }
+            .NeedMore => {}
+        }
+    }
+}
+
+priv fn is_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+
+/// Where the number at the start of `s` ends: a sign, digits, a point, digits, and an exponent
+/// when digits follow its `e` (so `2em` is two ems).
+priv fn number_end(s: str) -> u64 {
+    let n = s.len()
+    let i: u64 = 0
+    if i < n && (s.byte(i) == '+' || s.byte(i) == '-') { i += 1 }
+    let digits: u64 = 0
+    while i < n && is_digit(s.byte(i)) {
+        i += 1
+        digits += 1
+    }
+    if i < n && s.byte(i) == '.' {
+        i += 1
+        while i < n && is_digit(s.byte(i)) {
+            i += 1
+            digits += 1
+        }
+    }
+    if digits == 0 { return 0 }
+    if i < n && (s.byte(i) == 'e' || s.byte(i) == 'E') {
+        let j = i + 1
+        if j < n && (s.byte(j) == '+' || s.byte(j) == '-') { j += 1 }
+        if j < n && is_digit(s.byte(j)) {
+            while j < n && is_digit(s.byte(j)) { j += 1 }
+            i = j
+        }
+    }
+    i
+}
+
+@derive(Copy, Eq)
+priv enum Unit { None, Em, Ex, Px, In, Cm, Mm, Pt, Pc, Percent }
+
+/// A length as SVG writes one: a number and its unit.
+priv fn length(text: str) -> Option<(f64, Unit)> {
+    let s = doc.trim(text)
+    let end = number_end(s)
+    if end == 0 { return .None }
+    let read: Option<f64> = try std.num.parse_f64(s[..end])
+    let n = read?
+    let unit: Unit = match s[end..] {
+        "" => .None
+        "em" => .Em
+        "ex" => .Ex
+        "px" => .Px
+        "in" => .In
+        "cm" => .Cm
+        "mm" => .Mm
+        "pt" => .Pt
+        "pc" => .Pc
+        "%" => .Percent
+        _ => return .None
+    }
+    .Some((n, unit))
+}
+
+/// A length in CSS pixels at 96 to the inch, in the arithmetic usvg does it in.
+priv fn pixels(n: f64, unit: Unit) -> f32 {
+    let v = n.to_f32()
+    match unit {
+        .None | .Px | .Percent => v
+        .Em => v * 12.0
+        .Ex => v * 12.0 / 2.0
+        .In => v * 96.0
+        .Cm => v * 96.0 / 2.54
+        .Mm => v * 96.0 / 25.4
+        .Pt => v * 96.0 / 72.0
+        .Pc => v * 96.0 / 6.0
+    }
+}
+
+/// The width and height a `viewBox` names, when it has both.
+priv fn view_box(text: str) -> Option<(f32, f32)> {
+    let found: Vec<f64> = []
+    let rest: str = "${doc.trim(text)}"
+    while !rest.is_empty() {
+        let end = number_end(rest)
+        if end == 0 { return .None }
+        let read: Option<f64> = try std.num.parse_f64(rest[..end])
+        found.push(read?)
+        let at = end
+        while at < rest.len() && (rest.byte(at) == ',' || rest.byte(at) == ' ' || rest.byte(at) == '\t' || rest.byte(at) == '\n' || rest.byte(at) == '\r') { at += 1 }
+        rest = "${rest[at..]}"
+    }
+    if found.len() != 4 { return .None }
+    let w = found[2].to_f32()
+    let h = found[3].to_f32()
+    if w > 0.0 && h > 0.0 && w.is_finite() && h.is_finite() && found[0].to_f32().is_finite() && found[1].to_f32().is_finite() { .Some((w, h)) } else { .None }
+}
+
+/// One side of the drawing: what the attribute says, or all of the `viewBox`'s. A drawing with
+/// neither is 100 pixels a side.
+priv fn side(attr: Option<str>, boxed: Option<f32>) -> f32 {
+    let read: (f64, Unit) = if attr is .Some(text) && length(text) is .Some(l) { l } else { (100.0, .Percent) }
+    if read.1 == .Percent {
+        if boxed is .Some(b) { b * (read.0.to_f32() / 100.0) } else { (read.0 / 100.0 * 100.0).to_f32() }
+    } else {
+        pixels(read.0, read.1)
+    }
+}
+
+/// An SVG's size in points, and the pixels to draw it with: `SCALE` to a point, or as near that as
+/// `MAX_PIXELS` allows.
+@derive(Copy)
+priv struct Sized {
+    lw: f32
+    lh: f32
+    scale: f32
+    width: u64
+    height: u64
+}
+
+priv fn sized(lw: f32, lh: f32) -> Sized {
+    let fit = std.num.min(std.num.min(MAX_PIXELS / (lw * SCALE), MAX_PIXELS / (lh * SCALE)), 1.0)
+    let scale = SCALE * fit
+    Sized { lw, lh, scale, width: std.num.max(std.f32.ceil(lw * scale), 1.0).to_u64(), height: std.num.max(std.f32.ceil(lh * scale), 1.0).to_u64() }
+}
+
+/// An SVG's pixels, its words drawn as their letters' outlines (`words.blood`), with the pictures it
+/// links to in files (`linked.blood`) when it's a file itself, in `dir`.
+priv fn raster(move key: str, data: [u8], dir: Option<str>) -> Landed needs { std.sys.Fs, std.sys.Env } {
+    match draw_in(data, dir) {
+        .Ok((w, h, rgba, size)) => .Raster { key, w, h, rgba, size, motion: .None }
+        .Err(e) => .Failed(move key, move e)
+    }
+}
+
+/// The drawing as straight-alpha RGBA, its pixel size and its size in points.
+pub fn draw(source: [u8]) -> Result<(u32, u32, Vec<u8>, [f32; 2]), str> needs { std.sys.Fs, std.sys.Env } { draw_in(source, .None) }
+
+priv fn draw_in(source: [u8], dir: Option<str>) -> Result<(u32, u32, Vec<u8>, [f32; 2]), str> needs { std.sys.Fs, std.sys.Env } {
+    let data = lettered(source)
+    let .Some(r) = root(data) else { return .Err("SVG data parsing failed") }
+    let boxed: Option<(f32, f32)> = if r.view_box is .Some(text) { view_box(text) } else { .None }
+    let lw = side(r.width, if boxed is .Some(b) { .Some(b.0) } else { .None })
+    let lh = side(r.height, if boxed is .Some(b) { .Some(b.1) } else { .None })
+    if !(lw > 0.0 && lh > 0.0 && lw.is_finite() && lh.is_finite()) { return .Err("SVG has an invalid size") }
+    if dir is .Some(d) { data = with_linked(data, d) }
+    let s = sized(lw, lh)
+    let .Ok(vp) = (try svg.probe_svg_sized(data, lw.to_f64(), lh.to_f64(), s.scale.to_f64())) else { return .Err("The image is empty.") }
+    vp.width = s.width
+    vp.height = s.height
+    let .Ok(canvas) = (try svg.canvas_try_new(s.width, s.height)) else { return .Err("The image is empty.") }
+    let ctx = svg.svg_context_new()
+    svg.render_svg_into(data, vp, 0, false, mut canvas, mut ctx)
+    let surface = svg.canvas_into_surface(move canvas)
+    .Ok((s.width.to_u32(), s.height.to_u32(), surface.pixels, [lw, lh]))
+}

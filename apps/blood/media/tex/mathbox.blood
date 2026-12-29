@@ -1,0 +1,119 @@
+/// Box tree from the TeXbook Appendix G layout engine: latex-rust's `layout/mod.rs`.
+///
+/// Dimensions are in em. Multiply by font size at render time.
+namespace media.tex
+
+/// Payload of a `MathBox`.
+@derive(Eq)
+pub enum BoxContent {
+    /// No ink; space only.
+    Empty
+    /// Filled rule. Size is on the parent `MathBox`.
+    Rule
+    /// One font glyph, with a style scale (1 for display/text).
+    Glyph { ch: u32, glyph_id: u16, scale: Dim }
+    /// Children placed left to right on one baseline.
+    HList(Vec<MathBox>)
+    /// Children stacked. The first child sets the list baseline.
+    VList(Vec<MathBox>)
+    /// Horizontal space of the given width.
+    Kern(Dim)
+    /// Foreground colour for the child box.
+    Color(Color, MathBox)
+    /// Background fill behind the child box.
+    BackColor(Color, MathBox)
+    /// Children drawn at the same origin.
+    Overlap(Vec<MathBox>)
+    /// Stroked segment in em, relative to the box baseline.
+    Line { x1: Dim, y1: Dim, x2: Dim, y2: Dim, thickness: Dim }
+    /// Stroked rectangle around the child.
+    Frame { thickness: Dim, stroke: Option<Color>, inner: MathBox }
+}
+
+/// A laid-out box with width, height above baseline, and depth below.
+@derive(Eq)
+pub struct MathBox {
+    /// Advance width.
+    pub width: Dim
+    /// Height above the baseline (non-negative).
+    pub height: Dim
+    /// Depth below the baseline (non-negative).
+    pub depth: Dim
+    /// Italic correction to the right of the box.
+    pub italic: Dim
+    /// Vertical shift in the parent (positive moves up).
+    pub shift: Dim
+    /// What this box draws or holds.
+    pub content: BoxContent
+}
+
+/// Glyph content with scale.
+pub fn BoxContent.glyph(ch: u32, glyph_id: u16, scale: Dim) -> BoxContent { .Glyph { ch, glyph_id, scale: scale.clone() } }
+
+/// Zero-size empty box.
+pub fn MathBox.empty() -> MathBox {
+    MathBox { width: Dim.zero(), height: Dim.zero(), depth: Dim.zero(), italic: Dim.zero(), shift: Dim.zero(), content: .Empty }
+}
+
+/// Filled rule with the given width, height, and depth.
+pub fn MathBox.rule(width: Dim, height: Dim, depth: Dim) -> MathBox {
+    MathBox { width: width.clone(), height: height.clone(), depth: depth.clone(), italic: Dim.zero(), shift: Dim.zero(), content: .Rule }
+}
+
+/// Horizontal kern.
+@inline(never)
+pub fn MathBox.kern(width: Dim) -> MathBox {
+    MathBox { width: width.clone(), height: Dim.zero(), depth: Dim.zero(), italic: Dim.zero(), shift: Dim.zero(), content: .Kern(width.clone()) }
+}
+
+/// Glyph box from font metrics.
+pub fn MathBox.from_glyph(font: MathFont, ch: u32) -> MathBox fails { Error } {
+    let g = font.glyph(ch)?
+    MathBox {
+        width: g.advance
+        height: g.height
+        depth: g.depth
+        italic: font.italic_correction(g.glyph_id)
+        shift: Dim.zero()
+        content: .Glyph { ch, glyph_id: g.glyph_id, scale: Dim.one() }
+    }
+}
+
+/// Pack children left to right. Width is the sum. Height and depth are the max.
+pub fn MathBox.hpack(move children: Vec<MathBox>) -> MathBox {
+    let width = Dim.zero()
+    let height = Dim.zero()
+    let depth = Dim.zero()
+    for c in children {
+        width = width.add(c.width)
+        height = height.max(c.height)
+        depth = depth.max(c.depth)
+    }
+    MathBox { width, height, depth, italic: Dim.zero(), shift: Dim.zero(), content: .HList(children) }
+}
+
+/// Stack children. The first child is the baseline. Later children add depth.
+pub fn MathBox.vpack(move children: Vec<MathBox>) -> MathBox {
+    if children.is_empty() { return MathBox.empty() }
+    let width = Dim.zero()
+    let height = children[0].height.clone()
+    let depth = children[0].depth.clone()
+    for i in 1..children.len() {
+        width = width.max(children[i].width)
+        depth = depth.add(children[i].height)
+        depth = depth.add(children[i].depth)
+    }
+    width = width.max(children[0].width)
+    MathBox { width, height, depth, italic: Dim.zero(), shift: Dim.zero(), content: .VList(children) }
+}
+
+/// Set vertical shift (positive moves up).
+pub fn MathBox.with_shift(move b: MathBox, shift: Dim) -> MathBox {
+    b.shift = shift.clone()
+    b
+}
+
+/// Debug string: `w=… h=… d=…`.
+pub fn MathBox.dim_gold(b: MathBox) -> str {
+    "w=${b.width.to_dec_string()} h=${b.height.to_dec_string()} d=${b.depth.to_dec_string()}"
+}

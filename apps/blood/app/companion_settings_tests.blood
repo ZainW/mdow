@@ -1,0 +1,85 @@
+namespace mdow
+
+test "the agent menu sets the default for new chats" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = settings_rig(false, 560.0, 680.0, .Scale1x, [])?
+        defer r.close()
+        r.update { mut _, mut s, mut tx =>
+            s.panel = .Some(.Settings)
+            tx.scroll_into_view("companion-settings")
+        }
+        r.frame(0.0)
+        r.frame(1.0)
+        assert r.presented("model").is_some()
+        assert r.click("companion-settings-agent")
+        r.frame(0.1)
+        assert r.state().popup.is_some()
+        r.settings_key(.Down)
+        r.settings_key(.Down)
+        r.settings_key(.Enter)
+        assert r.state().companion.agent == .Claude
+        assert r.desk.shared.prefs.get().companion_agent == "claude"
+        assert r.presented("model").is_none()
+    }
+}
+
+priv fn some_model(provider: str, provider_name: str, id: str, name: str) -> companion.types.ModelOption {
+    companion.types.ModelOption { value: "$provider/$id", name: name.clone(), provider_id: provider.clone(), provider_name: provider_name.clone() }
+}
+
+priv fn some_models() -> companion.types.ModelState {
+    companion.types.ModelState {
+        options: [
+            some_model("opencode", "OpenCode Zen", "sonnet", "Claude Sonnet 5.5")
+            some_model("opencode", "OpenCode Zen", "gpt", "GPT-6")
+            some_model("openrouter", "OpenRouter", "ling", "Ling")
+        ]
+        stale: false
+    }
+}
+
+test "the picker lists every model by provider, and the default in Settings" {
+    let all = mdow.companion_picker.choices(some_models(), "", true)
+    assert [c.name.clone() for c in all] == ["OpenCode’s default", "Claude Sonnet 5.5", "GPT-6", "Ling"]
+    assert all[0].value.is_none()
+    assert mdow.companion_picker.choices(some_models(), "", false).len() == 3
+}
+
+test "the picker searches names and providers" {
+    let named = mdow.companion_picker.choices(some_models(), "sonnet", true)
+    assert named.len() == 1
+    assert named[0].value == .Some("opencode/sonnet")
+    let routed = mdow.companion_picker.choices(some_models(), "router", false)
+    assert routed.len() == 1
+    assert routed[0].value == .Some("openrouter/ling")
+    assert mdow.companion_picker.choices(some_models(), "zzz", false).is_empty()
+    // Letters scattered through a name don't match.
+    assert mdow.companion_picker.choices(some_models(), "cnt", false).is_empty()
+    assert mdow.companion_picker.choices(some_models(), "zen gpt", false).len() == 1
+}
+
+test "the Settings window shows the model picker, and its arrows wrap" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = settings_rig(false, 620.0, 700.0, .Scale1x, [])?
+        defer r.close()
+        r.update { mut _, mut s, mut tx =>
+            s.panel = .Some(.Settings)
+            s.companion.models = some_models()
+            tx.scroll_into_view("companion-default-model")
+        }
+        r.frame(0.0)
+        r.frame(1.0)
+        assert r.click("companion-default-model")
+        for _ in 0..3 { r.frame(0.1) }
+        assert r.presented("companion-pick-0").is_some()
+        assert r.state().companion_panel.picking.index == 0
+        for (key, want) in [(ui.KeyIn.Up, 3u64), (.Down, 0)] {
+            r.settings_key(key)
+            assert r.state().companion_panel.picking.index == want
+        }
+        r.settings_key(.Down)
+        r.settings_key(.Enter)
+        assert r.presented("companion-pick-0").is_none()
+        assert r.desk.shared.prefs.get().companion_model == .Some("opencode/sonnet")
+    }
+}

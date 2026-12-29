@@ -1,0 +1,82 @@
+/// Reading and writing JSON whose shape isn't known ahead, as `serde_json` does.
+namespace companion.json
+
+/// `v[key]`, when `v` is an object that has it.
+pub fn at(v: Option<view std.json.Value>, key: str) -> Option<view std.json.Value> {
+    if v is .Some(o) { o.get_view(key) } else { .None }
+}
+
+/// The text at `key`, when there is some there.
+@inline(never)
+pub fn text(v: std.json.Value, key: str) -> Option<str> {
+    if v.get_view(key) is .Some(f) { f.as_str() } else { .None }
+}
+
+/// The text at `key`, or "".
+@inline(never)
+pub fn word(v: std.json.Value, key: str) -> str { text(v, key) ?? "" }
+
+/// An object of these members.
+pub fn object(move members: Vec<(str, std.json.Value)>) -> std.json.Value {
+    let o = std.json.object()
+    for (key, value) in members { o.push(key, value) }
+    o.finish()
+}
+
+pub fn string(s: str) -> std.json.Value { .Str(s.clone()) }
+
+priv fn indent(mut out: str, depth: u64) {
+    out.push("\n")
+    for _ in 0..depth { out.push("  ") }
+}
+
+priv fn write(v: std.json.Value, depth: u64, mut out: str) {
+    match v {
+        .List(items) => {
+            if items.len() == 0 {
+                out.push("[]")
+                return
+            }
+            out.push("[")
+            for i in 0..items.len() {
+                if i > 0 { out.push(",") }
+                indent(mut out, depth + 1)
+                write(items.get(i), depth + 1, mut out)
+            }
+            indent(mut out, depth)
+            out.push("]")
+        }
+        .Object { keys, .. } => {
+            let names: Vec<str> = []
+            for i in 0..keys.len() {
+                if !names.contains(keys.get(i)) { names.push(keys.get(i).clone()) }
+            }
+            if names.is_empty() {
+                out.push("{}")
+                return
+            }
+            names.sort()
+            out.push("{")
+            let first = true
+            for name in names {
+                let .Some(value) = v.get_view(name) else { continue }
+                if !first { out.push(",") }
+                first = false
+                indent(mut out, depth + 1)
+                out.push(std.json.encode(name))
+                out.push(": ")
+                write(value, depth + 1, mut out)
+            }
+            indent(mut out, depth)
+            out.push("}")
+        }
+        _ => out.push(std.json.encode(v))
+    }
+}
+
+/// Two spaces to a level and an object's names in order, as `serde_json::to_string_pretty`.
+pub fn pretty(v: std.json.Value) -> str {
+    let out = ""
+    write(v, 0, mut out)
+    out
+}

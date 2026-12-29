@@ -1,0 +1,295 @@
+/// Mdow's controls: the buttons of `components.rs`, and the rune-kit pieces Mdow draws with
+/// (keycaps, pills, chips, a switch, a checkbox, the segmented control, a disclosure head, the
+/// spinner, skeletons, the progress bar, rules). Every control here is a Tab stop pressed by
+/// Return and Space, shows the focus ring only when the keyboard put focus on it, and tells a
+/// screen reader its name, what it is and how it stands.
+namespace kit
+
+/// Gives the window Mdow's focus ring: 2 points of the accent, 2 points clear of the control.
+/// Call it once for a scene, and again when the palette changes.
+pub fn focus_ring<Msg>(mut w: ui.Scene<Msg>, p: kit.Pal) {
+    w.set_focus_ring(p.accent, 2.0, 4.0)
+}
+
+/// `top` over `bottom`, when `bottom` may be nothing at all.
+fn laid_over(top: ui.Color, bottom: ui.Color) -> ui.Color {
+    if bottom.a <= 0.0 { top } else if bottom.a >= 1.0 { over(top, bottom) } else {
+        // Two washes: the alpha of both, the colour of the upper where it covers.
+        let a = 1.0 - (1.0 - top.a) * (1.0 - bottom.a)
+        let t = if a > 0.0 { top.a / a } else { 0.0 }
+        ui.Color { r: bottom.r + (top.r - bottom.r) * t, g: bottom.g + (top.g - bottom.g) * t, b: bottom.b + (top.b - bottom.b) * t, a }
+    }
+}
+
+/// A button's colours as Rune paints them: its fill, what lies over that under the pointer and
+/// while held, its ink, and a hairline round it or none.
+@derive(Copy)
+pub struct Skin {
+    pub fill: ui.Color
+    pub hover: ui.Color
+    pub press: ui.Color
+    pub ink: ui.Color
+    pub border: ui.Color = ui.Color.clear()
+}
+
+/// The box of a control with `skin`, its focus ring 4 points out as rune-kit's controls have it (what
+/// the app makes itself has the window's 3, `focus_ring`): its fill at rest, under the pointer and held. The engine
+/// swaps one fill for another where Rune lays a wash over the fill, so each is worked out here.
+pub fn Skin.style(s: kit.Skin, radius: f32, enabled: bool) -> ui.Style {
+    let hover = laid_over(s.hover, s.fill)
+    let press = laid_over(s.press, hover)
+    ui.Style {
+        bg: if s.fill.a > 0.0 { .Some(s.fill) } else { .None }
+        hover_bg: if enabled { .Some(hover) } else { .None }
+        pressed_bg: if enabled { .Some(press) } else { .None }
+        border_w: if s.border.a > 0.0 { 1.0 } else { 0.0 }
+        border: if s.border.a > 0.0 { .Some(s.border) } else { .None }
+        border_exact: true
+        radius
+        ring_at: .Wide
+    }
+}
+
+/// Makes the row, column or stack just opened one control that sends `msg` when pressed, and
+/// tells a screen reader about it as `say` does. Call it first in the block, before any child:
+/// the toolkit hangs a press, a name and a description on the node declared last, which after
+/// a child is that child. `flags` with `ui.DISABLED` leaves it out of reach.
+pub fn press<Msg>(mut v: ui.View<Msg>, move msg: Msg, name: str, flags: u8, more: str) {
+    if (flags & ui.DISABLED) == 0u8 { v.on_click(move msg) } else { let _ = move msg }
+    kit.say(mut v, name, flags, more)
+}
+
+/// What a screen reader is told about the node declared last (inside a row's block and before
+/// its first child, that is the row): its `name`, its state `flags`
+/// (`ui.CHECKED`, `ui.EXPANDED`, `ui.SELECTED`, `ui.DISABLED`) and `more`, its description. What
+/// kind of control it is goes to `v.part` after this, and its shortcut to `v.fact(.Keys, …)`.
+pub fn say<Msg>(mut v: ui.View<Msg>, name: str, flags: u8, more: str) {
+    v.name(name)
+    if flags != 0u8 || !more.is_empty() { v.describe(flags, more) }
+}
+
+/// A label on a control's face: drawn, and left out of the tree a screen reader walks, since the
+/// control says it. Its ink is `rest`, and `lit` while the control is under the pointer.
+pub fn face<Msg>(mut v: ui.View<Msg>, key: str, text: str, ty: kit.Type, rest: ui.Color, lit: ui.Color) {
+    let st = v.style(ui.Style { color: .Some(rest), hover_color: .Some(lit), inherit_hover: true, font: ty.font(), offset_y: drop_of(mut v, ty) })
+    v.text_box(key, text, .Hug, .Fixed(ty.line_height()), st)
+    v.decorative()
+}
+
+/// As `face`, in a box `w` wide that cuts its words with "…".
+pub fn face_in<Msg>(mut v: ui.View<Msg>, key: str, text: str, ty: kit.Type, rest: ui.Color, lit: ui.Color, w: ui.Sizing) {
+    let st = v.style(ui.Style { color: .Some(rest), hover_color: .Some(lit), inherit_hover: true, font: ty.font(), offset_y: drop_of(mut v, ty) })
+    v.text_box(key, text, w, .Fixed(ty.line_height()), st)
+    v.decorative()
+}
+
+// ---- keycaps and pills
+
+const CAP_H: f32 = 14.0
+const CAP_PAD: f32 = 4.0
+const CAP_GAP: f32 = 2.0
+
+fn cap_type() -> kit.Type { kit.sans(11.0, kit.MEDIUM).lh_pt(11.0) }
+
+/// A shortcut as keycaps, one string a cap ("⌘", "K"): rune-kit's `Keybind`. `edged` gives each
+/// a hairline, for caps on a light field where their fill is a shade from the field's. A screen
+/// reader isn't told: the control says its shortcut.
+pub fn keycaps<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, caps: [str], edged: bool) {
+    if caps.len() == 0 { return }
+    let ty = cap_type()
+    v.row(key, ui.Box { w: .Hug, h: .Fixed(CAP_H), gap: CAP_GAP, align: .Center }) { mut v =>
+        v.decorative()
+        for i in 0u64..caps.len() {
+            let w = std.num.max<f32>(std.f32.ceil(width_of(mut v, caps[i], ty)) + CAP_PAD * 2.0, CAP_H)
+            let st = v.style(ui.Style {
+                bg: .Some(p.layer(3u8)), radius: RADIUS_XS, color: .Some(p.secondary)
+                border_w: if edged { 1.0 } else { 0.0 }, border: if edged { .Some(p.strong_line) } else { .None }
+                font: ui.Font.aligned(ty.size, ty.face(), .Center)
+            })
+            v.row_ix(i, ui.Box { w: .Fixed(w), h: .Fixed(CAP_H), style: st, align: .Center, justify: .Center }) { mut v =>
+                let ink = v.style(ui.Style { color: .Some(p.secondary), font: ui.Font.aligned(ty.size, ty.face(), .Center) })
+                v.text_box("k", caps[i], .Fixed(w), .Fixed(ty.line_height()), ink)
+            }
+        }
+    }
+}
+
+/// A count in a pill `size` tall: rune-kit's `Badge` as Mdow shapes it.
+pub fn pill<Msg>(mut v: ui.View<Msg>, key: str, count: str, size: f32, fill: ui.Color, ink: ui.Color) {
+    let ty = kit.sans(11.0, kit.SEMIBOLD).tabular()
+    let w = std.num.max<f32>(std.f32.ceil(width_of(mut v, count, ty)) + 8.0, size)
+    let st = v.style(ui.Style { bg: .Some(fill), radius: size / 2.0 })
+    v.row(key, ui.Box { w: .Fixed(w), h: .Fixed(size), style: st, align: .Center, justify: .Center }) { mut v =>
+        let t = v.style(ui.Style { color: .Some(ink), font: ui.Font.aligned(ty.size, ty.face(), .Center) })
+        v.text_box("n", count, .Fixed(w), .Fixed(ty.line_height()), t)
+    }
+}
+
+/// A count in an accent pill: what waits behind a button (`count_pill`).
+pub fn count_pill<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, count: str, size: f32) {
+    pill(mut v, key, count, size, p.accent, p.paper)
+}
+
+/// How a chrome button is drawn: a bare icon, a text label, or a field-like box.
+@derive(Copy, Eq)
+pub enum Chrome { Icon, Text, Field }
+
+/// A borderless button for the window's chrome, with a fill under the pointer: `ChromeButton`.
+pub struct ChromeButton {
+    pub icon: Option<kit.Icon> = .None
+    pub icon_size: f32 = 14.0
+    /// Its name, and its words unless `shown` gives others.
+    pub title: str
+    pub shown: str = ""
+    /// What a screen reader is told besides: what the button does, when its words don't say.
+    pub says: str = ""
+    pub style: kit.Chrome = kit.Chrome.Icon
+    /// Its shortcut, one string a keycap, drawn at its end when it is written out.
+    pub keys: Vec<str> = []
+    /// The shortcut as a screen reader hears it ("Ctrl+K").
+    pub keys_said: str = ""
+    pub on: bool = false
+    pub enabled: bool = true
+    /// The icon gives way to the spinner: a refresh under way.
+    pub spinning: bool = false
+    /// A fixed width, or 0 to fit.
+    pub width: f32 = 0.0
+    pub pad: f32 = 10.0
+    /// A count after the words, 0 for none.
+    pub count: u64 = 0
+    pub has_count: bool = false
+    /// A count in an accent pill beside the icon.
+    pub badge: u64 = 0
+    pub has_badge: bool = false
+    pub dot: bool = false
+    pub strong: bool = false
+}
+
+fn chrome_glyph<Msg>(mut v: ui.View<Msg>, b: kit.ChromeButton, rest: ui.Color, lit: ui.Color) {
+    if b.icon is .Some(i) {
+        if b.spinning { kit.spinner(mut v, "spin", b.icon_size, rest) } else { kit.icon_lit(mut v, "i", i, b.icon_size, rest, lit) }
+    }
+}
+
+/// Draws `b`, which sends `msg` when pressed.
+pub fn chrome_button<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, b: kit.ChromeButton, move msg: Msg) {
+    let field = b.style == kit.Chrome.Field
+    let rest = if !b.enabled { p.tertiary } else if field || !b.on { p.secondary } else { p.text }
+    let lit = if b.enabled && !field { p.text } else { rest }
+    let on = b.on && b.enabled
+    let fill = if on && b.strong { p.selected } else if field || on { p.hover } else { ui.Color.clear() }
+    let weight = if on && b.strong { kit.SEMIBOLD } else { kit.MEDIUM }
+    let skin = kit.Skin { fill, hover: if field { p.selected } else { p.hover }, press: p.hover, ink: rest }
+    let st = v.style(skin.style(7.0, b.enabled))
+    let wide: ui.Sizing = if b.width > 0.0 && !b.has_badge { .Fixed(b.width) } else { .Hug }
+    let flags: u8 = (if !b.enabled { ui.DISABLED } else { 0u8 }) | (if b.on && b.style != kit.Chrome.Field { ui.SELECTED } else { 0u8 })
+    if b.style == kit.Chrome.Icon && !b.has_badge {
+        let side: ui.Sizing = if b.width > 0.0 { .Fixed(b.width) } else { .Fixed(CHROME_HEIGHT) }
+        v.row(key, ui.Box { w: side, h: .Fixed(CHROME_HEIGHT), style: st, align: .Center, justify: .Center }) { mut v =>
+            kit.press(mut v, move msg, b.title, flags, b.says)
+            v.fact(.Keys, b.keys_said)
+            chrome_glyph(mut v, b, rest, lit)
+        }
+    } else if b.style == kit.Chrome.Icon {
+        // The glyph keeps the inset it has in a bare 28 point button; the pill sits a little
+        // closer to it than to the button's edge, so the two read as one.
+        let left = std.num.max<f32>((CHROME_HEIGHT - b.icon_size) / 2.0, 0.0)
+        let shown = if b.badge > 99 { "99+" } else { "${b.badge}" }
+        v.row(key, ui.Box { w: .Hug, h: .Fixed(CHROME_HEIGHT), style: st, gap: 4.0, align: .Center, pad: ui.Insets { left, right: 6.0 } }) { mut v =>
+            kit.press(mut v, move msg, b.title, flags, b.says)
+            v.fact(.Keys, b.keys_said)
+            chrome_glyph(mut v, b, rest, lit)
+            kit.count_pill(mut v, p, "count", shown, 16.0)
+        }
+    } else {
+        let words = if b.shown.is_empty() { b.title } else { b.shown }
+        let ty = kit.sans(13.0, if field { kit.REGULAR } else { weight }).tabular()
+        v.row(key, ui.Box { w: wide, h: .Fixed(CHROME_HEIGHT), style: st, gap: 7.0, align: .Center, pad: ui.Insets.xy(b.pad, 0.0) }) { mut v =>
+            kit.press(mut v, move msg, b.title, flags, b.says)
+            v.fact(.Keys, b.keys_said)
+            chrome_glyph(mut v, b, rest, lit)
+            if b.width > 0.0 { kit.face_in(mut v, "t", words, ty, rest, lit, .Fill) } else { kit.face(mut v, "t", words, ty, rest, lit) }
+            if b.has_count {
+                // On the open tab the count sits on the stronger surface, where the tertiary ink is too faint.
+                kit.face(mut v, "n", "${b.count}", kit.sans(13.0, kit.MEDIUM).tabular(), if on { p.secondary } else { p.tertiary }, if on { p.secondary } else { p.tertiary })
+            }
+            if b.dot {
+                let d = v.style(ui.Style { bg: .Some(p.accent), radius: 2.5 })
+                v.col("dot", ui.Box { w: .Fixed(5.0), h: .Fixed(CHROME_HEIGHT), pad: ui.Insets { top: 6.0 } }) { mut v =>
+                    v.rect("d", ui.Box { w: .Fixed(5.0), h: .Fixed(5.0), style: d })
+                }
+            }
+            if b.keys.len() > 0 {
+                if b.width > 0.0 { v.spacer("room", .Fill, .Fixed(1.0)) } else { v.spacer("room", .Fixed(7.0), .Fixed(1.0)) }
+                kit.keycaps(mut v, p, "keys", b.keys, field && !p.dark)
+            }
+        }
+    }
+}
+
+/// Words that are a link: the accent, pressed like a button (rune-kit's `Link`).
+pub fn link<Msg>(mut v: ui.View<Msg>, key: str, text: str, ty: kit.Type, rest: ui.Color, lit: ui.Color, move msg: Msg) {
+    let st = v.style(ui.Style { radius: RADIUS_XS })
+    v.row(key, ui.Box { w: .Hug, h: .Fixed(ty.line_height()), style: st, align: .Center }) { mut v =>
+        kit.press(mut v, move msg, text, 0u8, "")
+        v.part(.Link)
+        kit.face(mut v, "t", text, ty, rest, lit)
+    }
+}
+
+// ---- switches, checkboxes, segments
+
+/// A 1 point rule across: `rule`.
+pub fn rule<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str) {
+    let st = v.style(ui.Style { bg: .Some(p.line) })
+    v.rect(key, ui.Box { w: .Fill, h: .Fixed(1.0), style: st })
+    v.decorative()
+}
+
+/// A 1 point rule down, `h` tall.
+pub fn vrule<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, h: f32) {
+    let st = v.style(ui.Style { bg: .Some(p.line) })
+    v.rect(key, ui.Box { w: .Fixed(1.0), h: .Fixed(h), style: st })
+    v.decorative()
+}
+
+/// Something is loading: rune-kit's `Spinner`, five by five dots with a light that goes round each
+/// square of them every 1.8 seconds and leaves a trail. It moves with no redraw, every one of them
+/// together, and stands still under Reduce Motion (`w.prefer`).
+pub fn spinner<Msg>(mut v: ui.View<Msg>, key: str, size: f32, color: ui.Color) {
+    let unit = size / 16.0
+    v.canvas(key, ui.Size { w: size, h: size }) { mut cx, _ =>
+        for i in 0u64..25 {
+            let (x, y) = ((i % 5).to_f32() - 2.0, (i / 5).to_f32() - 2.0)
+            let (cx_, cy) = ((8.0 + x * 3.0) * unit, (8.0 + y * 3.0) * unit)
+            let ring = std.num.max<f32>(x.abs(), y.abs())
+            // The one in the middle glows like a fresh trail.
+            let (at, behind, ahead) = radar_place(x, y, ring)
+            let since = 0.22 - at - std.f32.floor(0.22 - at)
+            let still = if ring == 0.0 { 0.64 } else { ui.canvas.radar_level(since, behind, ahead) }
+            let drift = if ring == 0.0 { ui.canvas.Drift.Still } else { ui.canvas.Drift.Radar { period_ns: 1800000000u64, at, behind, ahead, still } }
+            cx.line(ui.canvas.Pt.new(cx_ - unit, cy), ui.canvas.Pt.new(cx_ + unit, cy), ui.canvas.StrokeStyle {
+                width: unit * 2.0, ink: alpha(color, color.a * still), drift
+            })
+        }
+    }
+    v.name("Loading")
+    v.part(.Progress)
+    v.traits(ui.BUSY)
+}
+
+/// Where the dot at `(x, y)` is on its square, clockwise from the top in turns, and how far the dots
+/// behind and ahead of it are.
+priv fn radar_place(x: f32, y: f32, ring: f32) -> (f32, f32, f32) {
+    let turn = std.f32.atan2(x, 0.0 - y) / 6.2831853
+    let at = turn - std.f32.floor(turn)
+    if ring < 2.0 { return (at, 0.125, 0.125) }
+    // Sixteen dots: from the middle of a side to the next is 0.0738 of a turn, on to the corner 0.0512.
+    let (wide, narrow): (f32, f32) = (0.074, 0.051)
+    if x == 0.0 || y == 0.0 { (at, wide, wide) }
+    else if x.abs() == y.abs() { (at, narrow, narrow) }
+    else {
+        let within = at * 4.0 - std.f32.floor(at * 4.0)
+        if within < 0.5 { (at, wide, narrow) } else { (at, narrow, wide) }
+    }
+}

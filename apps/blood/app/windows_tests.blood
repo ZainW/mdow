@@ -1,0 +1,48 @@
+namespace mdow.windows
+
+test "commands wait for their own window, in order" {
+    let t = Table {}
+    t.send(MAIN, .Find)
+    t.send(3, .Reload)
+    t.send(MAIN, .FindNext)
+    assert t.take(MAIN) == [mdow.Cmd.Find, mdow.Cmd.FindNext]
+    assert t.take(MAIN).is_empty()
+    assert t.waiting()
+    assert t.take(3) == [mdow.Cmd.Reload]
+    assert !t.waiting()
+}
+
+test "a command from Settings goes to the document window focused last" {
+    let t = Table {}
+    assert t.document_target() == MAIN
+    t.register(MAIN)
+    t.register(3)
+    t.register(SETTINGS)
+    t.set_focused(3, true)
+    t.set_focused(MAIN, true)
+    t.set_focused(SETTINGS, true)
+    assert t.document_target() == MAIN
+    t.unregister(MAIN)
+    assert t.document_target() == 3
+}
+
+test "each new window gets a name of its own" {
+    let t = Table {}
+    let a = t.open_new(["/a.md"])
+    let b = t.open_new([])
+    assert a != b
+    assert key(a) == "window-1" && key(b) == "window-2"
+    let first = t.take_pending()
+    assert first.len() == 2 && first[0].0 == a && first[0].1 == ["/a.md"]
+    assert t.take_pending().is_empty()
+}
+
+/// A window's name, as Rust has it.
+fn key(id: u64) -> str {
+    match id {
+        MAIN => "main"
+        SETTINGS => "settings"
+        SHORTCUTS => "shortcuts"
+        n => "window-${n - FIRST_OTHER + 1}"
+    }
+}

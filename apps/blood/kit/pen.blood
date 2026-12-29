@@ -1,0 +1,513 @@
+/// What a row of a list draws its texts with, so that they can be selected, found and pressed.
+namespace kit
+
+/// A letter's place on its line: the byte it starts at, or the line's end.
+@derive(Copy)
+struct Stop { at: u32, line: u32, x: f32 }
+
+/// Where a link goes, and the bytes it covers.
+struct Target { from: u32, to_byte: u32, to: str }
+
+/// A text of a row as it was set: what a press is matched against, and what the next draw of the
+/// same text uses again.
+pub struct RowText {
+    name: u32
+    /// Its place among the row's texts, and the group it is of (`Pen.group`).
+    index: u32
+    group: u32
+    id: ui.Id
+    /// Of everything but the text that its setting depends on.
+    stamp: u64
+    text: str
+    laid: kit.Laid
+    /// How wide its box is, which may be more than its words are.
+    w: f32
+    /// How wide the bullet left of its first line is.
+    bullet: f32
+    stops: Vec<kit.Stop>
+    links: Vec<kit.Target>
+    /// Where it stands: from the view's left, and from its row's top.
+    x: f32 = 0.0
+    y: f32 = 0.0
+    placed: bool = false
+}
+
+/// The byte nearest `(px, py)`, from the text's top left.
+fn RowText.byte_at(t: kit.RowText, px: f32, py: f32) -> u32 {
+    let line = if py <= 0.0 { 0u32 } else { line_at(t.laid, py) }
+    let best = t.text.len().to_u32()
+    if line.to_u64() < t.laid.rows.len() { best = t.laid.rows[line.to_u64()].from.to_u32() }
+    let near: f32 = 1.0e9
+    for s in t.stops {
+        if s.line != line { continue }
+        let d = std.f32.abs(s.x - px)
+        if d < near {
+            near = d
+            best = s.at
+        }
+    }
+    best
+}
+
+/// The link at `(px, py)`, by its place among the text's links.
+fn RowText.link_at(t: kit.RowText, px: f32, py: f32) -> Option<u32> {
+    if t.links.is_empty() || py < 0.0 || py >= t.laid.tall { return .None }
+    let line = line_at(t.laid, py)
+    for s in t.laid.segs {
+        if s.line != line || px < s.x || px >= s.x + s.w { continue }
+        for i in 0..t.links.len() {
+            if s.from >= t.links[i].from.to_u64() && s.from < t.links[i].to_byte.to_u64() { return .Some(i.to_u32()) }
+        }
+    }
+    .None
+}
+
+/// Whether there are words at `(px, py)`, rather than the room beside or under them.
+fn RowText.covers(t: kit.RowText, px: f32, py: f32) -> bool { py >= 0.0 && py < t.laid.tall && px >= 0.0 && px <= t.laid.right + 1.0 }
+
+/// The colours of what lies over a page's texts.
+@derive(Copy)
+pub struct PageInk {
+    /// Behind selected words.
+    pub selection: ui.Color
+    /// The selection as it is written and the ground texts are on: `Over.sel_written`, `.ground`.
+    pub selecting: ui.Color = ui.Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }
+    pub ground: ui.Color = ui.Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }
+    /// How round chips and matches are: `Over.radius`.
+    pub radius: f32 = 4.0
+    /// Behind a find match, and the words on it.
+    pub hit: ui.Color
+    pub hit_ink: ui.Color
+    /// The same for the current one.
+    pub current: ui.Color
+    pub current_ink: ui.Color
+    /// Under the link the pointer is on.
+    pub link: ui.Color
+    /// The scroll bar's thumb.
+    pub thumb: ui.Color
+    /// The scroll bar's thumb while the pointer isn't on it.
+    pub thumb_rest: ui.Color
+}
+
+/// An object of a text that has no picture: its span's place among the text's spans, where it
+/// stands from the text's top left, and how much of it shows while its words fade in.
+@derive(Copy)
+pub struct Held { pub span: u64, pub at: ui.Rect, pub shown: f32 }
+
+/// The group of a text by itself, as Rune's `selectable` texts are outside a `selection_group`.
+pub const ALONE: u32 = 0xFFFFFFFFu32
+
+/// Draws one row's texts. The list hands a new one to each row: it counts the texts, so that find,
+/// selection and copying mean the same one by the same number, and draws the selection.
+pub struct Pen {
+    name: u32
+    row: u64
+    next: u32 = 0u32
+    regions: u32 = 0u32
+    /// Where the next text probably is among those the list kept.
+    had: u64 = 0
+    ink: kit.PageInk
+    span: Option<(kit.Point, kit.Point)>
+    under: kit.Under
+    ringed: ui.Id
+    /// Whether the rows were named anew, so that nothing known of a grid holds.
+    fresh: bool
+    /// The row's top in the view, and how high the view is.
+    top: f32
+    view: f32
+    /// Its corner in the window when nothing is scrolled: what rounds to pixels counts from it.
+    stands: (f32, f32)
+    /// Pixels to a point.
+    scale: f32
+    /// The group the next texts are of, which a selection that starts in one of them stays in: Rune's
+    /// `selection_group`. 0 is the list's, from row to row; any other is the row's own, or `kit.ALONE`.
+    pub group: u32 = 0u32
+    /// The next text is a heading of this level, or 0.
+    level: u64 = 0
+    /// How wide the bullet the next text comes after is.
+    bullet: f32 = 0.0
+    /// Which of the row's texts have words fading in, and how much of each shows.
+    fades: Vec<(u32, Vec<kit.Shown>)> = []
+    /// What was made for the list to know.
+    texts: Vec<kit.RowText> = []
+    across: Vec<kit.Across> = []
+    /// How many zones the row has so far.
+    boxes: u32 = 0u32
+    /// The zone the pointer is over.
+    zone: Option<(u32, u32)>
+    zones: Vec<kit.Zone> = []
+    grids: Vec<kit.Grid> = []
+    current: Option<(u32, u32, f32, f32)> = .None
+    /// The objects of the last text that have no picture. Its caller draws them, in one stack with it:
+    /// Rune's `El.inline`.
+    pub held: Vec<kit.Held> = []
+}
+
+/// How many texts the row has so far: the number the next one gets.
+pub fn Pen.count(pen: kit.Pen) -> u64 { pen.next.to_u64() }
+/// Texts are drawn on `ground` from here on, which is opaque. Returns what they were on.
+pub fn Pen.on(mut pen: kit.Pen, ground: ui.Color) -> ui.Color { std.mem.replace(mut pen.ink.ground, ground) }
+/// The next text is a heading of this level.
+pub fn Pen.heading(mut pen: kit.Pen, level: u64) { pen.level = level }
+/// The next text comes after a bullet `w` wide, a press on which starts at its first letter; 0 for none.
+pub fn Pen.after_bullet(mut pen: kit.Pen, w: f32) { pen.bullet = w }
+/// The text `after` the next one has words that are fading in: `Reveal.shown`.
+pub fn Pen.fade(mut pen: kit.Pen, after: u64, move words: Vec<kit.Shown>) { pen.fades.push((pen.next + after.to_u32(), move words)) }
+/// Counts `n` texts that aren't drawn as text: a closed part's, a formula drawn as a picture.
+pub fn Pen.skip(mut pen: kit.Pen, n: u64) { pen.next += n.to_u32() }
+
+/// The table that begins with the row's next text, `pad` under its top, as the last draw set it at
+/// `width` in `ty`, or a new one without columns.
+pub fn Pen.grid<Msg>(pen: kit.Pen, mut v: ui.View<Msg>, l: kit.Rows, ty: kit.Type, width: f32, pad: f32) -> kit.Grid {
+    let none: Vec<kit.Span> = []
+    let stamp = stamp_of(mut v, none, ty, kit.Wrap { width })
+    if !pen.fresh {
+        for g in l.grids { if g.name == pen.name && g.first == pen.next && g.stamp == stamp { return g.clone() } }
+    }
+    kit.Grid { name: pen.name, first: pen.next, stamp, pad, widths: [] }
+}
+
+/// Keeps a table for the next draw, once its lines are noted.
+pub fn Pen.keep(mut pen: kit.Pen, move g: kit.Grid) { pen.grids.push(move g) }
+
+/// Whether line `r` of a table is in the view or near it. The first always is: the others are
+/// placed by it. A table no taller than the view is drawn whole.
+pub fn Pen.near(pen: kit.Pen, g: kit.Grid, r: u64) -> bool {
+    let .Some(y) = g.y else { return true }
+    if r == 0 || r + 1 >= g.tops.len() || pt(g.tops[g.tops.len() - 1]) <= pen.view { return true }
+    let top = pen.top + y - g.pad
+    top + pt(g.tops[r + 1]) > -beyond(pen.view) && top + pt(g.tops[r]) < pen.view + beyond(pen.view)
+}
+
+/// How high line `r` of a table is.
+pub fn Grid.height(g: kit.Grid, r: u64) -> f32 { pt(g.tops[r + 1] - g.tops[r]) }
+
+fn mix_in(h: u64, x: u64) -> u64 { (h ^ x).wrapping_mul(0x100000001B3) }
+fn mix_f(h: u64, x: f32) -> u64 { mix_in(h, x.to_bits().to_u64()) }
+
+fn type_stamp(h: u64, t: kit.Type) -> u64 {
+    let f = t.font()
+    mix_f(mix_f(mix_f(mix_in(h, f.face.to_u64()), t.size), t.line_height()), t.track)
+}
+
+/// Everything a paragraph's setting depends on but its words. `v` says how the faces are now:
+/// the reader may choose others.
+fn stamp_of<Msg>(mut v: ui.View<Msg>, spans: [kit.Span], ty: kit.Type, wrap: kit.Wrap) -> u64 {
+    let h = type_stamp(0xCBF29CE484222325, ty)
+    h = mix_f(mix_f(h, wrap.width), wrap.hang)
+    h = mix_in(h, wrap.max_lines.to_u64() * 8 + (if wrap.anywhere { 1 } else { 0 }) + (if wrap.single { 2 } else { 0 }) + (if wrap.greedy { 4 } else { 0 }))
+    h = mix_in(h, match wrap.align { .Left => 0, .Center => 1, _ => 2 })
+    let b = v.font_box(ty.font())
+    h = mix_f(mix_f(h, b.ascent), v.measure_text("mno", ty.font()))
+    for s in spans {
+        h = type_stamp(mix_in(mix_in(h, s.from), s.to), s.ty)
+        h = mix_f(mix_f(mix_in(h, s.link.to_u64()), s.pad), s.raise)
+        if s.object is .Some(o) { h = mix_f(mix_f(mix_f(h, o.w), o.up), o.down) }
+    }
+    h
+}
+
+/// Where each letter of a set paragraph stands. A line's last stop is its end, before the space
+/// it was broken at.
+fn stops_of<Msg>(mut v: ui.View<Msg>, text: str, spans: [kit.Span], ty: kit.Type, l: kit.Laid) -> Vec<kit.Stop> {
+    let out: Vec<kit.Stop> = Vec.with_capacity(text.len() + 1)
+    for i in 0..l.segs.len() {
+        let s = l.segs[i]
+        let rtl = s.level & 1u8 != 0u8
+        let lead = lead_of(spans, s)
+        let whole = s.span != NO_SPAN && spans[s.span.to_u64()].object is .Some(_)
+        if whole { out.push(kit.Stop { at: s.from.to_u32(), line: s.line, x: if rtl { s.x + s.w } else { s.x } }) } else {
+            let own = type_of(spans, s.span, ty)
+            // Letters by themselves, stretched to the run's own width: kerning is spread over it.
+            let first = out.len()
+            let x: f32 = 0.0
+            let at = s.from
+            let widths = [0.0f32; 128]
+            while at < s.to {
+                out.push(kit.Stop { at: at.to_u32(), line: s.line, x })
+                let simple = text.byte(at) < 128u8 && (at + 1 == s.to || text.byte(at + 1) < 128u8) && text.byte(at) != 13u8
+                let next = if simple { at + 1 } else { std.num.min<u64>(text.next_grapheme(at), s.to) }
+                if next == at + 1 {
+                    let b = text.byte(at).to_u64()
+                    if widths[b] == 0.0 { widths[b] = advance(mut v, text[at..next], own) }
+                    x += widths[b]
+                } else { x += advance(mut v, text[at..next], own) }
+                at = next
+            }
+            let by = if x > 0.0 { (s.w - lead * 2.0) / x } else { 1.0 }
+            for k in first..out.len() {
+                let offset = lead + out[k].x * by
+                out[k].x = s.x + (if rtl { s.w - offset } else { offset })
+            }
+        }
+        let last = i + 1 == l.segs.len() || l.segs[i + 1].line != s.line
+        if !last && !rtl && l.segs[i + 1].level == s.level { continue }
+        let broken = s.line.to_u64() + 1 < l.rows.len() && s.to > s.from && is_space(text.byte(s.to - 1)) && l.rows[s.line.to_u64() + 1].from == s.to
+        if !broken { out.push(kit.Stop { at: s.to.to_u32(), line: s.line, x: if rtl { s.x } else { s.x + s.w } }) }
+    }
+    out
+}
+
+/// The node's id inside its own block.
+fn rows_text(l: kit.Rows, name: u32, index: u32) -> u64 { l.texts.find_index({ t => t.name == name && t.index == index }) ?? l.texts.len() }
+
+/// A paragraph of the row, which can be selected: Rune's `rich(text, spans).wrap().selectable(true)`
+/// with its links and find matches. `spans` are in order, none over another; a span's `link` is
+/// one more than its target's place in `links`. `hits` are find's matches in this text, in order.
+/// `l` is the list being drawn. Returns its height.
+pub fn Pen.text<Msg>(mut pen: kit.Pen, mut v: ui.View<Msg>, l: kit.Rows, key: str, text: str, spans: [kit.Span], links: [str],
+    ty: kit.Type, color: ui.Color, wrap: kit.Wrap, hits: [kit.Hit]) -> f32 {
+    pen.linked(mut v, l, key, text, spans, links, ty, color, wrap, hits) { _ => .None }
+}
+
+/// `Pen.text` whose links Tab reaches: `follow` makes the message of pressing one from its target.
+pub fn Pen.linked<Msg>(mut pen: kit.Pen, mut v: ui.View<Msg>, l: kit.Rows, key: str, text: str, spans: [kit.Span], links: [str],
+    ty: kit.Type, color: ui.Color, wrap: kit.Wrap, hits: [kit.Hit], follow: |str| -> Option<Msg>) -> f32 {
+    let index = pen.next
+    pen.next += 1u32
+    let stamp = stamp_of(mut v, spans, ty, wrap)
+    // The texts were kept in the order they were drawn, so this one mostly follows the last.
+    let had = pen.had
+    if had >= l.texts.len() || l.texts[had].name != pen.name || l.texts[had].index != index { had = rows_text(l, pen.name, index) }
+    pen.had = had + 1
+    let sel = covered(pen.span, pen.row, index, pen.group, text.len())
+    let at = if had < l.texts.len() && l.texts[had].placed { (pen.stands.0 + l.texts[had].x, pen.stands.1 + l.texts[had].y) } else { pen.stands }
+    let bullet = std.mem.replace(mut pen.bullet, 0.0)
+    if had < l.texts.len() && l.texts[had].stamp == stamp && l.texts[had].bullet == bullet && l.texts[had].group == pen.group && l.texts[had].text == text {
+        let id = pen.set(mut v, key, text, spans, index, ty, color, wrap, l.texts[had].laid, l.texts[had].stops, sel, at, hits, links, follow)
+        if l.texts[had].id != id { pen.texts.push(kit.RowText { id, ..l.texts[had].clone() }) }
+        return l.texts[had].laid.tall
+    }
+    let laid = lay(mut v, text, spans, ty, wrap)
+    let tall = laid.tall
+    let stops = stops_of(mut v, text, spans, ty, laid)
+    let id = pen.set(mut v, key, text, spans, index, ty, color, wrap, laid, stops, sel, at, hits, links, follow)
+    let to: Vec<kit.Target> = []
+    for i in 0..links.len() {
+        let from: u64 = text.len()
+        let end: u64 = 0
+        for s in spans { if s.link.to_u64() == i + 1 {
+            from = std.num.min<u64>(from, s.from)
+            end = std.num.max<u64>(end, s.to)
+        } }
+        to.push(kit.Target { from: from.to_u32(), to_byte: end.to_u32(), to: links[i].clone() })
+    }
+    pen.texts.push(kit.RowText { name: pen.name, index, group: pen.group, id, stamp, text: text.clone(), laid: move laid, w: wrap.width, bullet, stops: move stops, links: move to })
+    tall
+}
+
+fn Pen.set<Msg>(mut pen: kit.Pen, mut v: ui.View<Msg>, key: str, text: str, spans: [kit.Span], index: u32, ty: kit.Type, color: ui.Color,
+    wrap: kit.Wrap, laid: kit.Laid, stops: [kit.Stop], sel: kit.Range, at: (f32, f32), hits: [kit.Hit],
+    links: [str], follow: |str| -> Option<Msg>) -> ui.Id {
+    for h in hits {
+        if !h.current || laid.rows.is_empty() { continue }
+        let line: u64 = 0
+        while line + 1 < laid.rows.len() && laid.rows[line + 1].from <= h.from { line += 1 }
+        pen.current = .Some((pen.name, index, laid.rows[line].top, laid.rows[line].h))
+    }
+    let over = kit.Over {
+        sel, sel_color: pen.ink.selection, sel_written: pen.ink.selecting, ground: pen.ink.ground, radius: pen.ink.radius, hit_color: pen.ink.hit, current_color: pen.ink.current
+        hit_ink: pen.ink.hit_ink, current_ink: pen.ink.current_ink, x: at.0, y: at.1
+    }
+    // Where a paragraph starts from the right, it hangs from its box's right, on the pixel that is drawn at.
+    let rtl = !laid.rows.is_empty() && laid.rows[0].rtl
+    let hung = if rtl { on_pixels(ui.Rect.new(0.0, 0.0, wrap.width, 0.0), at.0, 0.0, pen.scale).w - wrap.width } else { 0.0 }
+    let id = ui.Id.none()
+    if !pen.held.is_empty() { pen.held = [] }
+    for s in laid.segs {
+        if s.span == NO_SPAN { continue }
+        let sp = spans[s.span.to_u64()]
+        let .Some(o) = sp.object else { continue }
+        if !o.image.is_none() { continue }
+        let at = ui.Rect.new(s.x, laid.rows[s.line.to_u64()].base - sp.raise - o.up, o.w, o.up + o.down)
+        pen.held.push(kit.Held { span: s.span.to_u64(), at, shown: part_shown(pen.coming(index), s.from) })
+    }
+    v.stack(key, ui.Box { w: .Fixed(if wrap.single { std.num.max<f32>(laid.width, wrap.width) } else { wrap.width }), h: .Fixed(laid.tall) }) { mut v =>
+        id = v.scope_id()
+        // Before any child: after one, that child would be described.
+        v.name(text)
+        v.part(if pen.level > 0 { .Heading } else { .Text }, pen.level)
+        if v.heard() { tell_letters(mut v, text, laid, stops, 0.0, 0.0) }
+        // The link under the pointer, or else the one Tab went to, has its whole line.
+        let bright = 0u32
+        let ringed = false
+        if pen.under is .Link(name, i, link) && name == pen.name && i == index { bright = link + 1u32 }
+        else if !pen.ringed.is_none() {
+            for i in 0..links.len() { if id.index(i) == pen.ringed { bright = i.to_u32() + 1u32 } }
+            ringed = bright > 0
+        }
+        if bright > 0 {
+            let lit: Vec<kit.Span> = []
+            for s in spans { lit.push(if s.link == bright { kit.Span { underline: true, under: pen.ink.link, ..s } } else { s }) }
+            paint_coming(mut v, text, lit, ty, color, laid, hung, 0.0, over, hits, pen.coming(index))
+        } else { paint_coming(mut v, text, spans, ty, color, laid, hung, 0.0, over, hits, pen.coming(index)) }
+        objects_of(mut v, spans, laid)
+        shade_objects(mut v, text, spans, ty, laid, over)
+        for i in 0..links.len() { link_of(mut v, text, spans, laid, i, links[i], follow(links[i])) }
+        if ringed {
+            // The line under the link says where the keyboard is: the ring goes round nothing, unseen.
+            v.rect("ring", ui.Box { style: v.style(ui.Style { focus_for: pen.ringed, opacity: 0.001 }) })
+            v.decorative()
+        }
+    }
+    pen.level = 0
+    id
+}
+
+/// How much shows of the words of text `index` that are fading in.
+priv fn Pen.coming(pen: kit.Pen, index: u32) -> Vec<kit.Shown> {
+    for (i, words) in pen.fades { if i == index { return words.clone() } }
+    []
+}
+
+/// Tells whoever listens where the letters of a text stand, line after line. The text is `dx` and
+/// `dy` into the element declared last.
+fn tell_letters<Msg>(mut v: ui.View<Msg>, text: str, laid: kit.Laid, stops: [kit.Stop], dx: f32, dy: f32) {
+    let out: Vec<f32> = Vec.with_capacity(text.len() + 1 + laid.rows.len() * 4)
+    let k: u64 = 0
+    for i in 0..laid.rows.len() {
+        let row = laid.rows[i]
+        let from = row.from
+        let to = if i + 1 < laid.rows.len() { laid.rows[i + 1].from } else { text.len() }
+        let head = out.len()
+        out.push(0.0)
+        out.push(row.top + dy)
+        out.push(row.h)
+        let x = row.x
+        let letters: u64 = 0
+        let at = from
+        while at < to {
+            // A letter without a stop of its own (part of a cluster) stands where the last one does.
+            while k < stops.len() && stops[k].line.to_u64() == i && stops[k].at.to_u64() <= at { x = stops[k].x; k += 1 }
+            out.push(x + dx)
+            letters += 1
+            at += std.text.decode_char(text, at).len
+        }
+        let edge = std.num.max<f32>(x, row.x + row.w)
+        while k < stops.len() && stops[k].line.to_u64() <= i { edge = std.num.max<f32>(edge, stops[k].x); k += 1 }
+        out.push(edge + dx)
+        out[head] = letters.to_f32()
+    }
+    v.fact_numbers(.Letters, out)
+}
+
+/// Where link `i` stands, for Tab and a screen reader. The page takes the pointer.
+priv fn link_of<Msg>(mut v: ui.View<Msg>, text: str, spans: [kit.Span], laid: kit.Laid, i: u64, to: str, move go: Option<Msg>) {
+    let .Some(msg) = move go else { return }
+    let words = ""
+    let (from, end) = (text.len(), 0u64)
+    for s in spans { if s.link.to_u64() == i + 1 {
+        words.push(text[s.from..s.to])
+        from = std.num.min<u64>(from, s.from)
+        end = std.num.max<u64>(end, s.to)
+    } }
+    let (x0, y0, x1, y1): (f32, f32, f32, f32) = (1.0e9, 1.0e9, 0.0, 0.0)
+    for s in laid.segs {
+        if s.span == NO_SPAN || spans[s.span.to_u64()].link.to_u64() != i + 1 { continue }
+        let row = laid.rows[s.line.to_u64()]
+        x0 = std.num.min<f32>(x0, s.x)
+        x1 = std.num.max<f32>(x1, s.x + s.w)
+        y0 = std.num.min<f32>(y0, row.top)
+        y1 = std.num.max<f32>(y1, row.top + row.h)
+    }
+    if x1 <= x0 { return }
+    v.col_ix(i, ui.Box { w: .Fixed(x1 - x0), h: .Fixed(y1 - y0), style: v.style(ui.Style { offset_x: x0, offset_y: y0, radius: 3.0 }) }) { mut v =>
+        v.on_click(move msg)
+        v.keys_only()
+        v.name(words)
+        v.part(.Link)
+        // A place in the document has no address outside it.
+        if !to.starts_with("#") { v.fact(.Uri, to) }
+        v.fact_numbers(.Covers, [from.to_f32(), end.to_f32()])
+    }
+}
+
+/// A secondary press in the element `key` of the scope `v` is in, texts and all, says it was in
+/// `holds` (`PageAct.Menu`). Whether the pointer is over it now.
+pub fn Pen.zone<Msg>(mut pen: kit.Pen, v: ui.View<Msg>, l: kit.Rows, key: str, holds: str) -> bool {
+    let index = pen.boxes
+    pen.boxes += 1u32
+    let id = v.scope_id().child(key)
+    if l.zones.find_index({ z => z.name == pen.name && z.index == index && z.id == id && z.holds == holds }).is_none() {
+        pen.zones.push(kit.Zone { name: pen.name, index, id, holds: holds.clone() })
+    }
+    pen.zone == .Some((pen.name, index))
+}
+
+/// A part of a row that the wheel moves sideways when what it shows doesn't fit: Rune's
+/// `scroll_x()`. Selecting works inside it.
+pub struct Part {
+    key: str
+    w: f32
+    pub inner: f32
+    x: f32
+}
+
+/// Makes the part `key` of the scope `v` is in, `w` wide, to show something `inner` wide. Draw it
+/// with `Part.show`.
+pub fn Pen.part<Msg>(mut pen: kit.Pen, v: ui.View<Msg>, l: kit.Rows, key: str, w: f32, inner: f32) -> kit.Part {
+    let index = pen.regions
+    pen.regions += 1u32
+    let id = v.scope_id().child(key)
+    let most = std.num.max<f32>(inner - w, 0.0)
+    let part = kit.Part { key: key.clone(), w, inner: std.num.max<f32>(inner, w), x: 0.0 }
+    if l.across.find_index({ a => a.name == pen.name && a.index == index }) is .Some(i) {
+        part.x = std.num.min<f32>(l.across[i].x, most)
+        if l.across[i].id != id || l.across[i].most != most { pen.across.push(kit.Across { name: pen.name, index, id, most }) }
+    } else if most > 0.0 { pen.across.push(kit.Across { name: pen.name, index, id, most }) }
+    part
+}
+
+/// Draws a part: `body` declares children of a column `inner` wide.
+@inline
+pub fn Part.show<Msg>(p: kit.Part, mut v: ui.View<Msg>, body: |mut ui.View<Msg>| -> ()) {
+    let clip = v.style(ui.Style { clip_children: p.inner > p.w })
+    let moved = v.style(ui.Style { offset_x: -p.x })
+    v.col(p.key, ui.Box { w: .Fixed(p.w), style: clip }) { mut v =>
+        v.col("in", ui.Box { w: .Fixed(p.inner), style: moved }) { mut v => body(mut v) }
+    }
+}
+
+/// Fades the ends of a part into `ground` over `reach` points, each as far as there is more
+/// beyond it: Rune's `scroll_edge_fade`. It goes over the part, in one stack with it.
+pub fn Part.fade<Msg>(p: kit.Part, mut v: ui.View<Msg>, ground: ui.Color, reach: f32) {
+    let (left, right) = p.fades()
+    fade_end(mut v, "fade-left", ground, left, 0.0, reach)
+    fade_end(mut v, "fade-right", ground, right, p.w, -reach)
+}
+
+/// How much of its fade each end of a part has: all of it once 15 points are beyond.
+pub fn Part.fades(p: kit.Part) -> (f32, f32) {
+    (ui.clamp01(p.x / 15.0), ui.clamp01((p.inner - p.w - p.x) / 15.0))
+}
+
+/// How many straight steps draw the fade's curve.
+priv const FADE_STEPS: u64 = 6
+
+/// `reach` points from `x` on, to the left when it's below zero.
+priv fn fade_end<Msg>(mut v: ui.View<Msg>, key: str, ground: ui.Color, much: f32, x: f32, reach: f32) {
+    if much <= 0.0 { return }
+    let step = reach / FADE_STEPS.to_f32()
+    // Mixed as Rune mixes, over the words that go: dark ones on a light ground, light ones on a dark.
+    let under = shade(1.0)
+    if luminance(ground) < 0.5 { under = ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 } }
+    v.stack(key, ui.Box { w: .Fixed(std.f32.abs(reach)), h: .Fill, style: v.style(ui.Style { offset_x: std.num.min<f32>(x, x + reach), blocks_input: false }) }) { mut v =>
+        for i in 0..FADE_STEPS {
+            let (near, far) = (veil(i), veil(i + 1))
+            let (from, to) = if reach > 0.0 { (near, far) } else { (far, near) }
+            let at = if reach > 0.0 { i.to_f32() * step } else { (i + 1).to_f32() * step - reach }
+            let st = v.style(ui.Style {
+                offset_x: at, blocks_input: false, bg: .Some(ground)
+                gradient: .Some(ui.Gradient { from: on(ground, from * much, under), to: on(ground, to * much, under), vertical: false })
+            })
+            v.rect("s$i", ui.Box { w: .Fixed(std.f32.abs(step)), h: .Fill, style: st })
+        }
+    }
+    v.decorative()
+}
+
+/// How much of the ground shows `i` steps in from the edge.
+priv fn veil(i: u64) -> f32 {
+    let t = i.to_f32() / FADE_STEPS.to_f32()
+    1.0 - t * t * (3.0 - 2.0 * t)
+}

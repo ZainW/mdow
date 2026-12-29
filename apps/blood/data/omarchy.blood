@@ -1,0 +1,176 @@
+/// Mdow on Omarchy: the current theme, as its files say it. `look.omarchy` makes the palette.
+///
+/// Omarchy keeps the applied theme in `~/.local/state/omarchy/current/theme`. Its `colors.toml`
+/// holds the palette, and `omarchy theme set` swaps the folder, which recolours open windows.
+/// Settings › Appearance › Light or Dark goes back to Mdow's own colours, `MDOW_OMARCHY=off`
+/// turns this off, and `MDOW_OMARCHY_THEME=<dir>` reads a theme from somewhere else.
+namespace data.omarchy
+
+/// What a theme's palette is made from.
+@derive(Eq)
+pub struct Theme {
+    /// `colors.toml`, as it stands.
+    pub colors: str
+    /// The theme has a `light.mode` file.
+    pub light: bool = false
+    /// Hyprland's `decoration:rounding`, which Omarchy's own surfaces mirror.
+    pub rounding: f32 = 0.0
+}
+
+/// The theme the app wears, for the app to own.
+pub struct Omarchy {
+    /// The Omarchy theme, when there is one.
+    pub theme: Option<Theme> = .None
+    /// Bumped each time the theme changes.
+    pub revision: u64 = 0
+    /// Sees the theme being swapped. Rust gives this a thread; here the window's loop asks.
+    priv watcher: data.watch.Watcher = data.watch.Watcher.new()
+    /// When the theme is to be read again, in nanoseconds.
+    priv due: Option<u64> = .None
+}
+
+/// No theme: what `start` gives where Omarchy isn't.
+pub fn Omarchy.new() -> Omarchy { Omarchy {} }
+
+/// How long it has to be quiet for the swap, and Hyprland's reload, to be over.
+priv const SETTLE_NS: u64 = 350_000_000
+
+priv fn state_dir() -> Option<str> needs { std.sys.Env } {
+    if std.sys.Env.var("HOME") is .Some(home) { .Some(std.path.join(home, ".local/state/omarchy/current")) } else { .None }
+}
+
+priv fn theme_dir() -> Option<str> needs { std.sys.Env } {
+    if std.sys.Env.var("MDOW_OMARCHY_THEME") is .Some(dir) { return .Some(dir) }
+    if state_dir() is .Some(dir) { .Some(std.path.join(dir, "theme")) } else { .None }
+}
+
+/// The theme that's applied, read from its folder.
+pub fn load() -> Option<Theme> needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let dir = theme_dir() ?? return .None
+    let colors = try { std.sys.Fs.read_text(std.path.join(dir, "colors.toml"))? } catch {
+        std.sys.IoError { .. } => return .None
+        std.Malformed { .. } => return .None
+    }
+    .Some(Theme { colors, light: std.sys.Fs.exists(std.path.join(dir, "light.mode")) ?? false, rounding: hyprland_rounding() })
+}
+
+/// The theme at launch, and what to watch for the next. A `headless` run only wears one it was
+/// given by `MDOW_OMARCHY_THEME`.
+pub fn start(headless: bool) -> Omarchy
+    needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let pinned = std.sys.Env.var("MDOW_OMARCHY_THEME").is_some()
+    if !(std.os.target() is .Linux) || (headless && !pinned) || std.sys.Env.var("MDOW_OMARCHY") == .Some("off") {
+        return Omarchy {}
+    }
+    let o = Omarchy { theme: load() }
+    if o.theme.is_some() && !pinned && state_dir() is .Some(dir) { follow(mut o, dir) }
+    o
+}
+
+/// The theme's folder is swapped as a whole, so this watches the one it's in.
+priv fn follow(mut o: Omarchy, dir: str) needs { std.sys.Fs } {
+    let dirs = Set.new<str>()
+    let _ = dirs.insert(dir.clone())
+    o.watcher.set(Set.new<str>(), move dirs)
+}
+
+/// What the loop waits on besides `due`: it can be read when the theme may have changed.
+pub fn Omarchy.fd(o: Omarchy) -> Option<i32> { o.watcher.fd() }
+
+/// When to call `poll` next, in nanoseconds, if anything is waited for.
+pub fn Omarchy.due(o: Omarchy) -> Option<u64> { o.due }
+
+/// Whether the theme has been swapped and it's time to `reload` it, or to have a worker `load` it
+/// for `land`. `now` is in nanoseconds.
+pub fn Omarchy.poll(mut o: Omarchy, now: u64) -> bool needs { std.sys.Fs } {
+    if !o.watcher.changes().is_empty() { o.due = .Some(now + SETTLE_NS) }
+    let due = o.due ?? return false
+    if now < due { return false }
+    o.due = .None
+    true
+}
+
+/// Wears `next`. True when it's another theme, which bumps `revision`.
+pub fn Omarchy.land(mut o: Omarchy, move next: Option<Theme>) -> bool {
+    if o.theme == next { return false }
+    o.theme = move next
+    o.revision += 1
+    true
+}
+
+/// Reads the theme again. True when it's another one. It asks Hyprland, which answers at once.
+pub fn Omarchy.reload(mut o: Omarchy) -> bool
+    needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } { o.land(load()) }
+
+pub fn Omarchy.close(mut o: Omarchy) needs { std.sys.Fs } { o.watcher.close() }
+
+/// How long Hyprland gets to answer.
+priv const HYPRLAND_NS: u64 = 5_000_000_000
+
+/// Asks Hyprland what `hyprctl getoption decoration:rounding -j` does, at the socket `hyprctl` asks
+/// at: starting a program for it held the first frame up by more than everything else before it.
+priv fn hyprland_rounding() -> f32 needs { std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let .Some(run) = std.sys.Env.var("XDG_RUNTIME_DIR") else { return 0.0 }
+    let .Some(which) = std.sys.Env.var("HYPRLAND_INSTANCE_SIGNATURE") else { return 0.0 }
+    rounding_at(std.path.join(run, "hypr/$which/.socket.sock"))
+}
+
+priv fn rounding_at(socket: str) -> f32 needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let .Ok(fd) = move try std.sys.Unix.connect(socket) else { return 0.0 }
+    defer std.sys.Net.close_quiet(move fd)
+    if (try std.sys.Net.send(fd, std.bytes.of_str("j/getoption decoration:rounding").view_of())).is_err() { return 0.0 }
+    let said = std.bytes.Bytes.new()
+    let until = std.sys.Clock.now() + HYPRLAND_NS
+    // It says it all and hangs up.
+    while readable(fd.borrow().raw_fd(), until) {
+        if ((try std.sys.Net.recv(fd, mut said)).ok() ?? 0) == 0 { break }
+    }
+    rounding_of(said.into_str_lossy())
+}
+
+/// Waits until `fd` has something to read, or has hung up. False once it's `until`.
+priv fn readable(fd: i32, until: u64) -> bool needs { std.sys.Poll, std.sys.Clock } {
+    let .Ok(poll) = try std.sys.Poll.open() else { return false }
+    let _ = try std.sys.Poll.register(mut poll, fd, std.sys.Token { raw: 0 }, std.sys.Interest.of(.Readable))
+    let events: Vec<std.sys.PollEvent> = []
+    let any = false
+    loop {
+        let left = until.saturating_sub(std.sys.Clock.now())
+        let .Ok(n) = try std.sys.Poll.wait(mut poll, mut events, .Some(left)) else { break }
+        any = n > 0
+        // A signal ends a wait early.
+        if any || left == 0 { break }
+    }
+    let _ = try std.sys.Poll.close(mut poll)
+    any
+}
+
+/// The rounding in what `hyprctl getoption decoration:rounding -j` says; 0 for anything else.
+priv fn rounding_of(json: str) -> f32 {
+    let value = try { std.json.Value.parse(json)?.get("int")? } catch {
+        std.json.Bad { .. } => return 0.0
+        NotFound => return 0.0
+    }
+    (value.as_f64() ?? 0.0).to_f32()
+}
+
+/// `key = value` pairs from a flat TOML file, ignoring comments and sections.
+pub fn parse_pairs(text: str) -> Map<str, str> {
+    let pairs = Map.new<str, str>()
+    for raw in text.split("\n") {
+        let line = data.space.trim(raw)
+        if line.is_empty() || line.starts_with("#") || line.starts_with("[") { continue }
+        let at = line.find("=") ?? continue
+        let key = data.space.trim(line[..at])
+        let from: u64 = 0
+        let to = key.len()
+        while from < to && key.byte(from) is '"' | '\'' { from += 1 }
+        while to > from && key.byte(to - 1) is '"' | '\'' { to -= 1 }
+        let value = data.space.trim(line[at + 1..])
+        let quote = if value.starts_with("\"") { "\"" } else if value.starts_with("'") { "'" } else { "" }
+        let start: u64 = quote.len()
+        let end = value.find_from(if quote.is_empty() { "#" } else { quote }, start) ?? value.len()
+        pairs.insert(key[from..to].clone(), if quote.is_empty() { data.space.trim(value[..end]) } else { value[start..end].clone() })
+    }
+    pairs
+}

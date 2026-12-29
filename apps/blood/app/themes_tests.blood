@@ -1,0 +1,311 @@
+namespace mdow
+
+priv fn themes_runtime(dark: bool) -> Rig needs { std.sys.Fs, std.sys.Env, std.sys.Process, ui.WindowHost, Work, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Invalid } {
+    let r = settings_rig(dark, 1100.0, 800.0, .Scale1x, [])?
+    r.frame(0.0)
+    r.frame(0.1)
+    r
+}
+
+priv fn Rig.open_themes(mut r: Rig) needs { std.sys.Fs, ui.WindowHost, Work } {
+    r.update { mut g, mut s, mut tx => s.run(mut g, .Themes, mut tx) }
+    r.frame(1.0 / 60.0)
+    assert r.has_focus("themes-field/f")
+}
+
+priv fn Rig.theme_search(mut r: Rig, words: str) needs { std.sys.Fs, ui.WindowHost, Work } {
+    r.update { mut _, mut s, mut tx =>
+        if s.themes.take() is .Some(t) {
+            t.query.replace_text(words)
+            t.query_changed(mut tx)
+            s.themes = .Some(move t)
+        }
+    }
+    r.frame(1.0 / 60.0)
+}
+
+priv fn Rig.highlighted(r: Rig) -> str {
+    if r.state().themes is .Some(t) { t.next().name() } else { "" }
+}
+
+priv fn Rig.point_at_theme(mut r: Rig, id: str) needs { std.sys.Fs, ui.WindowHost, Work } {
+    let at = r.settings_rect("try-$id-light")
+    r.pointer_move(at.x + at.w * 0.5, at.y + at.h * 0.5)
+    r.frame(1.0 / 60.0)
+}
+
+test "the arrows try a theme on and escape puts the old one back" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = themes_runtime(false)?
+        defer r.close()
+        let before = r.settings_palette()
+        r.open_themes()
+        assert r.highlighted() == "Mdow"
+        assert r.settings_palette() == before
+        r.settings_key(.Down)
+        let item = look.options(false)[1].clone()
+        assert r.highlighted() == item.name
+        assert r.settings_palette() == look.named(false, item.id)
+        assert r.desk.shared.prefs.get() == data.prefs.Prefs {}
+        r.settings_key(.Escape)
+        assert r.state().themes.is_none()
+        assert r.settings_palette() == before
+        assert r.desk.shared.prefs.get() == data.prefs.Prefs {}
+    }
+}
+
+test "what is kept is what was seen" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        for system_dark in [false, true] {
+            for appearance in data.prefs.APPEARANCES {
+                for (query, dark) in [("coastal", false), ("neon", true)] {
+                    let r = themes_runtime(system_dark)?
+                    defer r.close()
+                    r.update { mut g, mut s, mut _ => s.prefs = g.prefs.update { mut p => p.appearance = appearance } }
+                    r.open_themes()
+                    r.theme_search(query)
+                    assert r.state().themes is .Some(t) && t.query.text == query
+                    assert r.highlighted() != "Mdow"
+                    r.frame(1.0)
+                    let seen = r.settings_palette()
+                    assert seen.id != r.desk.shared.worn(r.desk.shared.prefs.get()).id
+                    r.settings_key(.Enter)
+                    assert r.state().themes.is_none()
+                    assert r.settings_palette() == seen
+                    let stays = appearance == .System && dark == system_dark
+                    let expected = if stays { appearance } else { data.prefs.Appearance.of(dark) }
+                    assert r.desk.shared.prefs.get().appearance == expected
+                }
+            }
+        }
+    }
+}
+
+test "a theme is worn once the pointer rests on it" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = themes_runtime(false)?
+        defer r.close()
+        let before = r.settings_palette()
+        r.open_themes()
+        for id in ["alpine-milk", "buttercream-diner", "coastal-linen"] {
+            r.point_at_theme(id)
+            assert r.settings_palette() == before
+        }
+        assert r.highlighted() == "Coastal Linen"
+        r.frame(0.2)
+        r.frame(1.0 / 60.0)
+        assert r.settings_palette() == look.named(false, "coastal-linen")
+        r.pointer_move(800.0, 400.0)
+        r.frame(1.0)
+        assert r.settings_palette() == look.named(false, "coastal-linen")
+        assert r.click("try-glacier-mint-light")
+        r.frame(1.0 / 60.0)
+        assert r.desk.shared.prefs.get().light_theme == "glacier-mint"
+    }
+}
+
+test "the picker never covers the document" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = themes_runtime(false)?
+        defer r.close()
+        for sidebar in [true, false] {
+            r.update { mut g, mut s, mut _ => s.prefs = g.prefs.update { mut p => p.sidebar_open = sidebar } }
+            r.frame(1.0)
+            let before = r.settings_rect("card-column")
+            r.open_themes()
+            r.frame(1.0)
+            let panel = r.settings_rect("themes")
+            let page = r.settings_rect("card-column")
+            assert panel.x + panel.w <= page.x
+            assert !sidebar || page == before
+            r.update { mut g, mut s, mut tx => s.run(mut g, .ToggleSidebar, mut tx) }
+            r.frame(1.0)
+            assert r.state().themes.is_none()
+            assert r.state().sidebar_shown() == !sidebar
+        }
+    }
+}
+
+test "the sidebar fades out over the picker, which takes the pointer from its first frame" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = themes_runtime(false)?
+        defer r.close()
+        r.open_themes()
+        r.frame(1.0 / 60.0)
+        let .Some(old) = element(r.scene, "beside") else { assert false; return }
+        let .Some(new) = element(r.scene, "picker") else { assert false; return }
+        let (over, under) = (r.scene.slab.shown.find(old) ?? 0, r.scene.slab.shown.find(new) ?? 0)
+        assert over > under
+        assert r.scene.slab.shown.alpha[over] > 0.5 && r.scene.slab.shown.alpha[over] < 1.0
+        r.point_at_theme("alpine-milk")
+        assert r.highlighted() == "Alpine Milk"
+        r.frame(1.0)
+        assert r.presented("picker").is_some() && r.presented("beside").is_none()
+    }
+}
+
+test "a theme only passed over is neither worn nor kept" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = themes_runtime(false)?
+        defer r.close()
+        r.open_themes()
+        r.settings_key(.Down)
+        let chosen = r.settings_palette()
+        r.point_at_theme("coastal-linen")
+        assert r.highlighted() == "Coastal Linen"
+        r.pointer_move(800.0, 400.0)
+        for _ in 0..30 { r.frame(1.0 / 60.0) }
+        assert r.settings_palette() == chosen
+        r.point_at_theme("coastal-linen")
+        assert r.highlighted() == "Coastal Linen"
+        r.settings_key(.Enter)
+        assert r.state().themes.is_none()
+        assert r.settings_palette() == chosen
+    }
+}
+
+test "the arrows bring the swatch they choose into view" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = settings_rig(true, 560.0, 680.0, .Scale1x, [])?
+        defer r.close()
+        r.update { mut _, mut s, mut _ => s.sheet = .Some(.Settings); s.themes_shown = .Some(true) }
+        r.frame(0.0)
+        r.frame(1.0)
+        assert r.click("theme-mdow-dark")
+        r.frame(1.0)
+        for _ in 0..20 {
+            assert r.has_focus(mdow.themes.swatch_key(true, r.desk.shared.prefs.get().dark_theme))
+            r.settings_key(.Right)
+            r.frame(1.0)
+            let key = mdow.themes.swatch_key(true, r.desk.shared.prefs.get().dark_theme)
+            let swatch = r.settings_rect(key)
+            let body = r.settings_rect("sheet-body")
+            assert swatch.y >= body.y && swatch.y + swatch.h <= body.y + body.h
+        }
+        assert r.desk.shared.prefs.get().dark_theme == look.options(true)[20].id
+    }
+}
+
+priv fn found_themes(mut picker: mdow.themes.ThemePicker, query: str) -> Vec<str> {
+    picker.query.replace_text(query)
+    [c.name() for c in picker.choices()]
+}
+
+test "typing finds themes by the start of a word or by side" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = themes_runtime(false)?
+        defer r.close()
+        let picker = mdow.themes.ThemePicker.new(r.desk.shared, data.prefs.Prefs {}, false)
+        assert found_themes(mut picker, "haze") == ["Heliotrope Haze"]
+        assert found_themes(mut picker, "mer li") == ["Merino Light"]
+        assert found_themes(mut picker, "dark").len() == look.options(true).len()
+        assert found_themes(mut picker, "zzz").is_empty()
+        r.open_themes()
+        r.theme_search("zzz")
+        r.settings_key(.Down)
+        r.settings_key(.Enter)
+        assert r.state().themes.is_some()
+        assert r.desk.shared.prefs.get() == data.prefs.Prefs {}
+    }
+}
+
+priv fn Rig.finish_formulas(mut r: Rig) needs { std.sys.Fs, ui.WindowHost, Work } {
+    for _ in 0..500 {
+        r.frame(1.0 / 60.0)
+        if !r.state().media.loading() { return }
+    }
+    assert false
+}
+
+test "a formula never shows its source between two themes" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = "${dir.path()}/a.md"
+        std.sys.write_text(path, "Inline $$x^2$$.\n\n$$$$\ny^2\n$$$$\n")?
+        let r = themes_runtime(false)?
+        defer r.close()
+        r.update { mut g, mut s, mut tx => s.run(mut g, .Open([path.clone()]), mut tx) }
+        r.finish_formulas()
+        r.open_themes()
+        for _ in 0..6 {
+            r.settings_key(.Down)
+            let state = r.state()
+            let wanted: Vec<reader.Wanted> = []
+            if state.here().doc is .Some(d) {
+                for block in d.doc.blocks { reader.wanted(block, state.read_style(), mut wanted) }
+            }
+            assert wanted.len() == 2
+            for formula in wanted {
+                let old: Option<str> = if state.media.before is .Some(id) { .Some(formula.key(id)) } else { .None }
+                let key = state.media.formula(formula.key(r.settings_palette().id), old)
+                assert state.media.get(key) is .Some(.Ready(_, _))
+            }
+        }
+        r.finish_formulas()
+    }
+}
+
+test "connecting Notion takes the picker down" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = settings_rig(false, 1100.0, 800.0, .Scale1x, [])?
+        defer r.close()
+        r.update { mut g, mut s, mut tx => s.run(mut g, .Themes, mut tx) }
+        r.frame(0.1)
+        assert r.state().themes.is_some()
+        r.update { mut g, mut s, mut tx => s.run(mut g, .ConnectNotion, mut tx) }
+        assert r.state().themes.is_none() && r.state().sheet == .Some(.Settings)
+    }
+}
+
+test "Tab goes from the search past the themes to the buttons" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = settings_rig(false, 1100.0, 800.0, .Scale1x, [])?
+        defer r.close()
+        r.update { mut g, mut s, mut tx => s.run(mut g, .Themes, mut tx) }
+        for _ in 0..4 { r.frame(0.1) }
+        assert r.has_focus("themes-field/f")
+        r.key(.Tab, ui.Mods {})
+        r.frame(0.1)
+        assert r.has_focus("themes-cancel")
+    }
+}
+
+test "the picker hears its keys whatever is held with them" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = themes_runtime(false)?
+        defer r.close()
+        r.open_themes()
+        for (mods, at) in [(ui.Mods { shift: true }, 1u64), (ui.Mods { opt: true }, 2), (ui.Mods { cmd: true }, 3)] {
+            r.key(.Down, mods)
+            r.frame(1.0 / 60.0)
+            assert r.highlighted() == look.options(false)[at].name
+        }
+        r.key(.Enter, ui.Mods { shift: true })
+        r.frame(1.0 / 60.0)
+        assert r.state().themes.is_none()
+        assert r.desk.shared.prefs.get().light_theme == look.options(false)[3].id
+    }
+}
+
+test "a cut theme name has a tip over it alone" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = themes_runtime(false)?
+        defer r.close()
+        r.update { mut g, mut s, mut _ => s.prefs = g.prefs.update { mut p => p.sidebar_width = 180.0 } }
+        r.open_themes()
+        r.theme_search("silver point")
+        for _ in 0..2 { r.frame(1.0 / 60.0) }
+        let at = r.settings_rect("try-silver-point-light-light")
+        assert r.side_tip(at.x + 70.0, at.y + 20.0)
+        assert r.state().tips.text == "Silver Point Light"
+        // The row is drawn again as the theme it tries on is worn, and the tip stays.
+        for _ in 0..30 { r.frame(1.0 / 60.0) }
+        assert r.state().tips.target != 0 && !r.state().tips.quiet
+        assert !r.side_tip(at.x + 20.0, at.y + 20.0)
+        assert r.side_tip(at.x + 70.0, at.y + 20.0)
+        r.pointer_move(800.0, 400.0)
+        r.frame(1.0 / 60.0)
+        assert r.state().tips.target == 0
+    }
+}

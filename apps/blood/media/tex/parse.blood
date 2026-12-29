@@ -1,0 +1,1005 @@
+/// LaTeX math string → `MathNode`.
+///
+/// Binding of `_` / `^` / primes is Pratt-style (tight postfix on the nucleus).
+/// The math list itself is a TeX-style row of atoms, not an arithmetic tree.
+namespace media.tex
+
+/// Default deepest nesting `parse` and `layout` accept.
+///
+/// Past the limit both return an error. Input this deep is pathological, and
+/// a crate that refuses to invent a render should not abort the process either.
+///
+/// Parsing keeps its nesting on a heap stack. Whether an input is inside this
+/// limit depends only on the input and the limit, not on frame size, the build
+/// profile, or the calling thread's stack.
+///
+/// The count is of parser recursion levels rather than of LaTeX constructs, and
+/// a braced argument costs two of them (one for the argument and one for the
+/// group), so the default admits `\frac{1}{…}` nested 15 deep. Real mathematics
+/// rarely nests beyond five levels.
+pub const DEFAULT_MAX_NESTING_DEPTH: u64 = 32
+
+/// Options for `parse_with_options`.
+@derive(Copy, Eq)
+pub struct ParseOptions {
+    /// Deepest parser recursion accepted. Defaults to `DEFAULT_MAX_NESTING_DEPTH`.
+    pub max_depth: u64 = DEFAULT_MAX_NESTING_DEPTH
+    /// Map adjacent `<=`, `>=`, and `!=` to `\le`, `\ge`, and `\ne`. Default off.
+    pub ascii_relations: bool = false
+    /// Read a whole ASCII-letter run as an operator, `\zeta`, or cases `otherwise`.
+    /// Default off.
+    pub bare_operators: bool = false
+    /// Map a fixed set of unicode glyphs to symbol commands. Default off.
+    pub unicode_symbols: bool = false
+    /// Spell `'` as `(symbol prime)`. A run such as `f'''` is one flat row. Default off.
+    pub prime_symbol: bool = false
+}
+
+/// Options with every field at its default.
+pub fn ParseOptions.new() -> ParseOptions { ParseOptions {} }
+
+/// Set the deepest parser nesting accepted.
+///
+/// Parsing uses a heap stack, so this limit is exact. A brace group or a
+/// `\left` body is one level. A braced argument such as `\frac` or a
+/// superscript costs two levels.
+pub fn ParseOptions.with_max_depth(move o: ParseOptions, max_depth: u64) -> ParseOptions {
+    o.max_depth = max_depth
+    o
+}
+
+/// Map adjacent `<=`, `>=`, and `!=` to the same symbols as `\le`, `\ge`, and `\ne`.
+///
+/// Off by default, so those digraphs stay two atoms. The two characters
+/// must be adjacent: `x <= 0` matches and `x < = 0` does not. `\le` and
+/// `\leq` already share a tree with this flag off.
+pub fn ParseOptions.with_ascii_relations(move o: ParseOptions, on: bool) -> ParseOptions {
+    o.ascii_relations = on
+    o
+}
+
+/// Read a maximal run of ASCII letters as one identifier.
+///
+/// The whole run is looked up in the operator table (`\sin`, `\sinh`,
+/// `\log`, the big operators, and the rest of that list), plus `\zeta`.
+/// `sinh` is `\sinh`, not `\sin` followed by `h`, because the longer
+/// spelling is its own entry and the match is the whole run, not a
+/// prefix. A run that is not in the table stays one atom per letter, so
+/// `xsin` and `sinx` stay letters and `infty` is not `\inf`. A space
+/// ends the run, so `x sin` is `x` times `\sin`. `ω` is not an ASCII
+/// letter, so it is never part of the run: `sinω` is `\sin` followed by
+/// `ω`, and `ω` itself stays an ordinary atom.
+///
+/// Inside `cases`, the identifier `otherwise` is the text node of
+/// `\text{otherwise}`. Outside `cases` that word stays letters.
+///
+/// Off by default. `\sin(x)` is the same tree either way.
+pub fn ParseOptions.with_bare_operators(move o: ParseOptions, on: bool) -> ParseOptions {
+    o.bare_operators = on
+    o
+}
+
+/// Map `α`, `Γ`, `π`, `≤`, `≥`, `≠`, `∞`, `×`, `·` (U+00B7), and `⋅`
+/// (U+22C5) to the symbol nodes of `\alpha`, `\Gamma`, `\pi`, `\leq`,
+/// `\geq`, `\neq`, `\infty`, `\times`, and `\cdot`.
+///
+/// Off by default, so each glyph stays an atom with its current class.
+/// `ω` is not in this set.
+pub fn ParseOptions.with_unicode_symbols(move o: ParseOptions, on: bool) -> ParseOptions {
+    o.unicode_symbols = on
+    o
+}
+
+/// Spell `'` as `(symbol prime)`, the node of `\prime`.
+///
+/// Off by default, so `f'` stays a superscript of U+2032. `f''` is a row
+/// of two primes and `f'''` a flat row of three, with or without this flag.
+pub fn ParseOptions.with_prime_symbol(move o: ParseOptions, on: bool) -> ParseOptions {
+    o.prime_symbol = on
+    o
+}
+
+/// Parse a LaTeX math string into a `MathNode` using a fresh color table.
+///
+/// Accepts raw math, `$...$`, `$$...$$`, `\(...\)`, or `\[...\]`. Binding of
+/// `_` / `^` / primes is Pratt-style (tight postfix on the nucleus).
+///
+/// `√x` is a square root, a run of superscript digits or letters is a
+/// superscript, and U+2212 is a binary minus. `<=`, a bare `sin`, `α`, and
+/// `'` stay today's atoms unless `ParseOptions` turns that lexicon on.
+///
+/// Fails with a `ParseError` naming the problem:
+///
+/// * `Unknown` — command is not in the catalog.
+/// * `Unsupported` — known construct this crate will not invent.
+/// * `Malformed` — syntactically invalid input.
+/// * `UnmatchedDelimiter` — `\left` without `\right` (or vice versa).
+/// * `TrailingBackslash` — input ended with a stray `\`.
+pub fn parse(input: str) -> MathNode fails { Error } { parse_with_colors(input)?.0 }
+
+/// Parse a math string, returning the AST and the color table after `\definecolor`.
+pub fn parse_with_colors(input: str) -> (MathNode, ColorTable) fails { Error } {
+    parse_with_options(input, ParseOptions.new())?
+}
+
+/// Parse a math string with explicit `ParseOptions`, returning the AST and
+/// the color table after `\definecolor`.
+///
+/// Fails as `parse` does. Input nesting deeper than `options.max_depth` is
+/// `ParseError.Malformed`.
+pub fn parse_with_options(input: str, options: ParseOptions) -> (MathNode, ColorTable) fails { Error } {
+    let parsed = (try parse_source(input, options))
+    match move parsed {
+        .Ok(done) => done
+        .Err(e) => fail bad(move e)
+    }
+}
+
+priv fn parse_source(input: str, options: ParseOptions) -> (MathNode, ColorTable) fails { ParseError } {
+    let sanitized = preprocess(input)
+    if sanitized.is_empty() { fail ParseError.Malformed("empty input") }
+    let tokens = apply_group_rules(tokenize(sanitized)?)
+    let tokens = strip_fences(tokens)?
+    let p = Parser {
+        tokens
+        pos: 0
+        depth: 0
+        max_depth: options.max_depth
+        colors: ColorTable.new()
+        ascii_relations: options.ascii_relations
+        bare_operators: options.bare_operators
+        unicode_symbols: options.unicode_symbols
+        prime_symbol: options.prime_symbol
+        cases_depth: 0
+        plain_letters_until: 0
+        text_left: TEXT_LEVELS
+        stop: Stop.eof()
+    }
+    let node = parse_whole(mut p)?
+    (node, std.mem.replace(mut p.colors, ColorTable.empty()))
+}
+
+/// The tokens that end the list being read.
+@derive(Copy, Eq)
+pub struct Stop {
+    priv end_group: bool = false
+    priv amp: bool = false
+    priv cr: bool = false
+    priv right: bool = false
+    priv end_env: bool = false
+    priv rbracket: bool = false
+}
+
+pub fn Stop.eof() -> Stop { Stop {} }
+
+/// True when `tok` ends a list read with this stop set.
+pub fn Stop.hits(s: Stop, tok: Token) -> bool {
+    match tok {
+        .EndGroup => s.end_group
+        .AlignmentTab => s.amp
+        .Command(name) => {
+            ((name == "\\" || name == "cr") && s.cr) || (name == "right" && s.right) || (name == "end" && s.end_env)
+        }
+        .Char(c) => c == ']' && s.rbracket
+        _ => false
+    }
+}
+
+pub fn Stop.group() -> Stop { Stop { end_group: true } }
+
+pub fn Stop.cell() -> Stop { Stop { amp: true, cr: true, end_env: true } }
+
+pub fn Stop.delim() -> Stop { Stop { right: true } }
+
+pub fn Stop.index() -> Stop { Stop { rbracket: true } }
+
+pub fn Stop.substack_line() -> Stop { Stop { end_group: true, cr: true } }
+
+pub struct Parser {
+    priv tokens: Vec<Token>
+    priv pos: u64
+    priv colors: ColorTable
+    /// Current nesting depth, bounded by `max_depth`.
+    priv depth: u64
+    /// Deepest nesting accepted, from `ParseOptions.max_depth`.
+    priv max_depth: u64
+    priv ascii_relations: bool
+    priv bare_operators: bool
+    priv unicode_symbols: bool
+    priv prime_symbol: bool
+    /// `\begin{cases}` bodies currently open. `otherwise` is text only here.
+    priv cases_depth: u64
+    /// Index past a rejected ASCII-letter run. Letters before it stay atoms.
+    priv plain_letters_until: u64
+    /// Text nesting levels still allowed (starts at `TEXT_LEVELS`).
+    priv text_left: u64
+    /// The stop set of the list now reading atoms (`&`, `\\`, `\end`, `\right`,
+    /// an option's `]`): a paren lookahead ends there (spec 5, Q1).
+    priv stop: Stop
+}
+
+/// Bounds the native recursion text → inline math → text. Text nesting also
+/// counts toward `max_depth`; this cap holds when `max_depth` is raised.
+priv const TEXT_LEVELS: u64 = 32
+
+pub fn Parser.skip_ws(mut p: Parser) {
+    while p.pos < p.tokens.len() && p.tokens[p.pos] is .Space { p.pos += 1 }
+}
+
+pub fn Parser.peek(p: Parser) -> Option<view Token> { p.tokens.get_view(p.pos) }
+
+pub fn Parser.bump(mut p: Parser) -> Option<Token> {
+    p.skip_ws()
+    p.bump_raw()
+}
+
+pub fn Parser.bump_raw(mut p: Parser) -> Option<Token> {
+    let t = p.tokens.get_cloned(p.pos)?
+    p.pos += 1
+    .Some(t)
+}
+
+/// True when the next token is the character `c`.
+pub fn Parser.at_char(p: Parser, c: u32) -> bool { p.peek() is .Some(tok) && tok is .Char(got) && got == c }
+
+/// True when the next token is the command `name`.
+pub fn Parser.at_command(p: Parser, name: str) -> bool { p.peek() is .Some(tok) && tok is .Command(got) && got == name }
+
+/// True when the `(` at `pos` starts a scripted paren group; see
+/// `paren_script_match`.
+pub fn Parser.script_follows_parens(p: Parser) -> bool { paren_script_match(p.tokens, p.pos, p.stop) is .Some(_) }
+
+/// Lexes the `Token.TextArg` after a text command (spec 3.2).
+pub fn Parser.text_run(mut p: Parser) -> TextRun fails { ParseError } {
+    p.skip_ws()
+    let pos = p.pos
+    let got = p.bump_raw()
+    let .Some(tok) = got else { fail ParseError.Malformed("expected '{'") }
+    let .TextArg(raw) = tok else {
+        p.pos = pos
+        fail ParseError.Malformed("expected '{'")
+    }
+    let max_depth = p.max_depth
+    let room = if max_depth > p.depth { max_depth - p.depth } else { 0 }
+    let nested_by_input = room <= p.text_left
+    let levels = std.num.min(room, p.text_left)
+    let too_deep: ParseError = if nested_by_input {
+        .Malformed("input nests deeper than $max_depth levels")
+    } else {
+        .Malformed("text nests deeper than $TEXT_LEVELS levels")
+    }
+    lex_body(raw, levels, too_deep, mut p)?
+}
+
+/// Parses inline math from a text body with `left` levels to spare.
+///
+/// The sub-parser takes the color table and hands it back, so a color
+/// defined inside text math stays defined (like `\definecolor` in TeX).
+pub fn Parser.sub_parse(mut p: Parser, src: str, left: u64) -> MathNode fails { ParseError } {
+    let tokens = apply_group_rules(tokenize(src)?)
+    let parser = Parser {
+        tokens
+        pos: 0
+        colors: std.mem.replace(mut p.colors, ColorTable.empty())
+        depth: if p.max_depth > left { p.max_depth - left } else { 0 }
+        max_depth: p.max_depth
+        ascii_relations: p.ascii_relations
+        bare_operators: p.bare_operators
+        unicode_symbols: p.unicode_symbols
+        prime_symbol: p.prime_symbol
+        cases_depth: 0
+        plain_letters_until: 0
+        text_left: left
+        stop: Stop.eof()
+    }
+    let result = (try parse_whole(mut parser))
+    p.colors = std.mem.replace(mut parser.colors, ColorTable.empty())
+    match move result {
+        .Ok(node) => node
+        .Err(e) => fail e
+    }
+}
+
+pub fn Parser.parse_text(mut p: Parser, style: TextStyle) -> MathNode fails { ParseError } {
+    .Text(p.text_run()?, style)
+}
+
+pub fn Parser.parse_sized_delim(mut p: Parser, name: str) -> MathNode fails { ParseError } {
+    let .Some(size) = DelimSize.from_command(name) else {
+        fail ParseError.Malformed("unknown delimiter size \\$name")
+    }
+    let d = p.parse_delimiter()?
+    let class: AtomKind = if DelimSize.class_from_command(name) is .Some(k) {
+        k
+    } else {
+        match d {
+            .Char(c) => atom_kind(c)
+            .Named(n) => if n == "}" { .Close } else { .Open }
+            .Empty => .Open
+        }
+    }
+    .SizedDelim(d, size, class)
+}
+
+pub fn Parser.parse_delimiter(mut p: Parser) -> Delimiter fails { ParseError } {
+    p.skip_ws()
+    let got = p.bump()
+    let .Some(tok) = got else { fail ParseError.Malformed("expected delimiter") }
+    match tok {
+        .Char(c) => {
+            if c == '.' { return .Empty }
+            if is_delimiter_char(c) { return .Char(c) }
+            fail ParseError.Malformed("expected delimiter, found ${tok.to_str()}")
+        }
+        .Command(n) => {
+            if n == "." { return .Empty }
+            if is_delimiter_name(n) { return .Named(n.clone()) }
+            fail ParseError.Malformed("unknown delimiter \\$n")
+        }
+        _ => fail ParseError.Malformed("expected delimiter, found ${tok.to_str()}")
+    }
+}
+
+pub fn Parser.expect_end(mut p: Parser, name: str) -> () fails { ParseError } {
+    let got = p.bump()
+    if !(got is .Some(tok) && tok is .Command(n) && n == "end") {
+        fail ParseError.Malformed("expected \\end{$name}")
+    }
+    let closed = p.collect_group_text()?
+    if closed != name { fail ParseError.Malformed("\\begin{$name} closed by \\end{$closed}") }
+}
+
+pub fn Parser.parse_color_from_cmd(mut p: Parser) -> Color fails { ParseError } {
+    p.skip_ws()
+    let model = if p.at_char('[') {
+        p.bump()
+        let m = p.collect_until_char(']')?
+        let close = p.bump()
+        if !(close is .Some(tok) && tok is .Char(c) && c == ']') {
+            fail ParseError.Malformed("expected ']' after color model")
+        }
+        m
+    } else {
+        "named"
+    }
+    let spec = p.collect_group_text()?
+    let found = (try color_spec(model, spec, .Some(p.colors)))
+    match move found {
+        .Ok(c) => c
+        .Err(e) => fail color_err(move e)
+    }
+}
+
+pub fn Parser.parse_definecolor(mut p: Parser) -> () fails { ParseError } {
+    let name = p.collect_group_text()?
+    let model = p.collect_group_text()?
+    let spec = p.collect_group_text()?
+    let defined = (try p.colors.define(name, model, spec))
+    match move defined {
+        .Ok(_) => {}
+        .Err(e) => fail color_err(move e)
+    }
+}
+
+pub fn Parser.collect_group_text(mut p: Parser) -> str fails { ParseError } {
+    p.skip_ws()
+    let open = p.bump_raw()
+    if open is .Some(tok) && tok is .Space {
+        p.pos -= 1
+        p.skip_ws()
+        return p.collect_group_text()?
+    }
+    if !(open is .Some(tok) && tok is .BeginGroup) { fail ParseError.Malformed("expected '{'") }
+    let s = ""
+    let depth: u64 = 1
+    while depth > 0 {
+        let got = p.bump_raw()
+        let .Some(tok) = got else { fail ParseError.Malformed("unmatched '{'") }
+        match tok {
+            .BeginGroup => {
+                depth += 1
+                s.push("{")
+            }
+            .EndGroup => {
+                depth -= 1
+                if depth > 0 { s.push("}") }
+            }
+            .Space => s.push(" ")
+            .Char(c) => s.push_scalar(c)
+            .Command(n) => {
+                let first: Option<u32> = single_char(n)
+                if first is .Some(c) {
+                    if is_white(c) { s.push(" ") } else { s.push_scalar(c) }
+                } else {
+                    s.push("\\")
+                    s.push(n)
+                }
+            }
+            _ => fail ParseError.Malformed("unexpected token ${tok.to_str()} in group text")
+        }
+    }
+    s
+}
+
+pub fn Parser.collect_until_char(mut p: Parser, end: u32) -> str fails { ParseError } {
+    let s = ""
+    loop {
+        let .Some(tok) = p.tokens.get_cloned(p.pos) else {
+            fail ParseError.Malformed("expected '${std.text.from_scalar(end)}'")
+        }
+        match tok {
+            .Char(c) => {
+                if c == end { break }
+                s.push_scalar(c)
+                p.pos += 1
+            }
+            .Space => {
+                s.push(" ")
+                p.pos += 1
+            }
+            _ => fail ParseError.Malformed("unexpected token ${tok.to_str()} in optional argument")
+        }
+    }
+    s
+}
+
+pub fn Parser.parse_symbol_or_unknown(p: Parser, name: str) -> MathNode fails { ParseError } {
+    let canon = alias(name)
+    let entry = lookup(canon)
+    let entry = if entry is .Some(_) { entry } else { lookup(name) }
+    if entry is .Some(e) {
+        if e.kind is .Container | .Modifier { fail ParseError.Unsupported("\\$name") }
+        return .Symbol(canon)
+    }
+    if is_extra_symbol(canon) { return .Symbol(canon) }
+    fail ParseError.Unknown("\\$name")
+}
+
+/// The character a one-byte command name is. latex-rust asks for the name's length in bytes, so
+/// a control symbol outside ASCII is written back as a command.
+priv fn single_char(name: str) -> Option<u32> {
+    if name.len() != 1 { return .None }
+    .Some(name.byte(0).to_u32())
+}
+
+/// The index of the `)` matching the `(` at `pos`, when a script signal
+/// (`^`, `_`, `'` or a superscript character) follows it, so the parser reads
+/// `(…)` as one scripted group. The printer runs the same scan on its own
+/// output (spec 5.4).
+///
+/// Parens inside a brace group belong to that group: the scan skips
+/// balanced groups and stops at an unbalanced `}` (spec 3.3). It also
+/// skips the delimiter after `\left`, `\right`, `\middle` and the `\big`
+/// family, and the `[…]` option of a command that takes one, since those
+/// parens belong to the command (spec 5, Q1). The scan stops at any token
+/// that ends the list it started in (`stop`: `&`, `\\`, `\end`, `\right`,
+/// an option's `]`), so a `(` in one matrix cell never pairs with a `)` in
+/// the next.
+priv fn paren_script_match(tokens: [Token], pos: u64, stop: Stop) -> Option<u64> {
+    let i = pos
+    let depth: i64 = 0
+    let braces: u64 = 0
+    while i < tokens.len() {
+        let tok = tokens[i]
+        if tok is .BeginGroup {
+            braces += 1
+        } else if tok is .EndGroup {
+            if braces == 0 { return .None }
+            braces -= 1
+        } else if braces > 0 {
+        } else if stop.hits(tok) {
+            return .None
+        } else if tok is .Space {
+        } else if tok is .Command(name) && is_delimiter_command(name) {
+            i = skip_spaces_from(tokens, i + 1)
+        } else if tok is .Command(name) && takes_option(name) {
+            let next = skip_spaces_from(tokens, i + 1)
+            if next < tokens.len() && tokens[next] is .Char(c) && c == '[' { i = option_end(tokens, next)? }
+        } else if tok is .Char(c) && c == '(' {
+            depth += 1
+        } else if tok is .Char(c) && c == ')' {
+            depth -= 1
+            if depth == 0 {
+                let next = skip_spaces_from(tokens, i + 1)
+                if next >= tokens.len() { return .None }
+                let signal = match tokens[next] {
+                    .Superscript | .Subscript => true
+                    .Char(after) => after == '\'' || is_superscript_char(after)
+                    _ => false
+                }
+                return if signal { .Some(i) } else { .None }
+            }
+            if depth < 0 { return .None }
+        }
+        i += 1
+    }
+    .None
+}
+
+/// The first index at or after `i` that is not a space.
+priv fn skip_spaces_from(tokens: [Token], i: u64) -> u64 {
+    let at = i
+    while at < tokens.len() && tokens[at] is .Space { at += 1 }
+    at
+}
+
+/// The index of the `]` closing the option whose `[` is at `open`, skipping
+/// brace groups and the options of nested option commands (`\sqrt[…]` inside
+/// the option owns its own `]`); `None` when it is unclosed.
+priv fn option_end(tokens: [Token], open: u64) -> Option<u64> {
+    let braces: u64 = 0
+    let nested: u64 = 0
+    let i = open + 1
+    while i < tokens.len() {
+        let tok = tokens[i]
+        if tok is .BeginGroup {
+            braces += 1
+        } else if tok is .EndGroup {
+            if braces == 0 { return .None }
+            braces -= 1
+        } else if tok is .Command(name) && braces == 0 && takes_option(name) {
+            let next = skip_spaces_from(tokens, i + 1)
+            if next < tokens.len() && tokens[next] is .Char(c) && c == '[' {
+                nested += 1
+                i = next
+            }
+        } else if tok is .Char(c) && c == ']' && braces == 0 {
+            if nested == 0 { return .Some(i) }
+            nested -= 1
+        }
+        i += 1
+    }
+    .None
+}
+
+/// Parses all of `parser`'s tokens as one math list; leftover tokens are an error.
+priv fn parse_whole(mut parser: Parser) -> MathNode fails { ParseError } {
+    let result = parse_top(mut parser)?
+    parser.skip_ws()
+    if parser.peek() is .Some(tok) { fail ParseError.Malformed("unexpected leftover token ${tok.to_str()}") }
+    result
+}
+
+/// A command whose next token is a delimiter (`\left(`, `\big)`).
+priv fn is_delimiter_command(name: str) -> bool {
+    match name {
+        "left" | "right" | "middle" | "big" | "Big" | "bigg" | "Bigg" | "bigl" | "bigr" | "Bigl" | "Bigr" | "biggl"
+            | "biggr" | "Biggl" | "Biggr" | "bigm" | "Bigm" | "biggm" | "Biggm" => true
+        _ => false
+    }
+}
+
+/// A command that reads a `[…]` option.
+priv fn takes_option(name: str) -> bool {
+    match name {
+        "sqrt" | "xrightarrow" | "xleftarrow" | "color" | "textcolor" | "colorbox" | "fcolorbox" => true
+        _ => false
+    }
+}
+
+/// True when the command at `i` is `name`.
+priv fn is_command_at(t: [Token], i: u64, name: str) -> bool { t[i] is .Command(got) && got == name }
+
+priv fn strip_fences(tokens: [Token]) -> Vec<Token> fails { ParseError } {
+    let t = trim_spaces(tokens)
+    if t.len() >= 2 {
+        let last = t.len() - 1
+        let fenced = (t[0] is .MathShift && t[last] is .MathShift)
+            || (t[0] is .DisplayShift && t[last] is .DisplayShift)
+            || (is_command_at(t, 0, "[") && is_command_at(t, last, "]"))
+            || (is_command_at(t, 0, "(") && is_command_at(t, last, ")"))
+        if fenced { return token_vec(trim_spaces(t[1..last])) }
+        if (t[0] is .MathShift | .DisplayShift) || is_command_at(t, 0, "[") || is_command_at(t, 0, "(") {
+            fail ParseError.Malformed("unmatched math delimiter")
+        }
+    }
+    token_vec(t)
+}
+
+priv fn token_vec(t: [Token]) -> Vec<Token> {
+    let out: Vec<Token> = Vec.with_capacity(t.len())
+    for tok in t { out.push(tok.clone()) }
+    out
+}
+
+priv fn wrap_row(move items: Vec<MathNode>) -> MathNode {
+    if items.len() == 1 && items.try_pop() is .Some(only) { return only }
+    .Row(items)
+}
+
+priv fn parse_colspec(s: str) -> Vec<ColSpec> fails { ParseError } {
+    let out: Vec<ColSpec> = []
+    for c in s.chars() {
+        if c == 'l' {
+            out.push(.Left)
+        } else if c == 'c' {
+            out.push(.Center)
+        } else if c == 'r' {
+            out.push(.Right)
+        } else if c == '|' {
+            out.push(.VRule)
+        } else if c == ' ' || c == '\t' {
+        } else if c == '@' || c == '!' || c == '>' || c == '<' || c == 'p' || c == 'm' || c == 'b' || c == '*' {
+            fail ParseError.Unsupported("array preamble `${std.text.from_scalar(c)}`")
+        } else {
+            fail ParseError.Malformed("array preamble `${std.text.from_scalar(c)}`")
+        }
+    }
+    if out.is_empty() { fail ParseError.Malformed("empty array preamble") }
+    out
+}
+
+priv fn peel_row_meta(move node: MathNode, mut number: EqNumber, mut labels: Vec<str>) -> MathNode {
+    match move node {
+        .NoNumber => {
+            number = .Suppress
+            .Row([])
+        }
+        .Tag { star, body } => {
+            number = .Tag { star, body }
+            .Row([])
+        }
+        .Label(k) => {
+            labels.push(k)
+            .Row([])
+        }
+        .Row(items) => {
+            let kept: Vec<MathNode> = []
+            for it in move items {
+                let peeled = peel_row_meta(move it, mut number, mut labels)
+                if !is_empty_node(peeled) { kept.push(peeled) }
+            }
+            wrap_row(move kept)
+        }
+        other => other
+    }
+}
+
+priv fn finish_env_row(move cells: Vec<MathNode>, move number: EqNumber, move labels: Vec<str>) -> EnvRow {
+    if cells.len() == 1 && cells[0] is .Hline { return .Hline }
+    if cells.len() == 1 && cells[0] is .Intertext(n) { return .Intertext(n.clone()) }
+    .Cells { cells, number, labels }
+}
+
+priv fn is_empty_node(n: MathNode) -> bool {
+    match n {
+        .Row(v) => {
+            for item in v {
+                if !is_empty_node(item) { return false }
+            }
+            true
+        }
+        .NoNumber | .Label(_) => true
+        _ => false
+    }
+}
+
+priv fn apply_scripts(move nucleus: MathNode, move sub: Option<MathNode>, move sup: Option<MathNode>) -> MathNode {
+    match move nucleus {
+        .Sum(lo, hi) => {
+            if lo is .None && hi is .None { return .Sum(sub, sup) }
+            plain_scripts(.Sum(lo, hi), move sub, move sup)
+        }
+        .Product(lo, hi) => {
+            if lo is .None && hi is .None { return .Product(sub, sup) }
+            plain_scripts(.Product(lo, hi), move sub, move sup)
+        }
+        .Integral(k, lo, hi) => {
+            if lo is .None && hi is .None { return .Integral(k, sub, sup) }
+            plain_scripts(.Integral(k, lo, hi), move sub, move sup)
+        }
+        .Limit(lo) => {
+            if lo is .Some(_) { return plain_scripts(.Limit(lo), move sub, move sup) }
+            let lim = MathNode.Limit(sub)
+            if sup is .Some(s) { return .Superscript(lim, s) }
+            lim
+        }
+        .Accent(body, k) => {
+            if !(k is .Overbrace | .Underbrace) { return plain_scripts(.Accent(body, k), move sub, move sup) }
+            if sub is .None && sup is .None { return .Accent(body, k) }
+            .OverUnder(.Accent(body, k), sup, sub)
+        }
+        other => plain_scripts(move other, move sub, move sup)
+    }
+}
+
+/// Scripts on a nucleus that keeps no limits of its own.
+priv fn plain_scripts(move nucleus: MathNode, move sub: Option<MathNode>, move sup: Option<MathNode>) -> MathNode {
+    if sub is .Some(s) {
+        if sup is .Some(e) { return .SubSup(nucleus, s, e) }
+        return .Subscript(nucleus, s)
+    }
+    if sup is .Some(e) { return .Superscript(nucleus, e) }
+    nucleus
+}
+
+/// How `apply_text_style` puts a node's styled children back together.
+priv enum StyleJoin {
+    Superscript
+    Subscript
+    SubSup
+    Fraction(FracStyle)
+    Radical(bool)
+    Accent(AccentKind)
+    Delim(Delimiter, Delimiter)
+    Row(u64)
+    Substack(u64)
+}
+
+priv enum StyleTask {
+    Go(MathNode)
+    Join(StyleJoin)
+}
+
+/// One node of a text run holding the character `ch`.
+priv fn styled_text(ch: u32, style: TextStyle) -> MathNode { .Text(TextRun.plain(std.text.from_scalar(ch)), style) }
+
+/// Apply a math font style to a whole subformula.
+///
+/// A LaTeX font command such as `\mathrm` switches the font for everything in
+/// its argument, not only for the characters at the top of the argument's list,
+/// so this descends into scripts, fractions, radicals, accents and delimited
+/// bodies as well as rows. Delimiters themselves are `Delimiter` values rather
+/// than nodes and are left alone, as they are in LaTeX.
+///
+/// The descent is an explicit heap stack. A styled fraction nested up to
+/// `max_depth` does not grow the calling thread's stack.
+priv fn apply_text_style(move node: MathNode, style: TextStyle) -> MathNode {
+    let tasks: Vec<StyleTask> = [.Go(node)]
+    let vals: Vec<MathNode> = []
+    while tasks.try_pop() is .Some(task) {
+        match move task {
+            .Go(child) => explode(move child, style, mut tasks, mut vals)
+            .Join(join) => {
+                let joined = join_styled(move join, mut vals)
+                vals.push(joined)
+            }
+        }
+    }
+    take_styled(mut vals)
+}
+
+/// Pushes a leaf's styled form onto `vals`, or the node's children and their join onto `tasks`.
+priv fn explode(move node: MathNode, style: TextStyle, mut tasks: Vec<StyleTask>, mut vals: Vec<MathNode>) {
+    match move node {
+        .Atom(c, kind) => vals.push(if is_stylable(c) { styled_text(c, style) } else { MathNode.Atom(c, kind) })
+        .Text(s, _) => vals.push(.Text(s, style))
+        .Symbol(name) => {
+            if glyph_char(name) is .Some(ch) && is_stylable(ch) {
+                vals.push(styled_text(ch, style))
+            } else {
+                vals.push(.Symbol(name))
+            }
+        }
+        .Row(kids) => {
+            tasks.push(.Join(.Row(kids.len())))
+            push_kids(mut tasks, move kids)
+        }
+        .Substack(kids) => {
+            tasks.push(.Join(.Substack(kids.len())))
+            push_kids(mut tasks, move kids)
+        }
+        .Superscript(b, sup) => {
+            tasks.push(.Join(.Superscript))
+            push_kids(mut tasks, [b, sup])
+        }
+        .Subscript(b, sub) => {
+            tasks.push(.Join(.Subscript))
+            push_kids(mut tasks, [b, sub])
+        }
+        .SubSup(b, sub, sup) => {
+            tasks.push(.Join(.SubSup))
+            push_kids(mut tasks, [b, sub, sup])
+        }
+        .Fraction(frac, num, den) => {
+            tasks.push(.Join(.Fraction(frac)))
+            push_kids(mut tasks, [num, den])
+        }
+        .Radical(index, body) => {
+            tasks.push(.Join(.Radical(index is .Some(_))))
+            if index is .Some(i) { push_kids(mut tasks, [i, body]) } else { push_kids(mut tasks, [body]) }
+        }
+        .Accent(body, kind) => {
+            tasks.push(.Join(.Accent(kind)))
+            push_kids(mut tasks, [body])
+        }
+        .Delimited(open, body, close) => {
+            tasks.push(.Join(.Delim(open, close)))
+            push_kids(mut tasks, [body])
+        }
+        other => vals.push(other)
+    }
+}
+
+/// Queues `kids` so the first is styled first.
+priv fn push_kids(mut tasks: Vec<StyleTask>, move kids: Vec<MathNode>) {
+    kids.reverse()
+    for child in move kids { tasks.push(.Go(child)) }
+}
+
+priv fn join_styled(move join: StyleJoin, mut vals: Vec<MathNode>) -> MathNode {
+    match move join {
+        .Superscript => {
+            let sup = take_styled(mut vals)
+            let base = take_styled(mut vals)
+            .Superscript(base, sup)
+        }
+        .Subscript => {
+            let sub = take_styled(mut vals)
+            let base = take_styled(mut vals)
+            .Subscript(base, sub)
+        }
+        .SubSup => {
+            let sup = take_styled(mut vals)
+            let sub = take_styled(mut vals)
+            let base = take_styled(mut vals)
+            .SubSup(base, sub, sup)
+        }
+        .Fraction(frac) => {
+            let den = take_styled(mut vals)
+            let num = take_styled(mut vals)
+            .Fraction(frac, num, den)
+        }
+        .Radical(had_index) => {
+            let body = take_styled(mut vals)
+            if !had_index { return .Radical(.None, body) }
+            let index = take_styled(mut vals)
+            .Radical(.Some(index), body)
+        }
+        .Accent(kind) => {
+            let body = take_styled(mut vals)
+            .Accent(body, kind)
+        }
+        .Delim(open, close) => {
+            let body = take_styled(mut vals)
+            .Delimited(open, body, close)
+        }
+        .Row(n) => collapse_text(.Row(take_many(mut vals, n)))
+        .Substack(n) => .Substack(take_many(mut vals, n))
+    }
+}
+
+priv fn take_styled(mut vals: Vec<MathNode>) -> MathNode {
+    if vals.try_pop() is .Some(node) { node } else { .Row([]) }
+}
+
+priv fn take_many(mut vals: Vec<MathNode>, n: u64) -> Vec<MathNode> {
+    let start = if vals.len() > n { vals.len() - n } else { 0 }
+    let out: Vec<MathNode> = []
+    while vals.len() > start && vals.try_pop() is .Some(node) { out.push(node) }
+    out.reverse()
+    out
+}
+
+priv fn collapse_text(move node: MathNode) -> MathNode {
+    match move node {
+        .Row(v) => {
+            let out: Vec<MathNode> = []
+            for n in move v {
+                if merge_text(mut out, n) { continue }
+                out.push(n)
+            }
+            wrap_row(move out)
+        }
+        other => other
+    }
+}
+
+/// Adds the text node `n` to the text node at the end of `out` when both have one style.
+priv fn merge_text(mut out: Vec<MathNode>, n: MathNode) -> bool {
+    if out.is_empty() { return false }
+    let last = out.len() - 1
+    if n is .Text(b, sb) && out[last] is .Text(a, sa) && sa == sb {
+        let joined = a.clone()
+        joined.append(b.clone())
+        out[last] = .Text(joined, sb)
+        return true
+    }
+    false
+}
+
+priv fn atom_kind(c: u32) -> AtomKind {
+    // ± ∓ · × ÷
+    if c == '+' || c == '-' || c == '*' || c == 0xB1 || c == 0x2213 || c == 0xB7 || c == 0xD7 || c == 0xF7 {
+        return .Bin
+    }
+    // ≠ ≤ ≥ ≈ ≡
+    if c == '=' || c == '<' || c == '>' || c == 0x2260 || c == 0x2264 || c == 0x2265 || c == 0x2248 || c == 0x2261 {
+        return .Rel
+    }
+    if c == '(' || c == '[' || c == '{' { return .Open }
+    if c == ')' || c == ']' || c == '}' { return .Close }
+    if c == ',' || c == ';' || c == '!' || c == '?' || c == ':' { return .Punct }
+    .Ord
+}
+
+priv fn is_delimiter_char(c: u32) -> bool {
+    c == '(' || c == ')' || c == '[' || c == ']' || c == '|' || c == '/' || c == '<' || c == '>'
+}
+
+priv fn is_delimiter_name(name: str) -> bool {
+    match name {
+        "{" | "}" | "|" | "langle" | "rangle" | "lfloor" | "rfloor" | "lceil" | "rceil" | "lvert" | "rvert" | "lVert"
+            | "rVert" | "vert" | "Vert" | "uparrow" | "downarrow" | "Uparrow" | "Downarrow" | "updownarrow"
+            | "Updownarrow" | "backslash" | "lgroup" | "rgroup" | "lmoustache" | "rmoustache" => true
+        _ => false
+    }
+}
+
+priv fn delim_from_text(raw: str) -> Delimiter fails { ParseError } {
+    let s = doc.trim(raw)
+    if s.is_empty() || s == "." || s == "\\." { return .Empty }
+    let count: u64 = 0
+    let only: u32 = 0
+    for c in s.chars() {
+        let scalar: u32 = c
+        count += 1
+        only = scalar
+    }
+    if count == 1 {
+        if is_delimiter_char(only) { return .Char(only) }
+        // The group text of `\{` is `{`: the brace delimiter, as in `\left\{`.
+        if only == '{' || only == '}' { return .Named(s.to_owned()) }
+        fail ParseError.Malformed("expected delimiter, found char:$s")
+    }
+    let name: view str = if s.starts_with("\\") { s[1..] } else { s }
+    if is_delimiter_name(name) { .Named(name.to_owned()) } else { fail ParseError.Malformed("unknown delimiter \\$name") }
+}
+
+priv fn parse_tex_dim(raw: str) -> Dim fails { ParseError } {
+    let s = doc.trim(raw)
+    if s.is_empty() { fail ParseError.Malformed("empty dimension") }
+    let i: u64 = 0
+    if i < s.len() && (s.byte(i) == '+' || s.byte(i) == '-') { i += 1 }
+    // At least one digit and at most one point; `.` or `1.2.3` would make a
+    // NaN that prints as `NaNem`.
+    let points: u64 = 0
+    let has_digit = false
+    while i < s.len() && (std.text.is_ascii_digit(s.byte(i)) || s.byte(i) == '.') {
+        if s.byte(i) == '.' { points += 1 } else { has_digit = true }
+        i += 1
+    }
+    if !has_digit || points > 1 { fail ParseError.Malformed("invalid dimension `$s`") }
+    let num = Dim.parse(s[..i])
+    let unit = doc.trim(s[i..])
+    // `Dim.in_em` is the one definition of the units (em, mu, pt, bp).
+    let .Some(dim) = num.in_em(unit) else { fail ParseError.Unsupported("dimension unit $unit") }
+    // A number too large for the exact rational is NaN, which prints as
+    // `NaNem` and cannot be read back.
+    if dim.is_nan() { fail ParseError.Malformed("dimension out of range `$s`") }
+    dim
+}
+
+priv fn color_err(move e: Error) -> ParseError {
+    match move e {
+        .Unsupported(what) => .Unsupported(what)
+        .Parse(p) => p
+        .Malformed(what) => .Malformed(what)
+        .InvalidOption(what) => .Malformed(what)
+        .Font(f) => .Malformed(f.to_str())
+    }
+}
+
+priv fn alias(name: str) -> str {
+    match name {
+        "le" => "leq"
+        "ge" => "geq"
+        "ne" => "neq"
+        "dots" => "ldots"
+        "lnot" => "neg"
+        "dag" => "dagger"
+        "ddag" => "ddagger"
+        "owns" => "ni"
+        _ => name.clone()
+    }
+}
+
+priv fn is_extra_symbol(name: str) -> bool {
+    match name {
+        "Gamma" | "Delta" | "Theta" | "Lambda" | "Xi" | "Pi" | "Sigma" | "Upsilon" | "Phi" | "Psi" | "Omega"
+            | "varepsilon" | "vartheta" | "varpi" | "varrho" | "varsigma" | "varphi" | "ldots" | "cdots" | "vdots"
+            | "ddots" | "colon" | "mid" | "lvert" | "rvert" | "lVert" | "rVert" | "vert" | "Vert" | "implies" | "iff"
+            | "to" | "gets" | "neq" | "leq" | "geq" => true
+        _ => false
+    }
+}

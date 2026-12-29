@@ -1,0 +1,11 @@
+/// How Mdow looks: its palettes, its type, and which colour each piece of code wears. See README.md.
+Package {
+    name: "look"
+    deps: [
+        Dep { name: "data", allow_ffi: true, caps: [.Clock, .Env, .Fs, .Net, .Process] }
+        Dep { name: "doc" }
+        Dep { name: "highlights" }
+        Dep { name: "kit" }
+        Dep { name: "ui", allow_ffi: true }
+    ]
+}

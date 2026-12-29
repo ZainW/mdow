@@ -1,0 +1,210 @@
+/// Live reload: watches the open documents and the folders the scans read, and says which paths
+/// changed. On Linux that's inotify, whose descriptor the window's loop can wait on. On a Mac the
+/// app's host does the watching: [[Watcher.wanted]] says what, and [[Watcher.heard]] and
+/// [[Watcher.lost]] take what it tells. The toolkit
+/// in `pkg/watch` watches whole trees; this watches single folders, as Rust Mdow has inotify do.
+namespace data.watch
+
+priv const MODIFY: u32 = 0x2
+priv const ATTRIB: u32 = 0x4
+priv const CLOSE_WRITE: u32 = 0x8
+priv const MOVED_FROM: u32 = 0x40
+priv const MOVED_TO: u32 = 0x80
+priv const CREATE: u32 = 0x100
+priv const DELETE: u32 = 0x200
+priv const DELETE_SELF: u32 = 0x400
+priv const MOVE_SELF: u32 = 0x800
+priv const OVERFLOW: u32 = 0x4000
+priv const IGNORED: u32 = 0x8000
+priv const ONLY_DIR: u32 = 0x0100_0000
+priv const EXCEPT_UNLINKED: u32 = 0x0400_0000
+priv const MASK: u32 = MODIFY | ATTRIB | CLOSE_WRITE | MOVED_FROM | MOVED_TO | CREATE | DELETE | DELETE_SELF | MOVE_SELF | ONLY_DIR | EXCEPT_UNLINKED
+
+/// How much is read at once: many events, each 16 bytes and a name.
+priv const BUFFER: u64 = 65536
+/// The most reads in one call, so that a folder written to without end doesn't hold the window up.
+priv const MAX_READS: u64 = 16
+
+/// Owned by a window. It holds descriptors, so it's closed when its window is.
+pub struct Watcher {
+    priv ifd: i32 = -1
+    priv ep: i32 = -1
+    /// There's no watching here: the system has none to give, or this isn't Linux.
+    priv refused: bool = false
+    /// Each watched folder's number.
+    priv numbers: Map<str, i32> = Map.new<str, i32>()
+    /// The folders with a number: two names of one folder share it.
+    priv folders: Map<i32, Vec<str>> = Map.new<i32, Vec<str>>()
+    /// What to report that no event of this one's said.
+    priv found: Vec<str> = []
+    /// The folders to watch changed since the app's host was told.
+    priv untold: bool = false
+}
+
+/// Watching nothing yet, and holding nothing.
+pub fn Watcher.new() -> Watcher { Watcher {} }
+/// One that never watches, for a test that says itself what changed.
+pub fn Watcher.off() -> Watcher { Watcher { refused: true } }
+
+/// Watches exactly these files (by their folders) and dirs (on their own, not what's in the
+/// folders in them).
+pub fn Watcher.set(mut w: Watcher, move files: Set<str>, move dirs: Set<str>) needs { std.sys.Fs } {
+    let wanted = move dirs
+    for f in files.items_view() {
+        if data.paths.parent(f) is .Some(dir) { let _ = wanted.insert(dir) }
+    }
+    if w.refused { return }
+    if data.platform.MAC { w.want(wanted); return }
+    if w.ifd < 0 && wanted.len() == 0 { return }
+    if w.ifd < 0 {
+        let handles = try { std.sys.pal_watch_linux_open()? } catch {
+            std.sys.IoError { .. } => {
+                w.refused = true
+                return
+            }
+        }
+        w.ifd = handles.ifd
+        w.ep = handles.ep
+    }
+    let gone: Vec<str> = []
+    for dir in w.numbers.keys_view() {
+        if !wanted.contains(dir) { gone.push(dir.clone()) }
+    }
+    let fresh: Vec<str> = []
+    let paths: Vec<std.bytes.Bytes> = []
+    for dir in wanted.items_view() {
+        if w.numbers.contains(dir) { continue }
+        fresh.push(dir.clone())
+        let path = std.bytes.Bytes.with_capacity(dir.len())
+        path.push_str(dir)
+        paths.push(move path)
+    }
+    let numbers: Vec<i32> = []
+    if !fresh.is_empty() { std.sys.pal_watch_linux_add_watch_batch(w.ifd, paths, MASK, mut numbers) }
+    for i in 0..fresh.len() {
+        if i >= numbers.len() || numbers[i] < 0 { continue }
+        let dir = fresh[i].clone()
+        // A folder that turned up in a watched one may have been filled before it was watched.
+        if data.paths.parent(dir) is .Some(up) && w.numbers.contains(up) && !fresh.contains(up) { w.list(dir) }
+        let names = w.folders.lookup(numbers[i]) ?? []
+        names.push(dir.clone())
+        w.folders.insert(numbers[i], names)
+        w.numbers.insert(dir, numbers[i])
+    }
+    // Last, so that a folder also known by a new name keeps its watch.
+    for dir in gone { w.forget(dir) }
+}
+
+/// Has the app's host watch these folders.
+priv fn Watcher.want(mut w: Watcher, wanted: Set<str>) needs { std.sys.Fs } {
+    let gone: Vec<str> = []
+    for dir in w.numbers.keys_view() { if !wanted.contains(dir) { gone.push(dir.clone()) } }
+    let fresh: Vec<str> = []
+    for dir in wanted.items_view() { if !w.numbers.contains(dir) { fresh.push(dir.clone()) } }
+    if gone.is_empty() && fresh.is_empty() { return }
+    // A folder that turned up in a watched one may have been filled before it was watched.
+    for dir in fresh { if data.paths.parent(dir) is .Some(up) && w.numbers.contains(up) { w.list(dir) } }
+    for dir in gone { let _ = w.numbers.remove(dir) }
+    for dir in fresh { w.numbers.insert(dir.clone(), 0) }
+    w.untold = true
+}
+
+/// The folders for the app's host to watch, each on its own: once after they change.
+pub fn Watcher.wanted(mut w: Watcher) -> Option<Vec<str>> {
+    if !std.mem.replace(mut w.untold, false) { return .None }
+    .Some([dir.clone() for dir in w.numbers.keys_view()])
+}
+
+/// Paths the app's host saw change in them.
+pub fn Watcher.heard(mut w: Watcher, move paths: Vec<str>) { for path in paths { w.found.push(path.clone()) } }
+
+/// It may have missed some, so everything in them has to be looked at.
+pub fn Watcher.lost(mut w: Watcher) needs { std.sys.Fs } {
+    let watched: Vec<str> = []
+    for dir in w.numbers.keys_view() { watched.push(dir.clone()) }
+    for dir in watched { w.list(dir) }
+}
+
+priv fn Watcher.forget(mut w: Watcher, dir: str) needs { std.sys.Fs } {
+    let number = w.numbers.remove(dir) ?? return
+    let names: Vec<str> = []
+    for name in w.folders.lookup(number) ?? [] {
+        if name != dir { names.push(name.clone()) }
+    }
+    if names.is_empty() {
+        let _ = w.folders.remove(number)
+        std.sys.pal_watch_linux_rm_watch(w.ifd, number)
+    } else {
+        w.folders.insert(number, names)
+    }
+}
+
+/// Reports everything in `dir`, for where events can't have.
+priv fn Watcher.list(mut w: Watcher, dir: str) needs { std.sys.Fs } {
+    let entries = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => return }
+    for e in entries { w.found.push(data.paths.join(dir, e.name)) }
+}
+
+/// Paths that changed since the last call, each once, in the order they did.
+pub fn Watcher.changes(mut w: Watcher) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let seen = Set.new<str>()
+    if w.ifd < 0 {
+        for path in std.mem.take(mut w.found) { if seen.insert(path.clone()) { out.push(path.clone()) } }
+        return out
+    }
+    let buffer: Vec<u8> = Vec.filled(BUFFER, 0u8)
+    let lost = false
+    for _ in 0..MAX_READS {
+        let n = std.sys.pal_watch_linux_read(w.ifd, mut buffer.items.slice_mut(0, BUFFER))
+        if n <= 0 { break }
+        let end = n.to_u64()
+        let at: u64 = 0
+        while at + 16 <= end {
+            let number = std.bytes.load_u32_le(buffer.view_of(), at).to_i32()
+            let mask = std.bytes.load_u32_le(buffer.view_of(), at + 4)
+            let next = at + 16 + std.bytes.load_u32_le(buffer.view_of(), at + 12).to_u64()
+            if next > end { break }
+            let stop = at + 16
+            while stop < next && buffer[stop] != 0 { stop += 1 }
+            let name = std.text.from_utf8_lossy(buffer.view_of()[at + 16..stop])
+            at = next
+            if mask & OVERFLOW != 0 {
+                lost = true
+                continue
+            }
+            let folders = w.folders.lookup(number) ?? continue
+            if mask & IGNORED != 0 {
+                // The folder is gone, and its watch with it.
+                let _ = w.folders.remove(number)
+                for dir in folders { let _ = w.numbers.remove(dir) }
+                continue
+            }
+            for dir in folders {
+                let path = if name.is_empty() { dir.clone() } else { data.paths.join(dir, name) }
+                if seen.insert(path.clone()) { out.push(path) }
+            }
+        }
+    }
+    if lost { w.lost() }
+    for path in std.mem.take(mut w.found) {
+        if seen.insert(path.clone()) { out.push(path.clone()) }
+    }
+    out
+}
+
+/// What the window's loop waits on: it can be read when there are `changes`. None while nothing
+/// is watched.
+pub fn Watcher.fd(w: Watcher) -> Option<i32> { if w.ifd < 0 { .None } else { .Some(w.ifd) } }
+
+/// Waits up to `ms` for a change. For a caller with no loop.
+pub fn Watcher.wait(w: Watcher, ms: i32) -> bool needs { std.sys.Fs } {
+    if w.ep < 0 { return false }
+    (try std.sys.pal_watch_linux_wait(w.ep, ms)) is .Ok(true)
+}
+
+/// Lets go of everything watched. The watcher can be set again.
+pub fn Watcher.close(mut w: Watcher) needs { std.sys.Fs } {
+    if w.ifd >= 0 { std.sys.pal_watch_linux_close(w.ifd, w.ep) }
+    w = Watcher {}
+}

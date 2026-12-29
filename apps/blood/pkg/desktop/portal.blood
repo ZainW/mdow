@@ -1,0 +1,145 @@
+namespace desktop
+
+priv const REQUEST: str = "org.freedesktop.portal.Request"
+priv const CALL_NS: u64 = 25_000_000_000
+
+priv fn peer_ready(mut link: dbus.Link, mut client: dbus.Client) -> str
+    needs { std.sys.Poll, std.sys.Net, std.sys.Clock } fails { Error, std.sys.IoError } {
+    loop {
+        link.turn(mut client, .None)?
+        for e in move client.events() {
+            match move e {
+                .Ready(name) => return move name
+                .Closed(_) => fail Error.Disconnected
+                _ => {}
+            }
+        }
+    }
+}
+
+priv fn unpack_answer(move answer: dbus.Answer) -> dbus.Message fails { Error } {
+    match move answer {
+        .Reply(message) => move message
+        .Error(message) => {
+            let fields = message.values() ?? []
+            let detail = if fields.is_empty() { "" } else { (fields[0].as_str() ?? "").to_owned() }
+            fail Error.Refused { name: message.error.clone(), detail: move detail }
+        }
+        .Timeout => fail Error.TimedOut
+        .Lost => fail Error.Disconnected
+    }
+}
+
+priv fn wait_reply(mut link: dbus.Link, mut client: dbus.Client, serial: u32) -> dbus.Message
+    needs { std.sys.Poll, std.sys.Net, std.sys.Clock } fails { Error, std.sys.IoError } {
+    loop {
+        link.turn(mut client, .None)?
+        for e in move client.events() {
+            match move e {
+                .Answered { id, answer } if id == serial => return unpack_answer(move answer)?
+                .Closed(_) => fail Error.Disconnected
+                _ => {}
+            }
+        }
+    }
+}
+
+priv fn portal_request(interface: str, method: str, args: [dbus.Value], move entries: Vec<dbus.Entry>) -> Option<dbus.Value>
+    needs { dbus.Dial, std.sys.Env, std.sys.Poll, std.sys.Net, std.sys.Clock }
+    fails { Error, std.sys.IoError, dbus.Bad } {
+    let link = dbus.Link.open()?
+    defer link.close()
+    let .Some(fd) = dbus.Dial.dial(dbus.session()) else { fail Error.NoBus }
+    link.attach(move fd)?
+    let client = dbus.Client.new(std.os.current_euid() ?? 0, std.sys.Clock.now(), LOGIN, LONGEST)
+    let unique = peer_ready(mut link, mut client)?
+    let token = "mdow"
+    let component: str = ""
+    for i in 1..unique.len() {
+        let b = unique.byte(i)
+        if b == '.' { component.push_byte('_') }
+        else if b < 128u8 && (std.text.is_ascii_alnum(b) || b == '_') { component.push_byte(b) }
+        else { fail Error.Protocol }
+    }
+    let path = "${PORTAL_PATH}/request/$component/$token"
+    // Subscribe before making the request: the portal may emit Response before its method reply.
+    let rule = dbus.Rule { sender: PORTAL, interface: REQUEST, member: "Response" }
+    let subscribe = dbus.bus().call("AddMatch").with([dbus.text(rule.text())])?
+    let sub = client.call(subscribe, std.sys.Clock.now(), CALL_NS)?
+    let _ = wait_reply(mut link, mut client, sub)?
+    entries.push(dbus.entry("handle_token", dbus.text(token)))
+    let values = args.to_vec()
+    values.push(dbus.options(move entries))
+    let call = portal(interface).call(method).with(values)?
+    let serial = client.call(call, std.sys.Clock.now(), CALL_NS)?
+    wait_response(mut link, mut client, serial, path)?
+}
+
+priv fn wait_response(mut link: dbus.Link, mut client: dbus.Client, serial: u32, expected: str) -> Option<dbus.Value>
+    needs { std.sys.Poll, std.sys.Net, std.sys.Clock } fails { Error, std.sys.IoError, dbus.Bad } {
+    let early: Option<dbus.Message> = .None
+    let handle: str = ""
+    let owner: str = ""
+    loop {
+        link.turn(mut client, .None)?
+        for e in move client.events() {
+            match move e {
+                .Answered { id, answer } if id == serial => {
+                    let reply = unpack_answer(move answer)?
+                    let values = reply.values()?
+                    if values.len() != 1 || reply.signature != "o" { fail Error.Protocol }
+                    handle = (values[0].as_str() ?? fail Error.Protocol).to_owned()
+                    owner = reply.sender.clone()
+                    if early is .Some(signal) && signal.sender == owner && signal.path == handle {
+                        return response(signal)?
+                    }
+                }
+                .Signal(signal) if signal.interface == REQUEST && signal.member == "Response" => {
+                    if handle == "" && signal.path == expected { early = .Some(move signal) }
+                    else if signal.path == handle && signal.sender == owner { return response(signal)? }
+                }
+                .Closed(_) => fail Error.Disconnected
+                _ => {}
+            }
+        }
+    }
+}
+
+priv fn response(signal: dbus.Message) -> Option<dbus.Value> fails { Error, dbus.Bad } {
+    if signal.signature != "ua{sv}" { fail Error.Protocol }
+    let values = signal.values()?
+    match values[0].as_u32() {
+        .Some(0) => .Some(values[1].clone())
+        .Some(1) => .None
+        _ => fail Error.Refused { name: "org.freedesktop.portal.Request", detail: "The portal could not complete the request." }
+    }
+}
+
+/// Reveals a file with FileManager1's `ShowItems`.
+pub fn reveal_path(path: str) needs { dbus.Dial, std.sys.Env, std.sys.Poll, std.sys.Net, std.sys.Clock }
+    fails { Error, std.sys.IoError, dbus.Bad } {
+    let uri = file_uri(path)?
+    let peer = dbus.Remote {
+        name: "org.freedesktop.FileManager1", path: "/org/freedesktop/FileManager1", interface: "org.freedesktop.FileManager1"
+    }
+    let call = peer.call("ShowItems").with([dbus.strings([uri]), dbus.text("")])?
+    let _ = remote_call(call)?
+}
+
+priv fn remote_call(call: dbus.Message, within: u64 = CALL_NS) -> dbus.Message
+    needs { dbus.Dial, std.sys.Env, std.sys.Poll, std.sys.Net, std.sys.Clock }
+    fails { Error, std.sys.IoError, dbus.Bad } {
+    let link = dbus.Link.open()?
+    defer link.close()
+    let .Some(fd) = dbus.Dial.dial(dbus.session()) else { fail Error.NoBus }
+    link.attach(move fd)?
+    let client = dbus.Client.new(std.os.current_euid() ?? 0, std.sys.Clock.now(), LOGIN, LONGEST)
+    let serial = client.call(call, std.sys.Clock.now(), within)?
+    wait_reply(mut link, mut client, serial)?
+}
+
+/// Opens a URL with the default application, using the desktop portal.
+pub fn open_url(url: str) needs { dbus.Dial, std.sys.Env, std.sys.Poll, std.sys.Net, std.sys.Clock }
+    fails { Error, std.sys.IoError, dbus.Bad } {
+    let _ = portal_request("org.freedesktop.portal.OpenURI", "OpenURI", [dbus.text(""), dbus.text(url)], [])?
+}

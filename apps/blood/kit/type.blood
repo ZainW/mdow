@@ -1,0 +1,232 @@
+/// Mdow's type: Inter for the interface, Geist Mono for code, Charter for reading, and whatever
+/// Settings asks the document and its code to be set in.
+/// A `kit.Type` is Rune's `TextStyle`: `kit.sans(13.0, kit.MEDIUM).lines(1.5)`.
+///
+/// Blood draws a font by its face slot, and a slot is one file at one weight, slant and feature
+/// set. `kit.register_fonts` fills the slots below once per window, `kit.set_reading_fonts` those
+/// of the reading and code fonts whenever they change; `Type.font()` picks one.
+namespace kit
+
+pub const REGULAR: f32 = 400.0
+pub const MEDIUM: f32 = 500.0
+pub const SEMIBOLD: f32 = 600.0
+pub const BOLD: f32 = 700.0
+
+/// Inter: `FACE_SANS + weight (0..3) + 4 if italic + 8 if tabular figures`, sixteen slots.
+pub const FACE_SANS: u8 = 16u8
+/// Geist Mono, without ligatures: `FACE_MONO + weight (0..3) + 4 if italic`, eight slots.
+pub const FACE_MONO: u8 = 32u8
+/// Charter: `FACE_SERIF + 1 if bold + 2 if italic + 4 if tabular figures`, eight slots.
+/// Semibold draws as bold, as it does in Rune.
+pub const FACE_SERIF: u8 = 40u8
+/// The document's font, laid out as `FACE_SANS`.
+pub const FACE_READING: u8 = 48u8
+/// The code font, laid out as `FACE_MONO`.
+pub const FACE_CODE: u8 = 64u8
+/// The icons of `kit.icons`, one glyph each.
+pub const FACE_ICONS: u8 = 72u8
+/// `Reading` and `Code` are what `kit.set_reading_fonts` last set.
+@derive(Copy, Eq)
+pub enum Family { Sans, Mono, Serif, Reading, Code }
+
+/// Rune's `TextStyle`: a size in points, a weight (400 to 700), a family, and a line height.
+@derive(Copy, Eq)
+pub struct Type {
+    pub size: f32
+    pub weight: f32 = 400.0
+    pub family: kit.Family = kit.Family.Sans
+    pub italic: bool = false
+    /// Tabular figures (`'tnum' 1`): numbers that mustn't shift as they change.
+    pub tnum: bool = false
+    /// The line's height in points; 0 is Rune's own, 1.25 times the size.
+    pub lh: f32 = 0.0
+    /// Room after each letter, in points: `TextStyle.tracking`.
+    pub track: f32 = 0.0
+}
+
+/// Inter: `theme::ui`.
+@inline
+pub fn sans(size: f32, weight: f32) -> kit.Type { kit.Type { size, weight } }
+
+/// Geist Mono: `theme::mono`.
+@inline
+pub fn mono(size: f32, weight: f32) -> kit.Type { kit.Type { size, weight, family: kit.Family.Mono } }
+
+/// Charter, whatever the document is set in: `Family::Named("Charter")`.
+@inline
+pub fn serif(size: f32, weight: f32) -> kit.Type { kit.Type { size, weight, family: kit.Family.Serif } }
+
+/// The document's font: Rust's `ReadStyle::body`.
+@inline
+pub fn reading(size: f32, weight: f32) -> kit.Type { kit.Type { size, weight, family: kit.Family.Reading } }
+
+/// The code font: Rust's `ReadStyle::code`.
+@inline
+pub fn code(size: f32) -> kit.Type { kit.Type { size, family: kit.Family.Code } }
+
+/// A line height as a multiple of the size, landing on half points so lines sit on device pixels
+/// at 2x: `theme::LineHeight::lines`.
+pub fn Type.lines(t: kit.Type, multiple: f32) -> kit.Type {
+    kit.Type { lh: std.f32.round(t.size * multiple * 2.0) / 2.0, ..t }
+}
+
+/// A line height in points: Rune's `TextStyle::lh`.
+@inline
+pub fn Type.lh_pt(t: kit.Type, pt: f32) -> kit.Type { kit.Type { lh: pt, ..t } }
+
+@inline
+pub fn Type.slanted(t: kit.Type) -> kit.Type { kit.Type { italic: true, ..t } }
+
+@inline
+pub fn Type.tabular(t: kit.Type) -> kit.Type { kit.Type { tnum: true, ..t } }
+
+@inline
+pub fn Type.weighted(t: kit.Type, weight: f32) -> kit.Type { kit.Type { weight, ..t } }
+
+@inline
+pub fn Type.sized(t: kit.Type, size: f32) -> kit.Type { kit.Type { size, lh: 0.0, ..t } }
+
+@inline
+pub fn Type.tracked(t: kit.Type, pt: f32) -> kit.Type { kit.Type { track: pt, ..t } }
+
+/// How tall one line of this type is.
+pub fn Type.line_height(t: kit.Type) -> f32 {
+    if t.lh > 0.0 { t.lh } else { t.size * 1.25 }
+}
+
+fn weight_ix(weight: f32) -> u8 {
+    if weight < 450.0 { 0u8 } else if weight < 550.0 { 1u8 } else if weight < 650.0 { 2u8 } else { 3u8 }
+}
+
+/// The face slot this type draws from.
+pub fn Type.face(t: kit.Type) -> u8 {
+    let lean = if t.italic { 4u8 } else { 0u8 }
+    let figures = if t.tnum { 8u8 } else { 0u8 }
+    match t.family {
+        .Sans => FACE_SANS + weight_ix(t.weight) + lean + figures
+        .Mono => FACE_MONO + weight_ix(t.weight) + lean
+        .Serif => FACE_SERIF + (if t.weight >= 550.0 { 1u8 } else { 0u8 }) + (if t.italic { 2u8 } else { 0u8 }) + (if t.tnum { 4u8 } else { 0u8 })
+        .Reading => FACE_READING + weight_ix(t.weight) + lean + figures
+        .Code => FACE_CODE + weight_ix(t.weight) + lean
+    }
+}
+
+/// The `ui.Font` this type draws with.
+@inline
+pub fn Type.font(t: kit.Type) -> ui.Font { ui.Font.sized(t.size, t.face()) }
+
+/// Rust's `'liga' 0, 'calt' 0`: code shows the characters it is made of.
+const CODE_FEATURES: str = "-liga,-calt"
+
+/// The faces a family has, by weight, as CSS picks among them: Inter's italics are 400 and 600,
+/// Geist Mono has no 600 and one italic.
+fn inter(fonts: str, w: u8, italic: bool) -> str {
+    if italic { return if w < 2u8 { "${fonts}/Inter-Italic-400.ttf" } else { "${fonts}/Inter-Italic-600.ttf" } }
+    match w {
+        0u8 => "${fonts}/Inter-400.ttf"
+        1u8 => "${fonts}/Inter-500.ttf"
+        2u8 => "${fonts}/Inter-600.ttf"
+        _ => "${fonts}/Inter-700.ttf"
+    }
+}
+
+fn geist(fonts: str, w: u8, italic: bool) -> str {
+    if italic { return "${fonts}/GeistMono-Italic-400.ttf" }
+    match w {
+        0u8 => "${fonts}/GeistMono-400.ttf"
+        1u8 => "${fonts}/GeistMono-500.ttf"
+        _ => "${fonts}/GeistMono-700.ttf"
+    }
+}
+
+fn charter(fonts: str, bold: bool, italic: bool) -> str {
+    if bold { if italic { "${fonts}/Charter-BoldItalic.ttf" } else { "${fonts}/Charter-Bold.ttf" } }
+    else if italic { "${fonts}/Charter-Italic.ttf" } else { "${fonts}/Charter-Regular.ttf" }
+}
+
+@inline(never)
+fn face_with(mut sh: ui.Window, slot: u8, spec: str, weight: u8, features: str) -> bool needs { ui.WindowHost } {
+    if !sh.font(slot, spec, weight) { return false }
+    sh.font_features(slot, features)
+}
+
+/// Fills the kit's face slots: `fonts` is the folder that holds Mdow's font files
+/// (`kit/assets/fonts`), `icons` the path of the icon font. Call it once for each window, before
+/// its first frame. The document and its code start in Charter and Geist Mono. False when a file
+/// could not be read.
+pub fn register_fonts(mut sh: ui.Window, fonts: str, icons: str) -> bool needs { ui.WindowHost } {
+    let ok = true
+    for w in 0u8..4u8 {
+        for lean in 0u8..2u8 {
+            let file = inter(fonts, w, lean == 1u8)
+            // Inter stands in for what the others lack (`⇧` in Charter), as in Rune.
+            ok = face_with(mut sh, FACE_SANS + w + 4u8 * lean, "$file#fallback", w, "") && ok
+            ok = face_with(mut sh, FACE_SANS + 8u8 + w + 4u8 * lean, file, w, "tnum") && ok
+            ok = face_with(mut sh, FACE_MONO + w + 4u8 * lean, geist(fonts, w, lean == 1u8), w, CODE_FEATURES) && ok
+        }
+        let file = charter(fonts, w % 2u8 == 1u8, w >= 2u8)
+        // The files have one weight each: this only picks what stands in for their missing characters.
+        let weight = 3u8 * (w % 2u8)
+        ok = face_with(mut sh, FACE_SERIF + w, file, weight, "") && ok
+        ok = face_with(mut sh, FACE_SERIF + 4u8 + w, file, weight, "tnum") && ok
+    }
+    ok = sh.font(FACE_ICONS, icons, 0u8) && ok
+    set_reading_fonts(mut sh, fonts, "Charter", "Geist Mono") && ok
+}
+
+/// Sets the document's font and the code font, from the lists of families `prefs.rs` names them by
+/// (`"Georgia, Charter"`): the first one Mdow carries or this machine has. `"system-ui"`,
+/// `"monospace"` and `"SystemMono"` are the machine's own. Call it when a font is picked in
+/// Settings and once for each window opened; every width measured before is forgotten. False when
+/// neither list had a font, which leaves Charter and Geist Mono.
+pub fn set_reading_fonts(mut sh: ui.Window, fonts: str, body: str, code: str) -> bool needs { ui.WindowHost } {
+    let body_ok = set_body(mut sh, fonts, body)
+    let code_ok = set_code(mut sh, fonts, code)
+    body_ok && code_ok
+}
+
+fn set_body(mut sh: ui.Window, fonts: str, families: str) -> bool needs { ui.WindowHost } {
+    for name in families.split(",") {
+        let family = name.trim()
+        if body_family(mut sh, fonts, family) { return true }
+    }
+    let _ = body_family(mut sh, fonts, "Charter")
+    false
+}
+
+fn body_family(mut sh: ui.Window, fonts: str, family: str) -> bool needs { ui.WindowHost } {
+    for w in 0u8..4u8 {
+        for lean in 0u8..2u8 {
+            let italic = lean == 1u8
+            let spec = if family == "Charter" { charter(fonts, w >= 2u8, italic) }
+                else if family == "Inter" || family == "Inter Variable" { inter(fonts, w, italic) }
+                else { "${family}${if italic { "#italic" } else { "" }}" }
+            let at = FACE_READING + w + 4u8 * lean
+            if !face_with(mut sh, at, spec, w, "") || !face_with(mut sh, at + 8u8, spec, w, "tnum") { return false }
+        }
+    }
+    true
+}
+
+fn set_code(mut sh: ui.Window, fonts: str, families: str) -> bool needs { ui.WindowHost } {
+    for name in families.split(",") {
+        let family = name.trim()
+        if code_family(mut sh, fonts, family) { return true }
+    }
+    let _ = code_family(mut sh, fonts, "Geist Mono")
+    false
+}
+
+fn code_family(mut sh: ui.Window, fonts: str, family: str) -> bool needs { ui.WindowHost } {
+    for w in 0u8..4u8 {
+        for lean in 0u8..2u8 {
+            let italic = lean == 1u8
+            let spec = if family == "Geist Mono" { geist(fonts, w, italic) }
+                else {
+                    "${if family == "SystemMono" { "monospace" } else { family }}${if italic { "#italic" } else { "" }}"
+                }
+            if !face_with(mut sh, FACE_CODE + w + 4u8 * lean, spec, w, CODE_FEATURES) { return false }
+        }
+    }
+    true
+}

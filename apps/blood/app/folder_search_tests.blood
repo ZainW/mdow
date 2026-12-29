@@ -1,0 +1,287 @@
+namespace mdow
+
+priv fn Rig.finish_search(mut r: Rig) needs { ui.WindowHost, std.sys.Fs, Work } {
+    for _ in 0..300 {
+        r.frame(1.0 / 60.0)
+        if r.state().folder_search.results.is_some() && !r.state().folder_search.running { return }
+    }
+    assert false
+}
+
+priv fn Rig.needles(mut r: Rig, dir: str) needs { ui.WindowHost, std.sys.Fs, Work } {
+    r.side_folder(dir)
+    r.side_msg(.Run(.FindInFolder))
+    r.desk.windows[0].search_query.replace_text("needle")
+    r.finish_search()
+}
+
+test "search_results_take_the_keyboard" {
+    provide { std.sys.Host, ui.WindowHost, SidebarWork } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        sidebar_fixture(temp.path(), true)?
+        let r = sidebar_rig([temp.path().clone()])?
+        defer r.close()
+        r.side_mode(.Search)
+        r.desk.windows[0].search_query.replace_text("needle")
+        r.finish_search()
+        let intro = temp.join("guide/intro.md")?
+        r.side_focus("search-file-$intro")
+        r.side_press(.Enter)
+        assert r.state().folder_search.collapsed.contains(intro)
+        r.side_press(.Enter)
+        assert r.state().folder_search.collapsed.is_empty()
+        r.side_press(.Down)
+        r.side_press(.Enter)
+        assert r.state().window_title() == "intro.md"
+    }
+}
+
+test "searching_the_folder_opens_a_match_with_find_on_it" {
+    provide { std.sys.Host, ui.WindowHost, SidebarWork } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        sidebar_fixture(temp.path())?
+        let path = temp.join("long.md")?
+        let text = ""
+        for i in 0..400 { text.push("Paragraph $i.\n\n") }
+        std.sys.write_text(path, "${text}The needle.\n\nAnother needle.\n")?
+        let r = sidebar_rig([])?
+        defer r.close()
+        r.needles(temp.path())
+        assert r.state().folder_search.results is .Some(found) && found.total == 2 && found.files[0].path == path
+        r.side_msg(.Search(.Hit(path.clone(), 1, false)))
+        assert r.state().here().doc is .Some(d) && d.doc.blocks.len() == 402
+        if r.desk.windows[0].tabs[0].panes[0].doc is .Some(d) {
+            let shown = d.clone()
+            assert reader.find(mut shown, "needle").len() == 2
+        }
+        assert r.state().find is .Some(f) && f.matches.len() == 2
+        r.frame(10.0)
+        for _ in 0..8 { r.frame(1.0 / 60.0) }
+        assert r.state().here().path() == .Some(path)
+        assert r.state().find.is_some()
+        if r.state().find is .Some(f) {
+            assert f.query.text == "needle" && f.matches.len() == 2 && f.current == .Some(1)
+            let .Some(d) = r.state().here().doc else { return }
+            let key = reader.row_key(r.state().here().id, d.rows[f.matches[1].row])
+            assert r.presented(key).is_some()
+        }
+    }
+}
+
+test "the_keyboard_moves_through_folder_search_results" {
+    provide { std.sys.Host, ui.WindowHost, SidebarWork } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        sidebar_fixture(temp.path())?
+        let path = temp.join("notes.md")?
+        std.sys.write_text(path, "One needle.\n\nTwo needles.\n\nThree needles.\n")?
+        let r = sidebar_rig([])?
+        defer r.close()
+        r.needles(temp.path())
+        for k in [ui.KeyIn.Down, .Down, .Down, .Down, .Up] {
+            r.key(k, ui.Mods {})
+            r.frame(10.0)
+        }
+        assert r.state().folder_search.selected == .Some((path.clone(), 1))
+        r.key(.Enter, ui.Mods {})
+        r.frame(10.0)
+        assert r.state().here().path() == .Some(path)
+        assert r.state().find is .Some(f) && f.current == .Some(1)
+        r.desk.windows[0].search_query.focused = true
+        r.frame(10.0 + 1.0 / 60.0)
+        r.key(.Up, ui.Mods {})
+        r.key(.Enter, ui.Mods { cmd: true })
+        r.frame(10.0 + 2.0 / 60.0)
+        assert r.state().tabs.len() == 2
+        assert r.state().find is .Some(f) && f.current == .Some(0)
+    }
+}
+
+test "editing_a_document_searches_the_folder_again" {
+    provide { std.sys.Host, ui.WindowHost, SidebarWork } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        sidebar_fixture(temp.path())?
+        let notes = temp.join("notes.md")?
+        std.sys.write_text(notes, "One needle.\n")?
+        let r = sidebar_rig([])?
+        defer r.close()
+        r.needles(temp.path())
+        assert r.state().folder_search.results is .Some(found) && found.total == 1
+        std.sys.write_text(notes, "One needle.\n\nTwo needles.\n")?
+        let tx = r.tx()
+        let _ = r.desk.windows[0].handle_changes([notes], mut tx)
+        r.settle(move tx)
+        r.finish_search()
+        assert r.state().folder_search.results is .Some(found) && found.total == 2
+    }
+}
+
+test "a_deleted_file_leaves_the_folder" {
+    provide { std.sys.Host, ui.WindowHost, SidebarWork } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        sidebar_fixture(temp.path())?
+        let link = temp.join("link")?
+        std.sys.Fs.symlink(temp.join("guide")?, link)?
+        let gone = "$link/gone.md"
+        std.sys.write_text(gone, "")?
+        let r = sidebar_rig([])?
+        defer r.close()
+        r.side_folder(link)
+        assert r.state().tab().scan is .Some(scan) && scan.lists_document(gone)
+        std.sys.Fs.remove(gone)?
+        let tx = r.tx()
+        assert r.desk.windows[0].handle_changes([gone], mut tx)
+    }
+}
+
+test "folder_search_opens_no_match_of_a_query_it_has_replaced" {
+    provide { std.sys.Host, ui.WindowHost, SidebarWork } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        sidebar_fixture(temp.path())?
+        let notes = temp.join("notes.md")?
+        std.sys.write_text(notes, "A needle.\n")?
+        let r = sidebar_rig([])?
+        defer r.close()
+        r.needles(temp.path())
+        let readme = temp.join("README.md")?
+        r.desk.shared.headless = false
+        r.desk.windows[0].search_query.replace_text("thing")
+        r.key(.Enter, ui.Mods {})
+        // Keep the debounce job pending until the click on the old results.
+        provide { PendingSearch } { r.frame(1.0 / 60.0) }
+        assert r.state().folder_search.running
+        assert r.click("search-hit-$notes-0")
+        assert r.state().here().path() == .Some(readme)
+        r.desk.windows[0].folder_search.rescan()
+        r.finish_search()
+        assert r.click("search-field")
+        r.side_press(.Enter)
+        assert r.state().find is .Some(f) && f.query.text == "thing" && f.matches.len() == 2
+    }
+}
+
+priv layer PendingSearch: Work {
+    fn run(move job: Job, mut out: Vec<Landed>) { assert job is .Search(_, .Pause(_)) }
+}
+
+test "find_next_after_a_folder_result_goes_to_the_one_after" {
+    provide { std.sys.Host, ui.WindowHost, SidebarWork } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        sidebar_fixture(temp.path())?
+        let path = temp.join("two.md")?
+        std.sys.write_text(path, "The needle.\n\nAnother needle.\n")?
+        let r = sidebar_rig([temp.join("README.md")?])?
+        defer r.close()
+        r.side_msg(.Run(.Find))
+        r.desk.windows[0].close_find()
+        r.needles(temp.path())
+        r.side_msg(.Search(.Hit(path, 0, false)))
+        r.frame(10.0)
+        r.side_msg(.Run(.FindNext))
+        assert r.state().find is .Some(f) && f.current == .Some(1)
+    }
+}
+
+test "a_found_file_says_its_path" {
+    provide { std.sys.Host, ui.WindowHost, SidebarWork } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        sidebar_fixture(temp.path(), true)?
+        let r = sidebar_rig([])?
+        defer r.close()
+        r.needles(temp.path())
+        let intro = temp.join("guide/intro.md")?
+        assert r.side_says("search-file-$intro").contains("level 1, $intro")
+    }
+}
+
+test "space_on_a_match_opens_it_and_leaves_the_keyboard_there" {
+    provide { std.sys.Host, ui.WindowHost, SidebarWork } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        sidebar_fixture(temp.path(), true)?
+        let r = sidebar_rig([temp.path().clone()])?
+        defer r.close()
+        r.side_mode(.Search)
+        r.desk.windows[0].search_query.replace_text("needle")
+        r.finish_search()
+        for key in [ui.KeyIn.Space, .Enter] {
+            r.side_focus("search-file-${temp.join("guide/intro.md")?}")
+            r.side_press(.Down)
+            let row = r.scene.focused()
+            r.side_press(key)
+            for _ in 0..5 { r.frame(1.0 / 60.0) }
+            assert r.state().window_title() == "intro.md"
+            assert r.scene.focused() == row
+        }
+    }
+}
+
+test "folder_search_hears_its_keys_whatever_is_held_with_them" {
+    provide { std.sys.Host, ui.WindowHost, SidebarWork } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let path = temp.join("notes.md")?
+        std.sys.write_text(path, "One needle.\n\nTwo needles.\n\nThree needles.\n")?
+        let r = sidebar_rig([])?
+        defer r.close()
+        r.needles(temp.path())
+        r.key(.Down, ui.Mods { shift: true })
+        r.key(.Down, ui.Mods { opt: true })
+        assert r.state().folder_search.selected == .Some((path.clone(), 1))
+        r.key(.Up, ui.Mods { shift: true })
+        assert r.state().folder_search.selected == .Some((path.clone(), 0))
+        r.frame(1.0 / 60.0)
+        r.key(.Enter, ui.Mods { shift: true })
+        assert r.state().here().path() == .Some(path)
+    }
+}
+
+test "the_spinner_is_at_the_far_end_of_the_status" {
+    provide { std.sys.Host, ui.WindowHost, SidebarWork } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        sidebar_fixture(temp.path(), true)?
+        let r = sidebar_rig([])?
+        defer r.close()
+        r.needles(temp.path())
+        r.desk.windows[0].folder_search.running = true
+        r.frame(1.0 / 60.0)
+        let (line, spin) = (r.side_rect("search-status"), r.side_rect("search-status/progress"))
+        assert (spin.x + spin.w - (line.x + line.w - 18.0)).abs() < 0.01
+    }
+}
+
+test "an_html_hit_waits_for_its_page_and_another_document_cancels_it" {
+    provide { std.sys.Host, ui.WindowHost, SidebarWork } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let page = temp.join("page.html")?
+        let other = temp.join("README.md")?
+        std.sys.write_text(page, "<p>One needle.</p><p>Two needles.</p>")?
+        std.sys.write_text(other, "# Readme\n")?
+        let r = sidebar_rig([])?
+        defer r.close()
+        r.needles(temp.path().clone())
+        r.update { mut g, mut s, mut tx => s.open_in_front(mut g, page, false) }
+        r.frame(1.0 / 60.0)
+        let pane = r.state().here().id
+        r.update { mut g, mut s, mut tx =>
+            // Stands in for the Mac, which shows the page itself.
+            let _ = s.tabs[s.active].panes[0].doc_mut { mut d => d.html = true }
+            mdow.folder_search.open_hit(mut g, mut s, page, 1, false)
+        }
+        r.frame(1.0 / 60.0)
+        // It's kept until the page takes it.
+        assert r.state().web.reveal == .Some(Reveal { pane, path: page.clone(), query: "needle", ordinal: 1 })
+        r.update { mut g, mut s, mut tx => s.open_in_front(mut g, other, false) }
+        r.frame(1.0 / 60.0)
+        assert r.state().web.reveal.is_none()
+    }
+}

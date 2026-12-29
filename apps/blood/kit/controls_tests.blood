@@ -1,0 +1,103 @@
+namespace kit.tests
+
+@derive(Copy)
+struct Board {
+    presses: u64 = 0
+}
+
+@derive(Copy, Eq)
+enum BoardMsg { Press }
+
+fn board_draw(s: Board, mut v: ui.View<BoardMsg>) {
+    let p = pal(false)
+    v.col("root", ui.Box { pad: ui.Insets.all(10.0), gap: 10.0 }) { mut v =>
+        let keys: Vec<str> = ["Ctrl", "R"]
+        kit.chrome_button(mut v, p, "refresh", kit.ChromeButton { title: "Refresh", style: kit.Chrome.Text, icon: .Some(kit.icons.BACK), keys, keys_said: "Ctrl+R" }, BoardMsg.Press)
+        kit.chrome_button(mut v, p, "gone", kit.ChromeButton { title: "Gone", enabled: false }, BoardMsg.Press)
+    }
+}
+
+fn board_on(mut s: Board, move m: BoardMsg, move c: ui.Cmds<BoardMsg>) -> ui.Cmds<BoardMsg> {
+    match m {
+        .Press => { s.presses += 1 }
+    }
+    move c
+}
+
+fn board_step(mut w: ui.Scene<BoardMsg>, s: Board) {
+    let _ = w.step_with(s, mut ui.FakeShell {}, ui.OutlineText {}, board_draw)
+}
+
+fn board_click(mut w: ui.Scene<BoardMsg>, mut s: Board, id: ui.Id, fx: f32) {
+    let .Some(r) = w.rect_of(id) else { assert false; return }
+    let x = r.x + r.w * fx
+    let y = r.y + r.h * 0.5
+    w.input_with(mut s, .Move { x, y }, board_draw, board_on)
+    w.input_with(mut s, .Down { x, y }, board_draw, board_on)
+    w.input_with(mut s, .Up { x, y }, board_draw, board_on)
+    board_step(mut w, s)
+}
+
+fn board_key(mut w: ui.Scene<BoardMsg>, mut s: Board, key: ui.KeyIn) {
+    w.input_with(mut s, .Key { key }, board_draw, board_on)
+    board_step(mut w, s)
+}
+
+fn board_open() -> (ui.Scene<BoardMsg>, Board) {
+    let w = ui.Scene.open<BoardMsg>(128, 500.0, 400.0)
+    w.set_heard(true)
+    let s = Board {}
+    board_step(mut w, s)
+    (move w, s)
+}
+
+test "a button is pressed anywhere on its face, by the pointer and by Return and Space" {
+    let (w, s) = board_open()
+    let id = ui.key("root").child("refresh")
+    // Its left edge is the icon, its right the keycaps: the whole face is the button.
+    board_click(mut w, mut s, id, 0.08)
+    board_click(mut w, mut s, id, 0.5)
+    board_click(mut w, mut s, id, 0.95)
+    assert s.presses == 3
+    w.input_with(mut s, .Focus { id }, board_draw, board_on)
+    board_key(mut w, mut s, .Enter)
+    board_key(mut w, mut s, .Space)
+    assert s.presses == 5
+}
+
+test "a press leaves the keyboard's focus ring off, and Tab shows it" {
+    let (w, s) = board_open()
+    board_click(mut w, mut s, ui.key("root").child("refresh"), 0.5)
+    assert !w.focus_visible()
+    board_key(mut w, mut s, .Tab)
+    assert w.focus_visible()
+}
+
+test "a disabled button takes no press, and says so" {
+    let (w, s) = board_open()
+    board_click(mut w, mut s, ui.key("root").child("gone"), 0.5)
+    assert s.presses == 0
+    let gone = w.a11y.speak(ui.key("root").child("gone"))
+    assert gone.contains("dimmed") && gone.contains("button")
+}
+
+test "a button says its name, what it is and its keys" {
+    let (w, s) = board_open()
+    let said = w.a11y.speak(ui.key("root").child("refresh"))
+    assert said.starts_with("Refresh, button") && said.contains("Ctrl+R")
+}
+
+test "the app's own ring goes round a button the keyboard is on, which keeps its fill" {
+    let (w, s) = board_open()
+    let p = pal(false)
+    let id = ui.key("root").child("refresh")
+    kit.focus_ring(mut w, p)
+    board_key(mut w, mut s, .Tab)
+    assert w.eph.focus == id
+    let .Some(node) = w.slab.v.decl.find(id) else { assert false; return }
+    assert w.slab.shown.focus_anchor == node
+    assert !w.slab.shown.focus_fills()
+    // The pointer's press takes it off again.
+    board_click(mut w, mut s, id, 0.5)
+    assert w.slab.shown.focus_anchor == ui.NO_NODE
+}

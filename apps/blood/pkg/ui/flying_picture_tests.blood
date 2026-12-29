@@ -1,0 +1,75 @@
+namespace ui.flying_picture_tests
+
+/// A picture in a card that rounds and clips what's in it, or open over the whole window.
+@derive(Copy)
+struct App { open: bool = false }
+
+const PICTURE: ui.ImageId = ui.ImageId { raw: 1u32 }
+
+fn draw(a: App, mut v: ui.View<u64>) {
+    v.stack("root", ui.Box { w: .Fixed(200.0), h: .Fixed(200.0) }) { mut v =>
+        let card = v.style(ui.Style { clip_children: true, radius: 8.0, offset_y: 40.0 })
+        let own = v.style(ui.Style { radius: 2.0, transition: .Curve(motion.Spring { duration: 0.3, bounce: 0.0 }) })
+        v.stack("card", ui.Box { w: .Fixed(200.0), h: .Fixed(160.0), style: card }) { mut v =>
+            if !a.open {
+                v.col("page", ui.Box { pad: ui.Insets.all(20.0) }) { mut v =>
+                    v.image_styled("small", ui.Size { w: 50.0, h: 50.0 }, PICTURE, own)
+                    v.shared_above("picture")
+                }
+            }
+        }
+        if a.open {
+            v.image_styled("large", ui.Size { w: 200.0, h: 200.0 }, PICTURE, own)
+            v.shared_above("picture")
+        }
+    }
+}
+
+fn on(mut a: App, move msg: u64, move c: ui.Cmds<u64>) -> ui.Cmds<u64> { a.open = msg == 1; c }
+
+const FRAME: u64 = 16_666_667u64
+
+/// The window `frames` after the picture in it was put back in the card.
+fn closed(frames: u64) -> (ui.Scene<u64>, ui.Window) {
+    let a = App { open: true }
+    let w = ui.Scene.open<u64>(64, 200.0, 200.0)
+    let sh = ui.Window.headless(.Dark)
+    w.input_with(mut a, .Tick { now_ns: FRAME }, draw, on)
+    let _ = w.step_with(a, mut sh, ui.OutlineText {}, draw)
+    ui.dispatch_with(mut w, mut a, 0u64, draw, on)
+    for i in 0..frames {
+        w.input_with(mut a, .Tick { now_ns: FRAME * (2 + i) }, draw, on)
+        let _ = w.step_with(a, mut sh, ui.OutlineText {}, draw)
+    }
+    (w, sh)
+}
+
+fn at(w: ui.Scene<u64>) -> u64 {
+    w.slab.shown.find(ui.key("root").child("card").child("page").child("small")) ?? 0u64
+}
+
+test "a picture that flies is drawn over everything, and its clip goes with it" {
+    let (w, _) = closed(5)
+    let i = at(w)
+    let shown: view ui.engine.Shown = w.slab.shown
+    assert shown.style[i].overlay
+    let clip = shown.clip[i]
+    assert clip.y > 0.0 && clip.y < 40.0
+    assert shown.presented[i].w > 50.0
+}
+
+test "a picture that has landed is drawn in its place, cut by what it's in" {
+    let (w, _) = closed(120)
+    let i = at(w)
+    assert !w.slab.shown.style[i].overlay
+    assert w.slab.shown.clip[i].y == 40.0
+}
+
+test "a picture's own corners are cut inside a rounded clip too" {
+    let (_, sh) = closed(120)
+    assert sh.core.fb.images.len() == 1
+    let flags = sh.core.fb.images[0].flags
+    assert (flags & ui.engine.IMAGE_CLIP_INDEX) != 0u32
+    let radii = std.simd.f32x4.to_array(sh.core.fb.clips[(flags >> 16u32).to_u64()].radii)
+    assert radii == [2.0f32, 2.0, 2.0, 2.0]
+}

@@ -1,0 +1,205 @@
+/// The desktop over D-Bus: a [[Station]] is the connection, first used to see whether another copy
+/// runs and then served by a thread of its own; a [[Line]] is what that thread and the window say
+/// to each other.
+namespace desktop
+
+/// The longest message taken. Settings and clicks are small; the rest is someone else's.
+priv const LONGEST: u64 = 4_194_304
+/// How long the login may take.
+priv const LOGIN: u64 = 5 * SECOND
+
+pub linear struct Station {
+    priv brain: Brain
+    priv client: dbus.Client
+    priv link: dbus.Link
+    /// Where the bus is. It doesn't move while a program runs.
+    priv places: Vec<dbus.Place>
+    /// Held while there's no bus to hold a name on.
+    priv lock: Option<std.os.Fd>
+}
+
+/// What the window's side and the thread's side share. Everything on it is a queue without an end,
+/// so neither waits for the other.
+pub linear struct Line {
+    priv orders: std.sync.Channel<Order>
+    priv events: std.sync.Channel<Event>
+    priv waker: std.sys.Waker
+}
+
+priv fn in_sandbox() -> bool needs { std.sys.Env, std.sys.Fs } {
+    for name in ["FLATPAK_ID", "SNAP"] {
+        if !(std.sys.Env.var(name) ?? "").is_empty() { return true }
+    }
+    std.sys.Fs.exists("/.flatpak-info") ?? false
+}
+
+pub fn Station.open(app: App) -> Station
+    needs { std.sys.Env, std.sys.Fs, std.sys.Poll } fails { std.sys.IoError } {
+    let brain = Brain.new(app, in_sandbox(), std.sys.Env.var("XDG_ACTIVATION_TOKEN") ?? "")
+    let client = dbus.Client.new(0, 0, 0, 0)
+    client.close(.Asked)
+    let _ = client.events()
+    Station { brain: move brain, client: move client, link: dbus.Link.open()?, places: dbus.session(), lock: .None }
+}
+
+/// `Some(station)` owns the name; start its `serve` on a worker. `None` means the process
+/// should exit, since its launch has been sent to the running copy.
+pub fn single_instance(app: App, args: [str], cwd: str) -> Option<Station>
+    needs { dbus.Dial, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Poll, std.sys.Net, std.sys.Clock }
+    fails { std.sys.IoError } {
+    let station = Station.open(app)?
+    station.brain.launch = .Some(Launch { args: args.to_vec(), cwd: cwd.clone(), token: station.brain.token.clone() })
+    if station.claim() { return .Some(move station) }
+    station.close()
+    .None
+}
+
+/// Tries the session bus once, without waiting for it to say anything.
+priv fn dial(mut s: Station) -> bool
+    needs { dbus.Dial, std.sys.Poll, std.sys.Net, std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    if s.places.is_empty() {
+        s.brain.no_bus()
+        return false
+    }
+    let found = dbus.Dial.dial(s.places)
+    let connected = match move found {
+        .Some(fd) => (try s.link.attach(move fd)).is_ok()
+        .None => false
+    }
+    if connected { s.client = dbus.Client.new(std.os.current_euid() ?? 0, now, LOGIN, LONGEST) }
+    s.brain.dialled(connected, now)
+    connected
+}
+
+/// Hands on what came, and does what the time asks for.
+priv fn think(mut s: Station) needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    let came = s.client.events()
+    for e in move came { s.brain.hear(mut s.client, move e, now) }
+    s.brain.tick(mut s.client, now)
+}
+
+/// Whether this is the only copy that runs. If another does, it has been told to come forward by
+/// the time this returns. It takes a moment at most, whatever the bus does: a bus that doesn't
+/// answer is as good as none.
+pub fn Station.claim(mut s: Station) -> bool
+    needs { dbus.Dial, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Poll, std.sys.Net, std.sys.Clock } {
+    if !dial(mut s) {
+        let free = lock(mut s)
+        if free { s.brain.go_first() }
+        return free
+    }
+    let until = std.sys.Clock.now() + HANDOVER
+    loop {
+        think(mut s)
+        if s.brain.is_first() is .Some(first) {
+            // The window takes a while to open, and by then the answers to these can be here.
+            if first && (try s.link.turn(mut s.client, .Some(0))).is_err() { break }
+            return first
+        }
+        if s.client.is_closed() || (std.sys.Clock.now() >= until && !s.brain.is_handing_over()) { break }
+        let end: Option<u64> = if s.brain.is_handing_over() { .None } else { .Some(until) }
+        if (try s.link.turn(mut s.client, end)).is_err() { break }
+    }
+    if s.brain.is_handing_over() { return false }
+    let free = lock(mut s)
+    if free { s.brain.go_first() }
+    free
+}
+
+/// Without a bus the one copy is the one that has a lock.
+priv fn lock(mut s: Station) -> bool needs { std.os.Libc, std.sys.Env, std.sys.Fs } {
+    let folder = std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""
+    if folder.is_empty() { return true }
+    // A folder that can't be written to is no reason not to run.
+    let path = std.path.OsPath.from_str(std.path.join(folder, "${s.brain.app.id}.lock"))
+    let opened = try std.sys.Fs.open_os(path, .ReadWriteCreateNoFollow)
+    match move opened {
+        .Ok(fd) => {
+            let taken = (try std.os.Libc.flock(fd.borrow().raw_fd(), std.os.LOCK_EX | std.os.LOCK_NB)).is_ok()
+            let before = std.mem.replace(mut s.lock, .Some(move fd))
+            match move before {
+                .Some(old) => std.os.close_quiet(move old)
+                .None => {}
+            }
+            taken
+        }
+        .Err(_) => true
+    }
+}
+
+pub fn Station.line(mut s: Station) -> Line fails { std.sys.IoError } {
+    let waker = s.link.waker()?
+    Line { orders: std.sync.Channel.unbounded<Order>(), events: std.sync.Channel.unbounded<Event>(), waker: move waker }
+}
+
+/// Serves the connection until [[Line.quit]], on the thread it's called on, which sleeps whenever
+/// there's nothing to do. A bus that goes away is tried again, later each time.
+pub fn Station.serve(mut s: Station, line: Line)
+    needs { Nudge, dbus.Dial, std.sys.Poll, std.sys.Net, std.sys.Clock } {
+    loop {
+        while line.orders.try_recv() is .Ok(o) { s.brain.order(mut s.client, move o, std.sys.Clock.now()) }
+        think(mut s)
+        let news = s.brain.events()
+        if !news.is_empty() {
+            for e in move news {
+                if line.events.send(move e) is .Err(_) { break }
+            }
+            Nudge.nudge()
+        }
+        if s.brain.is_done() { break }
+        if s.brain.wants_dial(std.sys.Clock.now()) { let _ = dial(mut s) }
+        if (try s.link.turn(mut s.client, s.brain.due())).is_err() { break }
+    }
+    // Nobody reads what's ordered from here on.
+    line.orders.close()
+}
+
+pub fn Station.close(move s: Station) needs { std.os.Libc, std.sys.Poll, std.sys.Net } {
+    let Station { link, lock, .. } = move s
+    link.close()
+    match move lock {
+        .Some(fd) => std.os.close_quiet(move fd)
+        .None => {}
+    }
+}
+
+/// Orders first and wakes after, so the thread can't go to sleep on an order.
+priv fn send(line: Line, move o: Order) {
+    // It only fails once the thread has ended, and then there's no desktop to tell.
+    if line.orders.send(move o) is .Ok(_) { line.waker.wake() }
+}
+
+/// Ends [[Station.serve]], within a second. The count goes from the app's icon first.
+pub fn Line.quit(line: Line) { send(line, .Quit) }
+
+pub fn Line.release(move line: Line) {
+    let Line { orders, events, waker } = move line
+    orders.release()
+    events.release()
+    waker.release()
+}
+
+pub layer Desk.Live(line: Line): Desk {
+    fn post(note: Note) { send(line, .Post(note.clone())) }
+    fn close(request: str) { send(line, .Close(request.clone())) }
+    fn badge(count: u64) { send(line, .Badge(count)) }
+    fn events() -> Vec<Event> {
+        let out: Vec<Event> = []
+        let _ = line.events.drain(mut out)
+        out
+    }
+}
+
+/// A desktop that only writes down what it's told, and says what the test puts in.
+pub layer Desk.Scripted(orders: std.sync.Channel<Order>, events: std.sync.Channel<Event>): Desk {
+    fn post(note: Note) { let _ = orders.send(.Post(note.clone())) }
+    fn close(request: str) { let _ = orders.send(.Close(request.clone())) }
+    fn badge(count: u64) { let _ = orders.send(.Badge(count)) }
+    fn events() -> Vec<Event> {
+        let out: Vec<Event> = []
+        let _ = events.drain(mut out)
+        out
+    }
+}

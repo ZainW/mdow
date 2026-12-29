@@ -1,0 +1,37 @@
+namespace mdow.mac
+
+test "what the Mac tells is read" {
+    assert heard("") is .None
+    assert heard("d1") == .Some(.Dark(true))
+    assert heard("r0") == .Some(.Still(false))
+    assert heard("q") == .Some(.Quit)
+    assert heard("mFile/Open…/mod+o") == .Some(.Menu("File/Open…/mod+o"))
+    assert heard("p/a b.md\u{0}/c.md") == .Some(.Files(["/a b.md", "/c.md"]))
+    assert heard("f7\u{0}/a.md") == .Some(.Picked(7, "/a.md"))
+    assert heard("s7\u{0}/a.pdf") == .Some(.Save(7, "/a.pdf"))
+    assert heard("w7\u{0}/a.md\u{0}/b.md") == .Some(.Changed(7, ["/a.md", "/b.md"]))
+    assert heard("u7\u{0}3\u{0}https://a.b\u{0}1") == .Some(.Link { window: 7, pane: 3, url: "https://a.b", tab: true })
+    assert heard("n7\u{0}3\u{0}0") == .Some(.Found { window: 7, pane: 3, found: false })
+    // One that's cut short says nothing.
+    assert heard("u7\u{0}3") is .None
+    assert heard("?") is .None
+}
+
+test "a page keeps to the corners its card has" {
+    let at = ui.Rect.new(100.0, 40.0, 400.0, 300.0)
+    let whole = Page { pane: 1, path: "", first: true, last: true }
+    assert whole.inside(at, true) == (ui.Rect.new(101.0, 41.0, 398.0, 298.0), 15)
+    // Below the find bar it has none at the top.
+    assert whole.inside(at, false) == (ui.Rect.new(101.0, 40.0, 398.0, 299.0), 12)
+    let left = Page { pane: 1, path: "", first: true, last: false }
+    assert left.inside(at, true) == (ui.Rect.new(101.0, 43.0, 399.0, 296.0), 5)
+}
+
+test "the menu bar is an item a line, whatever a document is called" {
+    let recents = ["/a/two\nlines.md"]
+    let items = mdow.menu.items(recents, .Wide, false, "/home/me")
+    let lines = bar(items).split("\n")
+    // The last line ends too.
+    assert lines.len() == items.len() + 1
+    for l in lines.view_of()[..items.len()] { assert l.split("\u{0}").len() == 6 }
+}

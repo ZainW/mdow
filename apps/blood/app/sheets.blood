@@ -1,0 +1,468 @@
+/// Settings (⌘,) and Keyboard Shortcuts (⌘/): windows of their own, or sheets over a capture’s one window.
+namespace mdow.sheets
+
+/// The line under a header or a row of a card, over the row's last half point. Call it first in the row.
+pub fn under(mut v: ui.View<mdow.Msg>, p: look.Palette, width: f32) {
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, width, 0.5), pin_y: .End, edges: .Foot, fill: p.line })
+}
+
+@derive(Copy, Eq)
+pub enum Menu { Body, Code, Agent, Model }
+
+@derive(Copy)
+pub enum Toggle { Tabs, Reload, Html, Notion }
+
+@derive(Copy)
+pub enum Segment { Mode, Spacing, Width }
+
+@derive(Copy, Eq)
+pub struct Step { pub zoom: bool, pub up: bool }
+
+@derive(Copy)
+pub struct Held { priv step: Step, priv due: f64 }
+
+pub enum Msg {
+    Close
+    Open(Menu, ui.Rect)
+    Flip(Toggle)
+    Pick(Segment, u64)
+    Step(Step, bool)
+    Release
+    Reset
+}
+
+priv fn Step.enabled(step: Step, pr: data.prefs.Prefs) -> bool {
+    if step.zoom { return if step.up { pr.can_zoom_in() } else { pr.can_zoom_out() } }
+    if step.up { pr.text_size < data.prefs.TEXT_SIZES.1 } else { pr.text_size > data.prefs.TEXT_SIZES.0 }
+}
+
+priv fn value(zoom: bool, pr: data.prefs.Prefs) -> str {
+    if zoom { "${std.f32.round(pr.zoom * 100.0).to_i64()}%" } else { "${std.f32.round(pr.text_size).to_i64()} pt" }
+}
+
+priv fn advance(mut g: mdow.Shared, mut s: mdow.App, step: Step, mut tx: mdow.Tx) needs { std.sys.Fs } {
+    s.prefs = g.prefs.update { mut pr =>
+        if step.zoom {
+            if step.up { pr.zoom_in() } else { pr.zoom_out() }
+        } else {
+            let (low, high) = data.prefs.TEXT_SIZES
+            let by: f32 = if step.up { 1.0 } else { -1.0 }
+            pr.text_size = std.num.clamp(pr.text_size + by, low, high)
+        }
+    }
+    tx.push(.Announce(value(step.zoom, s.prefs)))
+}
+
+pub fn poll(mut g: mdow.Shared, mut s: mdow.App, now: f64, mut tx: mdow.Tx) -> bool needs { std.sys.Fs } {
+    let .Some(held) = s.held_step else { return false }
+    if (s.sheet != .Some(.Settings) && s.panel != .Some(.Settings)) || !held.step.enabled(s.prefs) {
+        s.held_step = .None
+        return false
+    }
+    if now < held.due { tx.wake_at(held.due); return false }
+    advance(mut g, mut s, held.step, mut tx)
+    s.held_step = .Some(Held { step: held.step, due: now + 0.06 })
+    tx.wake_at(now + 0.06)
+    true
+}
+
+priv fn open(mut s: mdow.App, menu: Menu, at: ui.Rect, mut tx: mdow.Tx) {
+    let list = kit.PopupMenu.under(at)
+    match menu {
+        .Body => for i in 0..data.prefs.BODY_FONTS.len() {
+            let f = data.prefs.BODY_FONTS[i]
+            if f.offered() { list.push(kit.PopupItem { id: "$i", title: f.name(), ticked: s.prefs.body_font == f }) }
+        }
+        .Code => for i in 0..data.prefs.CODE_FONTS.len() {
+            let f = data.prefs.CODE_FONTS[i]
+            if f.offered() { list.push(kit.PopupItem { id: "$i", title: f.name(), ticked: s.prefs.code_font == f }) }
+        }
+        .Agent => for a in companion.agents.ALL {
+            list.push(kit.PopupItem { id: a.raw(), title: a.menu_label(), ticked: a == s.companion.agent })
+        }
+        .Model => {
+            mdow.companion_picker.open(mut s, .Settings, mut tx)
+            return
+        }
+    }
+    s.popup = .Some(mdow.popups.Popup { menu: move list, about: .Settings(menu) })
+}
+
+pub fn picked(mut g: mdow.Shared, mut s: mdow.App, menu: Menu, id: str) needs { std.sys.Fs } {
+    if menu == .Agent {
+        let .Some(a) = companion.agents.Agent.from_raw(id) else { return }
+        s.prefs = g.prefs.update { mut p => s.companion.choose_agent(mut p, a) }
+        return
+    }
+    let index: Option<u64> = try std.num.parse_u64(id)
+    let .Some(i) = index else { return }
+    if menu == .Body && i < data.prefs.BODY_FONTS.len() {
+        s.prefs = g.prefs.update { mut p => p.body_font = data.prefs.BODY_FONTS[i] }
+    }
+    if menu == .Code && i < data.prefs.CODE_FONTS.len() {
+        s.prefs = g.prefs.update { mut p => p.code_font = data.prefs.CODE_FONTS[i] }
+    }
+}
+
+pub fn on(mut g: mdow.Shared, mut s: mdow.App, move m: Msg, mut tx: mdow.Tx) needs { std.sys.Fs } {
+    match move m {
+        .Close => s.sheet = .None
+        .Open(menu, at) => open(mut s, menu, at, mut tx)
+        .Flip(toggle) => s.prefs = g.prefs.update { mut pr =>
+            match toggle {
+                .Tabs => pr.open_in_tabs = !pr.open_in_tabs
+                .Reload => pr.reload_on_change = !pr.reload_on_change
+                .Html => pr.darken_html = !pr.darken_html
+                .Notion => pr.experimental_notion = !pr.experimental_notion
+            }
+        }
+        .Pick(which, i) => s.prefs = g.prefs.update { mut pr =>
+            match which {
+                .Mode => pr.appearance = data.prefs.APPEARANCES[i]
+                .Spacing => pr.line_spacing = data.prefs.LINE_SPACINGS[i]
+                .Width => pr.reading_width = data.prefs.READING_WIDTHS[i]
+            }
+        }
+        .Step(step, hold) => if step.enabled(s.prefs) {
+            advance(mut g, mut s, step, mut tx)
+            if hold {
+                s.held_step = .Some(Held { step, due: tx.now + 0.4 })
+                tx.wake_at(tx.now + 0.4)
+            }
+        }
+        .Release => s.held_step = .None
+        .Reset => s.prefs = g.prefs.update { mut pr => pr.reset_reading() }
+    }
+}
+
+priv fn title(sheet: mdow.Sheet) -> str { if sheet == .Settings { "Settings" } else { "Keyboard Shortcuts" } }
+
+/// The sheet over the window.
+pub fn view(g: mdow.Shared, s: mdow.App, sheet: mdow.Sheet, p: look.Palette, height: f32, mut v: ui.View<mdow.Msg>) {
+    let h = std.num.clamp(height - 160.0, 240.0, 600.0) + 48.0
+    let dim = p.scrim(if p.dark { 0.35 } else { 0.12 })
+    let fades = mdow.frame.fading(s.fading.sheet)
+    // The dimming is another colour in another theme, which comes on at once.
+    if s.fading.sheet && !p.settled { fades.transition = .Snap }
+    let layer = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(dim), ..fades })
+    v.stack("sheet-layer", ui.Box { h: .Fill, style: layer }) { mut v =>
+        v.key(.Escape, ui.Mods {}, .Sheets(.Close))
+        v.rect("scrim", ui.Box { h: .Fill })
+        v.on_input { move e =>
+            if e.kind is .Down { button: .Left, .. } &&
+                (std.f32.abs(e.x - e.rect.w / 2.0) > 280.0 || std.f32.abs(e.y - e.rect.h / 2.0) > h / 2.0) {
+                return .Send(.Sheets(.Close))
+            }
+            .Pass
+        }
+        v.pointer_only()
+        v.decorative()
+        v.col("center", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            let st = v.style(ui.Style {
+                bg: .Some(p.elevated), radius: p.r(14.0), border_w: 1.0, border: .Some(p.float_line())
+                shadow_dy: 20.0, shadow_blur: 60.0, shadow_alpha: p.shadow.a, shadow_tint: p.shadow, clip_children: true
+            })
+            v.col("sheet", ui.Box { w: .Fixed(560.0), h: .Fixed(h), style: st }) { mut v =>
+                v.describe_dialog()
+                v.traits(ui.MODAL)
+                v.name(title(sheet))
+                v.row("header", ui.Box { h: .Fixed(48.0), align: .Center, pad: ui.Insets.xy(20.0, 0.0) }) { mut v =>
+                    under(mut v, p, 560.0)
+                    kit.line(mut v, "title", title(sheet), kit.sans(15.0, kit.SEMIBOLD), p.text, .Fill)
+                    mdow.frame.chrome_button(s.tips, p, "sheet-close", mdow.frame.Button { glyph: kit.icons.CLOSE, label: "Close", floats: true }, .Sheets(.Close), mut v)
+                }
+                body(g, s, sheet, p, 560.0, mut v)
+            }
+        }
+    }
+}
+
+/// The part of a sheet that scrolls.
+pub const BODY: str = "sheet-body"
+
+/// The whole of a Settings or Keyboard Shortcuts window.
+pub fn window_view(g: mdow.Shared, s: mdow.App, sheet: mdow.Sheet, p: look.Palette, mut v: ui.View<mdow.Msg>) {
+    let st = v.style(ui.Style { bg: .Some(p.elevated) })
+    let width = v.width()
+    v.col("panel-window", ui.Box { h: .Fill, style: st }) { mut v =>
+        v.row("header", ui.Box { h: .Fixed(look.HEADER_HEIGHT), align: .Center, justify: .Center }) { mut v =>
+            under(mut v, p, width)
+            kit.label(mut v, "title", title(sheet), kit.sans(13.0, kit.SEMIBOLD), p.text)
+        }
+        body(g, s, sheet, p, width, mut v)
+    }
+}
+
+priv fn body(g: mdow.Shared, s: mdow.App, sheet: mdow.Sheet, p: look.Palette, width: f32, mut v: ui.View<mdow.Msg>) {
+    v.scroll(BODY, ui.Box { h: .Fill }) { mut v =>
+        v.col("content", ui.Box { pad: ui.Insets.all(20.0), gap: 18.0 }) { mut v =>
+            match sheet {
+                .Settings => settings(g, s, p, width - 40.0, mut v)
+                .Shortcuts => shortcuts(g, p, width - 40.0, mut v)
+            }
+        }
+    }
+}
+
+@inline
+pub fn group(mut v: ui.View<mdow.Msg>, p: look.Palette, width: f32, key: str, name: str, note: str, rows: |mut ui.View<mdow.Msg>| -> ()) {
+    v.col(key, ui.Box { gap: 8.0 }) { mut v =>
+        v.row("heading", ui.Box {}) { mut v =>
+            let title = name.upper()
+            let ty = kit.Type { track: 0.5, ..kit.sans(10.5, kit.SEMIBOLD) }
+            let laid = kit.lay(mut v, title, [], ty, kit.Wrap { width })
+            kit.paint_laid(mut v, title, [], ty, p.tertiary, laid, 14.0, 0.0, kit.Range {}, ui.Color.clear())
+            // The words are painted apart by the row; this says them.
+            kit.line(mut v, "title", title, ty, ui.Color.clear(), .Fill)
+        }
+        let card = v.style(ui.Style { bg: .Some(p.paper), radius: p.r(10.0), border_w: 1.0, border: .Some(p.line) })
+        let box = v.open_col("rows", ui.Box { style: card })
+        rows(mut v)
+        v.end(move box)
+        if !note.is_empty() {
+            v.col("note", ui.Box { pad: ui.Insets { left: 14.0, top: 2.0, right: 14.0 } }) { mut v =>
+                paragraph(mut v, "detail", note, kit.sans(12.0, kit.REGULAR).lh_pt(17.0), p.tertiary, width - 28.0)
+            }
+        }
+    }
+}
+
+pub fn paragraph(mut v: ui.View<mdow.Msg>, key: str, text: str, ty: kit.Type, ink: ui.Color, width: f32, align: ui.TextAlign = .Left) {
+    let lines = kit.lay(mut v, text, [], ty, kit.Wrap { width })
+    if lines.rows.len() <= 1 { kit.line_aligned(mut v, key, text, ty, ink, .Fill, align); return }
+    v.col(key, ui.Box {}) { mut v =>
+        // One paragraph to a screen reader, however many lines.
+        v.describe(0u8, text)
+        for i in 0..lines.rows.len() {
+            let row = lines.rows[i]
+            kit.line_aligned(mut v, "line-$i", text[row.from..row.to], ty, ink, .Fill, align, row.top - i.to_f32() * ty.line_height())
+            v.decorative()
+        }
+    }
+}
+
+pub fn row_box() -> ui.Box { ui.Box { gap: 16.0, align: .Center, pad: ui.Insets.xy(14.0, 10.0) } }
+
+pub fn setting(mut v: ui.View<mdow.Msg>, p: look.Palette, label: str, detail: str, room: f32) {
+    v.col("words", ui.Box { gap: 2.0 }) { mut v =>
+        kit.line(mut v, "label", label, kit.sans(13.0, kit.MEDIUM), p.text, .Fill)
+        if !detail.is_empty() {
+            paragraph(mut v, "detail", detail, kit.sans(11.5, kit.REGULAR).lh_pt(16.0), p.tertiary, std.num.max(room, 1.0))
+        }
+    }
+}
+
+/// Where a row is in its card: one with another after it has a line at its foot.
+@derive(Copy, Eq)
+pub enum Place { Among, Last }
+
+/// How a switch goes over, and the segment chosen.
+priv const CONTROL: motion.Token = kit.both(0.25)
+
+pub fn switch(mut v: ui.View<mdow.Msg>, p: look.Palette, width: f32, key: str, label: str, detail: str, enabled: bool, toggle: Toggle, place: Place = Place.Last) {
+    let c = p.controls()
+    v.row("$key-row", row_box()) { mut v =>
+        if place is .Among { under(mut v, p, width) }
+        v.on_click(.Sheets(.Flip(toggle)))
+        v.pointer_only()
+        setting(mut v, p, label, detail, width - 80.0)
+        // On, a theme's border is its accent, which the track is filled with.
+        let edge: Option<ui.Color> = if enabled { .None } else { c.switch_border }
+        let way = v.spring("way", if enabled { 1.0 } else { 0.0 }, CONTROL)
+        let st = v.style(ui.Style {
+            bg: .Some(kit.ease_colour(c.switch_off, p.accent, way)), radius: 8.0
+            // Under the pointer: the wash when it's off, a tenth of the background over the accent when on.
+            hover_bg: .Some(kit.ease_colour(kit.over(c.hover, c.switch_off), kit.over(kit.on(p.elevated, 0.1, p.accent), p.accent), way))
+            border: edge, border_w: if edge.is_some() { 1.0 } else { 0.0 }
+        })
+        // The track stands in a box that paints nothing: it keeps its height on the pixels, where
+        // one centred straight in the row would give some up for equal gaps.
+        v.row("$key-place", ui.Box { w: .Fixed(36.0), h: .Fixed(16.0) }) { mut v =>
+            v.row(key, ui.Box { w: .Fixed(36.0), h: .Fixed(16.0), align: .Center, pad: ui.Insets { left: 1.0 + 13.0 * way, top: 1.0, right: 1.0, bottom: 1.0 }, style: st }) { mut v =>
+                kit.press(mut v, .Sheets(.Flip(toggle)), label, 0, "")
+                v.describe_switch(enabled)
+                let thumb = v.style(ui.Style {
+                    bg: .Some(c.knob), radius: 7.0, shadow_dy: 0.5, shadow_blur: 0.5
+                    shadow_alpha: kit.on(kit.shade(1.0), if p.dark { 0.3 } else { 0.12 }, if enabled { p.accent } else { c.switch_off }).a
+                })
+                v.rect("thumb", ui.Box { w: .Fixed(21.0), h: .Fixed(14.0), style: thumb })
+            }
+        }
+    }
+}
+
+pub fn dropdown(mut v: ui.View<mdow.Msg>, p: look.Palette, key: str, name: str, shown: str, menu: Menu, expanded: bool) {
+    let skin = kit.Skin { fill: p.well, hover: p.hover, press: p.selected, ink: p.text, border: p.line }
+    let st = v.style(skin.style(p.r(6.0), true))
+    v.row(key, ui.Box { w: .Hug, max_w: 280.0, h: .Fixed(28.0), gap: 6.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0), style: st }) { mut v =>
+        kit.say(mut v, "$name: $shown", if expanded { ui.EXPANDED } else { 0 }, "")
+        v.part(.Combobox)
+        v.traits(ui.OPENS | ui.FOLDS)
+        let ty = kit.sans(12.5, kit.MEDIUM)
+        let width = std.num.min(kit.width_of(mut v, shown, ty), 242.0)
+        kit.line(mut v, "value", shown, ty, p.text, .Fixed(width))
+        kit.icon(mut v, "icon", kit.icons.CHEVRON_DOWN, 12.0, p.tertiary)
+    }
+    kit.opens(mut v) { at => mdow.Msg.Sheets(.Open(menu, at)) }
+}
+
+priv fn step_button(mut v: ui.View<mdow.Msg>, s: mdow.App, p: look.Palette, key: str, label: str, icon: kit.Icon, step: Step) {
+    let enabled = step.enabled(s.prefs)
+    let id = v.scope_id().child(key).bits
+    // The toolkit's own pressed fill is for a node with a press; this one takes its input itself.
+    let held = if s.held_step is .Some(h) { h.step == step } else { false }
+    let st = v.style(ui.Style { radius: p.r(6.0), bg: if held { .Some(p.selected) } else { .None }, hover_bg: if held { .Some(p.selected) } else if enabled { .Some(p.hover) } else { .None } })
+    v.row(key, ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), align: .Center, justify: .Center, style: st }) { mut v =>
+        kit.say(mut v, label, if enabled { 0 } else { ui.DISABLED }, "")
+        v.part(.Button)
+        let rest = if enabled { p.secondary } else { kit.on(p.secondary, 0.5, p.paper) }
+        kit.icon_lit(mut v, "icon", icon, 17.0, rest, if enabled { p.text } else { rest })
+    }
+    if enabled {
+        v.on_input { move e => match e.kind {
+            .Move if s.tips.target != id => .Send(.Tip(.Show { id, anchor: e.rect, text: label.clone(), keys: [], at_ns: e.time_ns, focus: false }))
+            .Leave if s.tips.target == id => .Send(.Tip(.Hide { id, at_ns: e.time_ns }))
+            .Down { button: .Left, .. } => .Send(.Sheets(.Step(step, true)))
+            .Up { button: .Left } | .Cancel => .Send(.Sheets(.Release))
+            .Key { key: .Enter | .Space, repeat: false } if !e.mods.cmd && !e.mods.opt && !e.mods.ctrl => .Send(.Sheets(.Step(step, false)))
+            _ => .Pass
+        } }
+    }
+}
+
+priv fn stepper(mut v: ui.View<mdow.Msg>, p: look.Palette, width: f32, s: mdow.App, zoom: bool) {
+    let less = Step { zoom, up: false }
+    let more = Step { zoom, up: true }
+    let label = if zoom { "Zoom" } else { "Text size" }
+    v.row(label, row_box()) { mut v =>
+        under(mut v, p, width)
+        setting(mut v, p, label, if zoom { "Scales the page. Zoom In and Zoom Out change it." } else { "" }, width - 156.0)
+        v.row("stepper", ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
+            step_button(mut v, s, p, if zoom { "zoom-out" } else { "text-smaller" }, if zoom { "Zoom Out" } else { "Smaller Text" }, kit.icons.MINUS, less)
+            kit.line_aligned(mut v, "value", value(zoom, s.prefs), kit.sans(12.5, kit.MEDIUM).tabular(), p.text, .Fixed(48.0), .Center)
+            step_button(mut v, s, p, if zoom { "zoom-in" } else { "text-larger" }, if zoom { "Zoom In" } else { "Larger Text" }, kit.icons.PLUS, more)
+        }
+    }
+}
+
+priv fn segmented(mut v: ui.View<mdow.Msg>, p: look.Palette, width: f32, which: Segment, label: str, detail: str, names: Vec<str>, current: str, last: bool = false) {
+    let c = p.controls()
+    let ty = kit.sans(13.0, kit.REGULAR).lh_pt(13.0)
+    let n = names.len()
+    let cell: f32 = 0.0
+    for name in names { cell = std.num.max(cell, kit.width_of(mut v, name, ty) + 24.0) }
+    let selected = names.find_index({ name => name == current }) ?? 0
+    v.row(label, row_box()) { mut v =>
+        if !last { under(mut v, p, width) }
+        setting(mut v, p, label, detail, width - 44.0 - cell * n.to_f32())
+        let track = v.style(ui.Style { radius: p.r(6.0) })
+        v.row("segments", ui.Box { w: .Fixed(cell * n.to_f32()), h: .Fixed(28.0), style: track }) { mut v =>
+            kit.say(mut v, label, 0, "")
+            v.part(.Radiogroup)
+            kit.ringed(mut v, ui.Rect.new(0.0, 0.0, cell * n.to_f32(), 28.0), p.r(6.0), c.track, 0.5, p.line)
+            let at = v.spring("chosen", cell * selected.to_f32(), CONTROL)
+            kit.ringed(mut v, ui.Rect.new(at, 0.0, cell, 28.0), p.r(6.0), c.segment, 0.5, kit.alpha(p.text, 0.2))
+            let whole = v.scope_id()
+            for i in 0..n {
+                let here = i == selected
+                // The ring goes round the segment chosen.
+                let hover: Option<ui.Color> = if here { .None } else { .Some(kit.over(c.hover, c.track)) }
+                let st = v.style(ui.Style { radius: p.r(6.0), hover_bg: hover, focus_for: if here { whole } else { ui.Id.none() } })
+                v.row("segment$i", ui.Box { w: .Fixed(cell), h: .Fill, align: .Center, justify: .Center, style: st }) { mut v =>
+                    kit.press(mut v, .Sheets(.Pick(which, i)), names[i], if here { ui.CHECKED } else { 0 }, "")
+                    v.pointer_only()
+                    v.part(.Radio)
+                    v.position(i + 1, n)
+                    kit.face(mut v, "label", names[i], ty, if here { p.text } else { p.secondary }, p.text)
+                }
+            }
+        }
+        v.on_input { move e => match e.kind {
+            .Down { button: .Left, .. } => .Send(.Sheets(.Pick(which, std.num.min((e.x / cell).to_u64(), n - 1))))
+            .Key { key, .. } if !e.mods.cmd && !e.mods.ctrl && !e.mods.opt => {
+                let to = match key {
+                    .Left | .Up => (selected + n - 1) % n
+                    .Right | .Down => (selected + 1) % n
+                    .Home => 0
+                    .End => n - 1
+                    _ => return .Pass
+                }
+                .Send(.Sheets(.Pick(which, to)))
+            }
+            _ => .Pass
+        } }
+    }
+}
+
+priv fn settings(g: mdow.Shared, s: mdow.App, p: look.Palette, width: f32, mut v: ui.View<mdow.Msg>) {
+    let pr: view data.prefs.Prefs = s.prefs
+    group(mut v, p, width, "appearance", "Appearance", "") { mut v =>
+        let help = if g.omarchy_palette.is_some() {
+            "Automatic follows your Omarchy theme. Light and Dark use the themes below."
+        } else { "Automatic follows your system between the two themes below." }
+        segmented(mut v, p, width, .Mode, "Mode", help, [a.name() for a in data.prefs.APPEARANCES], pr.appearance.name())
+        mdow.themes.gallery(s, false, p, width, mut v)
+        mdow.themes.gallery(s, true, p, width, mut v)
+        v.row("try", row_box()) { mut v =>
+            let keys = data.platform.keys("mod+shift+l")
+            let room = width - 44.0 - look.button_width(mut v, "Try Themes")
+            setting(mut v, p, "Try them on", "See each one on the page you’re reading. $keys from any document.", room)
+            look.button(mut v, p, "try-themes", "Try Themes", .Outline, true, .Run(.Themes))
+        }
+    }
+    v.col("reading", ui.Box { gap: 8.0 }) { mut v =>
+        group(mut v, p, width, "controls", "Reading", "") { mut v =>
+            v.row("body", row_box()) { mut v =>
+                under(mut v, p, width)
+                setting(mut v, p, "Text font", "", width)
+                dropdown(mut v, p, "body-font", "Text font", pr.body_font.name(), .Body, false)
+            }
+            v.row("code", row_box()) { mut v =>
+                under(mut v, p, width)
+                setting(mut v, p, "Code font", "", width)
+                dropdown(mut v, p, "code-font", "Code font", pr.code_font.name(), .Code, false)
+            }
+            stepper(mut v, p, width, s, false)
+            stepper(mut v, p, width, s, true)
+            segmented(mut v, p, width, .Spacing, "Line spacing", "", [a.name() for a in data.prefs.LINE_SPACINGS], pr.line_spacing.name())
+            segmented(mut v, p, width, .Width, "Text width", "", [a.name() for a in data.prefs.READING_WIDTHS], pr.reading_width.name(), true)
+        }
+        v.row("reset", ui.Box { justify: .End }) { mut v =>
+            look.button(mut v, p, "reset-reading", "Reset Reading Settings", .Ghost, !pr.reading_is_default(), .Sheets(.Reset))
+        }
+    }
+    group(mut v, p, width, "documents", "Documents", "") { mut v =>
+        switch(mut v, p, width, "open-in-tabs", "Open documents in tabs", "When off, a document replaces the one you’re reading.", pr.open_in_tabs, .Tabs, .Among)
+        switch(mut v, p, width, "reload-on-change", "Reload when the file changes", "Updates the page and keeps your place.", pr.reload_on_change, .Reload, if data.platform.MAC { .Among } else { .Last })
+        if data.platform.MAC {
+            switch(mut v, p, width, "darken-html", "Darken HTML pages", "Inverts pages that have no dark version when Mdow is dark.", pr.darken_html, .Html)
+        }
+    }
+    mdow.companion_settings.view(g, s, p, mut v)
+    mdow.notion_settings.view(g, s, p, mut v)
+}
+
+priv fn shortcuts(g: mdow.Shared, p: look.Palette, width: f32, mut v: ui.View<mdow.Msg>) {
+    let keycap = v.style(ui.Style { radius: p.r(5.0), bg: .Some(p.well), border_w: 1.0, border: .Some(p.line) })
+    for (name, items) in mdow.menu.shortcuts() {
+        group(mut v, p, width, name, name, "") { mut v =>
+            let shown = [i.clone() for i in items if !((!data.platform.MAC && i.1 == "mod+ctrl+f") || (i.1 == "mod+shift+k" && !g.notion.is_on()))]
+            for at in 0..shown.len() {
+                let (label, chord) = shown[at].clone()
+                let keys = data.platform.keys(chord)
+                v.row(label, ui.Box { align: .Center, pad: ui.Insets.xy(14.0, 10.0) }) { mut v =>
+                    if at + 1 < shown.len() { under(mut v, p, width) }
+                    kit.line(mut v, "label", label, kit.sans(13.0, kit.REGULAR), p.text, .Fill)
+                    v.row("keys", ui.Box { w: .Hug }) { mut v =>
+                        v.row("key0", ui.Box { w: .Hug, min_w: 19.0, h: .Fixed(19.0), align: .Center, justify: .Center, pad: ui.Insets.xy(7.0, 0.0), style: keycap }) { mut v =>
+                            v.name(keys)
+                            kit.label(mut v, "chord", keys, kit.sans(12.0, kit.MEDIUM), p.secondary)
+                            v.decorative()
+                        }
+                    }
+                }
+            }
+        }
+    }
+    v.spacer("bottom", .Fill, .Fixed(4.0))
+}

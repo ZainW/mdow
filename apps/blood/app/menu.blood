@@ -1,0 +1,239 @@
+/// The app's shortcuts. The chords are the Mac menu's, with the Linux app's keys for the ones that
+/// need both Command and Control on the Mac.
+namespace mdow.menu
+
+/// The commands with shortcuts, in the order the menus show them.
+pub fn shortcuts() -> Vec<(str, Vec<(str, str)>)> {
+    [
+        ("File", [
+            ("New Window", "mod+n"), ("New Tab", "mod+t"), ("Open…", "mod+o"),
+            ("Open Folder…", "mod+shift+o"), ("Close Tab", "mod+w"), ("Close Window", "mod+shift+w"),
+            ("Reload", "mod+r"), (data.platform.SHOW_IN_FILES, "mod+alt+r"),
+            ("Open in Editor", "mod+shift+e"), ("Copy Path", "mod+alt+c")
+        ])
+        ("Find", [
+            ("Find in Document…", "mod+f"), ("Find in Folder…", "mod+shift+f"),
+            ("Find Next", "mod+g"), ("Find Previous", "mod+shift+g"), ("Use Selection for Find", "mod+e"),
+            ("Quick Open…", "mod+k"), ("Open from Notion…", "mod+shift+k")
+        ])
+        ("View", [
+            ("Toggle Sidebar", "mod+ctrl+s"), ("Show Outline", "mod+ctrl+1"), ("Show Files", "mod+ctrl+2"),
+            ("Show Recents", "mod+ctrl+3"), ("Show Search", "mod+ctrl+4"), ("Toggle Companion", "mod+alt+0"),
+            ("Toggle Split View", "mod+\\"), ("Actual Size", "mod+0"), ("Change Theme…", "mod+shift+l"),
+            ("Zoom In", "mod+plus"), ("Zoom Out", "mod+-"), ("Enter Full Screen", "mod+ctrl+f")
+        ])
+        ("Go", [
+            ("Back", "mod+["), ("Forward", "mod+]"), ("Previous Heading", "mod+alt+up"), ("Next Heading", "mod+alt+down")
+        ])
+        ("Window", [
+            ("Previous Tab", "mod+shift+[ or ctrl+shift+tab"), ("Next Tab", "mod+shift+] or ctrl+tab"),
+            ("Go to Tab 1–8 or Last Tab", "mod+1–mod+9")
+        ])
+        ("App", [("Settings…", "mod+comma"), ("Keyboard Shortcuts", "mod+/"), ("Quit", "mod+q")])
+    ]
+}
+
+/// An item of the Mac's menu bar, in the menu its path names: "File", "File/Open Recent", or empty for
+/// the app's own. A line between items has no command.
+pub struct Item {
+    pub menu: str
+    pub title: str = ""
+    pub keys: str = ""
+    pub cmd: Option<mdow.Cmd> = .None
+    pub ticked: bool = false
+    pub greyed: bool = false
+}
+
+/// What the bar calls it. Two items may share a title and not their keys.
+pub fn Item.id(i: Item) -> str { if i.cmd.is_none() { "" } else { "${i.menu}/${i.title}/${i.keys}" } }
+
+fn line(menu: str) -> Item { Item { menu: menu.clone() } }
+
+fn item(menu: str, title: str, keys: str, move cmd: mdow.Cmd) -> Item {
+    Item { menu: menu.clone(), title: title.clone(), keys: keys.clone(), cmd: .Some(move cmd) }
+}
+
+/// The app's items of the Mac's menu bar. The host adds the system's own: Undo to Select All,
+/// Minimize, Services, Hide and Quit.
+pub fn items(recents: [str], width: data.prefs.ReadingWidth, notion: bool, home: str) -> Vec<Item> {
+    let v: Vec<Item> = [
+        item("", "Settings…", "mod+comma", .Settings)
+        item("File", "New Window", "mod+n", .NewWindow)
+        item("File", "New Tab", "mod+t", .NewTab)
+        item("File", "Open…", "mod+o", .OpenDialog)
+        item("File", "Open Folder…", "mod+shift+o", .OpenFolderDialog)
+    ]
+    for i in recent_items(recents, home) { v.push(i.clone()) }
+    let rest: Vec<Item> = [
+        line("File")
+        item("File", "Close Tab", "mod+w", .CloseTab)
+        item("File", "Close Window", "mod+shift+w", .CloseWindow)
+        item("File", "Reload", "mod+r", .Reload)
+        line("File")
+        item("File", "Show in Finder", "mod+alt+r", .ShowInFinder)
+        item("File", "Open in Editor", "mod+shift+e", .OpenInEditor)
+        item("File", "Copy Path", "mod+alt+c", .CopyPath)
+        line("File")
+        item("File", "Export as PDF…", "", .ExportPdf)
+        item("File", "Page Setup…", "mod+shift+p", .PageSetup)
+        item("File", "Print…", "mod+p", .Print)
+        line("Edit")
+        item("Edit/Find", "Find in Document…", "mod+f", .Find)
+        item("Edit/Find", "Find in Folder…", "mod+shift+f", .FindInFolder)
+        item("Edit/Find", "Find Next", "mod+g", .FindNext)
+        item("Edit/Find", "Find Previous", "mod+shift+g", .FindPrevious)
+        item("Edit/Find", "Use Selection for Find", "mod+e", .UseSelectionForFind)
+        item("Edit/Find", "Jump to Selection", "mod+j", .JumpToSelection)
+        item("Edit/Speech", "Start Speaking", "", .StartSpeaking)
+        item("Edit/Speech", "Stop Speaking", "", .StopSpeaking)
+        item("View", "Toggle Sidebar", "mod+ctrl+s", .ToggleSidebar)
+        item("View", "Show Outline", "mod+ctrl+1", .Sidebar(.Outline))
+        item("View", "Show Files", "mod+ctrl+2", .Sidebar(.Files))
+        item("View", "Show Recents", "mod+ctrl+3", .Sidebar(.Recents))
+        item("View", "Show Search", "mod+ctrl+4", .Sidebar(.Search))
+        item("View", "Toggle Companion", "mod+alt+0", .ToggleCompanion)
+        line("View")
+        item("View", "Toggle Split View", "mod+\\", .ToggleSplit)
+        line("View")
+        item("View", "Actual Size", "mod+0", .ActualSize)
+        item("View", "Zoom In", "mod+plus", .ZoomIn)
+        item("View", "Zoom Out", "mod+-", .ZoomOut)
+        Item { ticked: width == .Narrow, ..item("View/Text Width", "Narrow", "", .ReadingWidth(.Narrow)) }
+        Item { ticked: width == .Standard, ..item("View/Text Width", "Standard", "", .ReadingWidth(.Standard)) }
+        Item { ticked: width == .Wide, ..item("View/Text Width", "Wide", "", .ReadingWidth(.Wide)) }
+        Item { ticked: width == .Full, ..item("View/Text Width", "Full Width", "", .ReadingWidth(.Full)) }
+        line("View")
+        item("View", "Change Theme…", "mod+shift+l", .Themes)
+        item("View", "Toggle Light and Dark", "", .ToggleAppearance)
+        item("View", "Enter Full Screen", "mod+ctrl+f", .FullScreen)
+        item("Go", "Back", "mod+[", .Back)
+        item("Go", "Forward", "mod+]", .Forward)
+        line("Go")
+        item("Go", "Previous Heading", "mod+alt+up", .PreviousHeading)
+        item("Go", "Next Heading", "mod+alt+down", .NextHeading)
+        line("Go")
+        item("Go", "Quick Open…", "mod+k", .QuickOpen)
+        line("Window")
+        item("Window", "Previous Tab", "mod+shift+[", .PreviousTab)
+        item("Window", "Next Tab", "mod+shift+]", .NextTab)
+        // The same two again: an item holds one shortcut.
+        item("Window", "Next Tab", "ctrl+tab", .NextTab)
+        item("Window", "Previous Tab", "ctrl+shift+tab", .PreviousTab)
+        item("Help", "Keyboard Shortcuts", "mod+/", .Shortcuts)
+    ]
+    for i in rest { v.push(i.clone()) }
+    if notion { v.push(item("Go", "Open from Notion…", "mod+shift+k", .OpenFromNotion)) }
+    for i in 0..9 { v.push(item("Window", if i == 8 { "Go to Last Tab" } else { "Go to Tab ${i + 1}" }, "mod+${i + 1}", .SelectTab(i))) }
+    v
+}
+
+/// The most recents the menu lists.
+priv const RECENTS: u64 = 20
+
+pub fn recent_items(all: [str], home: str) -> Vec<Item> {
+    let recents = all[..std.num.min(all.len, RECENTS)]
+    let menu = "File/Open Recent"
+    let names = [data.files.display_name(p) for p in recents]
+    let out: Vec<Item> = []
+    for i in 0..recents.len {
+        let same: u64 = 0
+        for n in names { if n == names[i] { same += 1 } }
+        let title = if same > 1 { "${names[i]} — ${data.files.display_dir(recents[i], home)}" } else { names[i].clone() }
+        // The bar takes a newline for the end of an item.
+        out.push(item(menu, title.replace("\n", " "), "", .OpenRecent(i)))
+    }
+    if !out.is_empty() { out.push(line(menu)) }
+    out.push(Item { greyed: recents.len == 0, ..item(menu, "Clear Recents", "", .ClearRecents) })
+    out
+}
+
+/// The modifiers held besides Command. Off the Mac, Command is the Control key, and the toolkit
+/// may report both for one press; there Control says nothing more.
+pub fn chord_mods(mods: ui.Mods) -> ui.Mods {
+    let m = mods
+    if !data.platform.MAC && m.cmd { m.ctrl = false }
+    m
+}
+
+/// The sidebar mode ⌃⌘1–4 shows.
+fn sidebar_mode(digit: u32) -> data.prefs.SidebarMode {
+    match digit {
+        '1' => .Outline
+        '2' => .Files
+        '3' => .Recents
+        _ => .Search
+    }
+}
+
+/// The command `key` stands for. `notion`: Notion's pages are here to open.
+pub fn command(key: ui.KeyIn, mods: ui.Mods, notion: bool) -> Option<mdow.Cmd> {
+    let m = chord_mods(mods)
+    let linux = !data.platform.MAC
+    match key {
+        .Tab if m.cmd || m.ctrl => return .Some(if m.shift { .PreviousTab } else { .NextTab })
+        .F { n: 5 } if linux => return .Some(.Reload)
+        .Up if m.cmd && m.opt => return .Some(.PreviousHeading)
+        .Down if m.cmd && m.opt => return .Some(.NextHeading)
+        .Left if linux && m.opt => return .Some(if m.cmd { .PreviousTab } else { .Back })
+        .Right if linux && m.opt => return .Some(if m.cmd { .NextTab } else { .Forward })
+        _ => {}
+    }
+    let .Char { ch } = key else { return .None }
+    if !m.cmd { return .None }
+    let plain = !m.shift && !m.opt && !m.ctrl
+    let shift = m.shift && !m.opt && !m.ctrl
+    let alt = m.opt && !m.shift && !m.ctrl
+    let ctrl = m.ctrl && !m.shift && !m.opt
+    // Shift may have been applied to the letter.
+    let c = if ch >= 'A' && ch <= 'Z' { ch + 32 } else { ch }
+    let cmd: mdow.Cmd = match c {
+        'n' if plain => .NewWindow
+        'w' if shift => .CloseWindow
+        'e' if shift => .OpenInEditor
+        'e' if plain => .UseSelectionForFind
+        'r' if alt => .ShowInFinder
+        'c' if alt => .CopyPath
+        'b' if plain && linux => .ToggleSidebar
+        'q' if plain && linux => .Quit
+        '1' | '2' | '3' | '4' if (alt && linux) || ctrl => .Sidebar(sidebar_mode(c))
+        't' if plain => .NewTab
+        'w' if plain => .CloseTab
+        'o' if plain => .OpenDialog
+        'o' if m.shift => .OpenFolderDialog
+        'r' if plain => .Reload
+        'f' if plain => .Find
+        'f' if shift => .FindInFolder
+        'g' if plain => .FindNext
+        'g' if m.shift => .FindPrevious
+        'k' if plain => .QuickOpen
+        'k' if shift && notion => .OpenFromNotion
+        'l' if shift => .Themes
+        's' if ctrl => .ToggleSidebar
+        '\\' if plain => .ToggleSplit
+        '0' if plain => .ActualSize
+        '0' if alt => .ToggleCompanion
+        '=' | '+' if !m.opt && !m.ctrl => .ZoomIn
+        '-' if plain => .ZoomOut
+        '[' if plain => .Back
+        ']' if plain => .Forward
+        '{' => .PreviousTab
+        '}' => .NextTab
+        '[' if m.shift => .PreviousTab
+        ']' if m.shift => .NextTab
+        ',' if plain => .Settings
+        '/' if plain => .Shortcuts
+        _ if plain && c >= '1' && c <= '9' => .SelectTab((c - '1').to_u64())
+        _ => return .None
+    }
+    .Some(move cmd)
+}
+
+/// Runs the command a key stands for. Whether there was one: a repeat of one that doesn't repeat
+/// is still used up.
+pub fn fallback_key(mut g: mdow.Shared, mut s: mdow.App, key: ui.KeyIn, mut tx: mdow.Tx) -> bool needs { std.sys.Fs } {
+    let .Some(cmd) = command(key, tx.mods, g.notion.is_on()) else { return false }
+    // The menu bar has heard the rest already. ⌘= is Zoom In's own key without Shift.
+    if g.menu_bar && !(cmd is .SelectTab(_) | .ZoomIn) { return false }
+    if !tx.key_repeat || cmd.repeats() { s.run(mut g, move cmd, mut tx) }
+    true
+}

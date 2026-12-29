@@ -1,0 +1,170 @@
+namespace companion.events
+
+priv const PATCH: str = "--- notes.md\n+++ notes.md\n@@ -1 +1 @@\n-teh\n+the\n"
+
+/// `data` is an object's members, as JSON.
+priv fn event(kind: str, data: str) -> OpencodeEvent {
+    let comma = if data.is_empty() { "" } else { "," }
+    let parsed = OpencodeEvent.parse("{\"type\":\"$kind\",\"data\":{\"sessionID\":\"ses_test\"$comma$data}}")
+    parsed ?? OpencodeEvent { kind: "not JSON", data: .Null }
+}
+
+priv fn translator() -> Translator { Translator.new("ses_test", "/docs") }
+
+priv fn change(id: str, permission: Option<str>, status: companion.types.ChangeStatus, files: Option<Vec<companion.types.FileChange>>, error: Option<str>) -> companion.types.Update {
+    .Change { tool_call_id: id.clone(), permission_id: permission.clone(), status, files: files.clone(), error: error.clone() }
+}
+
+priv fn json(text: str) -> std.json.Value fails { std.json.Bad } { std.json.Value.parse(text)? }
+
+test "tool names are capitalized as Rust does" {
+    assert tool_title("ß", .None) == "SS"
+    assert tool_title("éclair", .None) == "Éclair"
+}
+
+test "names and paths from an agent" {
+    assert basename("/docs/a.md") == "a.md" && basename("..") == ".."
+    assert resolve("../../../../etc/hosts", "/docs/x") == "/etc/hosts"
+    // As in Rust, an absolute path comes back as it was sent: whoever checks it normalizes it.
+    assert resolve("/docs/../a.md", "/docs") == "/docs/../a.md"
+}
+
+test "ignores events from other sessions" {
+    let t = translator()
+    let .Some(e) = OpencodeEvent.parse(r#"{"type":"session.text.delta","data":{"sessionID":"ses_other","delta":"hi"}}"#) else { fail std.NotFound {} }
+    assert t.translate(e).updates.is_empty()
+}
+
+test "streams reasoning then closes it when text starts" {
+    let t = translator()
+    assert t.translate(event("session.reasoning.delta", r#""delta":"Hmm""#)).updates == [.Thinking("Hmm")]
+    assert t.translate(event("session.text.delta", r#""delta":"Fixed.""#)).updates == [.ThinkingDone, .Delta("Fixed.")]
+}
+
+test "shows reads as titled tool rows and cites the document" {
+    let t = translator()
+    let _ = t.translate(event("session.tool.input.started", r#""id":"call_1","name":"read""#))
+    let called = t.translate(event("session.tool.called", r#""id":"call_1","input":{"path":"/docs/notes.md"}"#))
+    assert called.updates.len() == 2
+    assert called.updates[0] is .Tool(tool) && tool.tool_call_id == "call_1" && tool.name == "Read notes.md" && tool.state == .Running
+    assert called.updates[0] is .Tool(shown) && shown.input == .Some("{\n  \"path\": \"/docs/notes.md\"\n}")
+    assert called.updates[1] == .Citation(.{ source_id: "read:/docs/notes.md", path: "/docs/notes.md", label: "notes.md" })
+    let done = t.translate(event("session.tool.success", r#""id":"call_1","content":[{"type":"text","text":"1: # Notes"}]"#))
+    let row = companion.types.ToolPart.new("call_1", "Read notes.md", .Completed)
+    row.output = .Some("1: # Notes")
+    assert done.updates == [.Tool(row)]
+}
+
+test "relative reads are resolved and cited once" {
+    let t = translator()
+    let _ = t.translate(event("session.tool.input.started", r#""id":"a","name":"read""#))
+    let first = t.translate(event("session.tool.called", r#""id":"a","input":{"path":"guide/intro.md"}"#))
+    assert first.updates.len() == 2
+    assert first.updates[1] is .Citation(c) && c.path == "/docs/guide/intro.md"
+    let _ = t.translate(event("session.tool.input.started", r#""id":"b","name":"read""#))
+    let second = t.translate(event("session.tool.called", r#""id":"b","input":{"path":"guide/intro.md"}"#))
+    assert second.updates.len() == 1
+}
+
+test "turns an edit permission into a pending change card then applies it" {
+    let t = translator()
+    assert t.translate(event("session.tool.input.started", r#""id":"call_2","name":"edit""#)).updates.is_empty()
+    let patch = std.json.encode(PATCH)
+    let asked = t.translate(event("permission.asked", "\"id\":\"per_1\",\"action\":\"edit\",\"resources\":[\"notes.md\"],\"metadata\":{\"files\":[{\"file\":\"notes.md\",\"patch\":$patch,\"status\":\"modified\",\"additions\":1,\"deletions\":1}]},\"source\":{\"type\":\"tool\",\"id\":\"call_2\"}"))
+    assert asked.updates == [change("call_2", .Some("per_1"), .Pending, .Some([.{
+        path: "/docs/notes.md"
+        display_path: "notes.md"
+        patch: PATCH
+        additions: 1
+        deletions: 1
+        status: .Modified
+    }]), .None)]
+    let applied = t.translate(event("session.tool.success", "\"id\":\"call_2\",\"content\":[{\"type\":\"text\",\"text\":\"Edited notes.md\"}],\"metadata\":{\"files\":[{\"file\":\"notes.md\",\"patch\":$patch,\"additions\":1,\"deletions\":1}]}"))
+    assert applied.updates[0] is .Change { tool_call_id, status, .. } && tool_call_id == "call_2" && status == .Applied
+}
+
+test "marks a rejected edit as rejected rather than failed" {
+    let t = translator()
+    let _ = t.translate(event("session.tool.input.started", r#""id":"call_3","name":"edit""#))
+    let _ = t.translate(event("permission.asked", r#""id":"per_2","action":"edit","source":{"id":"call_3"}"#))
+    assert t.translate(event("permission.replied", r#""requestID":"per_2","reply":"reject""#)).updates == [change("call_3", .None, .Rejected, .None, .None)]
+    assert t.translate(event("session.tool.failed", r#""id":"call_3","error":{"message":"Rejected"}"#)).updates == [change("call_3", .None, .Rejected, .None, .None)]
+}
+
+test "reports failed edits with their error" {
+    let t = translator()
+    let _ = t.translate(event("session.tool.input.started", r#""id":"c","name":"patch""#))
+    assert t.translate(event("session.tool.failed", r#""id":"c","error":{"message":"No match"}"#)).updates == [change("c", .None, .Failed, .None, .Some("No match"))]
+}
+
+test "declines shell permissions automatically" {
+    let t = translator()
+    let result = t.translate(event("permission.asked", r#""id":"per_3","action":"shell","resources":["ls"],"source":{"id":"call_4"}"#))
+    assert result.updates.is_empty()
+    let .Some((id, reason)) = result.auto_reject else { fail std.NotFound {} }
+    assert id == "per_3"
+    assert reason.contains("shell")
+    assert reason.contains("(ls)")
+}
+
+test "declines every permission but an edit, one with no name too" {
+    for action in ["bash", "webfetch", "external_directory", "read", "Edit", ""] {
+        let t = translator()
+        let result = t.translate(event("permission.asked", "\"id\":\"per_4\",\"action\":\"$action\""))
+        assert result.updates.is_empty() && result.auto_reject.is_some()
+    }
+    let t = translator()
+    assert t.translate(event("permission.asked", r#""id":"per_5""#)).auto_reject is .Some((_, reason)) && reason.contains("unknown")
+}
+
+test "reports how the turn ended" {
+    let t = translator()
+    assert t.translate(event("session.execution.succeeded", "")).finish == .Some(TurnFinish.new(.Succeeded))
+    assert t.translate(event("session.execution.failed", r#""error":{"type":"provider.auth","message":"Sign in again"}"#)).finish == .Some(.{ outcome: .Failed, error: .Some("Sign in again") })
+    assert t.translate(event("session.execution.interrupted", "")).finish == .Some(TurnFinish.new(.Interrupted))
+    let started = t.translate(event("session.execution.started", ""))
+    assert started.finish == .None
+    assert started.started
+}
+
+test "tool titles use plain words" {
+    let roadmap = json(r#"{"pattern":"roadmap"}"#)?
+    let glob = json(r#"{"pattern":"**/*.md"}"#)?
+    let swift = json(r#"{"query":"swift"}"#)?
+    assert tool_title("grep", .Some(roadmap)) == "Searched for “roadmap”"
+    assert tool_title("glob", .Some(glob)) == "Looked through the folder"
+    assert tool_title("websearch", .Some(swift)) == "Searched the web for “swift”"
+    assert tool_title("mystery", .None) == "Mystery"
+}
+
+test "file changes resolve relative paths and skip malformed entries" {
+    let metadata = json(r#"{"files":[{"file":"a.md","status":"added"},{"nope":true},"x"]}"#)?
+    assert file_changes(.Some(metadata), "/docs") == [.{ path: "/docs/a.md", display_path: "a.md", status: .Added }]
+    assert file_changes(.None, "/docs").is_empty()
+    assert resolve("../b/./c.md", "/docs/x") == "/docs/b/c.md"
+}
+
+test "SSE parser joins data lines and handles split chunks" {
+    let parser = SseParser.new()
+    let received = parser.feed("event: message\ndata: {\"type\":\"a\",")
+    received.append_move(parser.feed("\"data\":{}}\n\ndata: one\r\ndata: two\n\n: heartbeat\n\n"))
+    assert received == ["{\"type\":\"a\",\"data\":{}}", "one\ntwo"]
+}
+
+test "a stream cut anywhere, mid-character too, gives the same payloads" {
+    let stream: [u8] = "data: “é”\r\n\r\ndata:x\n\n"
+    for cut in 0..=stream.len {
+        let parser = SseParser.new()
+        let received = parser.feed(stream[..cut])
+        received.append_move(parser.feed(stream[cut..]))
+        assert received == ["“é”", "x"]
+    }
+}
+
+test "parses typed events and drops malformed payloads" {
+    let .Some(e) = OpencodeEvent.parse("{\"id\":\"evt_1\",\"type\":\"session.idle\",\"data\":{\"sessionID\":\"s\"}}") else { fail std.NotFound {} }
+    assert e.id == .Some("evt_1") && e.kind == "session.idle"
+    assert companion.json.word(e.data, "sessionID") == "s"
+    assert OpencodeEvent.parse("{\"data\":{}}") == .None
+    assert OpencodeEvent.parse("not json") == .None
+}

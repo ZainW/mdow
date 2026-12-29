@@ -1,0 +1,101 @@
+/// `View.part`, `View.fact` and who hears them, and the focus an overlay covers.
+namespace ui.part_tests
+
+struct App { over: bool = false }
+
+priv fn draw(s: App, mut v: ui.View<u64>) {
+    v.stack("root", ui.Box.fill()) { mut v =>
+        v.col("page", ui.Box.fill()) { mut v =>
+            v.button("open", "Open", 1)
+            v.traits(ui.OPENS)
+            v.fact(.Keys, "Ctrl+O")
+            v.text("title", "Tides", ui.StyleId.none())
+            v.part(.Heading, 2)
+            v.fact_numbers(.Covers, [0.0, 5.0])
+            v.scope("inner", { move m => m }) { mut v: ui.View<u64> =>
+                v.col("in", ui.Box {}) { mut v =>
+                    v.text("deep", if v.heard() { "heard" } else { "alone" }, ui.StyleId.none())
+                    v.fact(.Hint, "a hint")
+                }
+            }
+        }
+        if s.over {
+            let st = v.style(ui.Style { overlay: true, bg: .Some(ui.Theme.dark().surface) })
+            v.col("over", ui.Box.with_style(ui.Box.fill(), st)) { mut v => v.button("done", "Done", 2) }
+        }
+    }
+}
+
+priv fn on(mut s: App, move msg: u64, move cmds: ui.Cmds<u64>) -> ui.Cmds<u64> {
+    s.over = msg == 1
+    cmds
+}
+
+priv fn turn(mut w: ui.Scene<u64>, s: App, mut sh: ui.FakeShell) { for _ in 0..3 { let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw) } }
+
+priv fn named(w: ui.Scene<u64>, name: str) -> Option<ui.engine.Sem> {
+    let c = w.a11y.snapshot()
+    for n in c.nodes { if std.text.from_utf8_lossy(c.text(n.label_at, n.label_len)) == name { return .Some(n) } }
+    .None
+}
+
+test "what a control says of itself is in the tree, in a scope as elsewhere" {
+    let w = ui.Scene.open<u64>(64, 300.0, 200.0)
+    let sh = ui.FakeShell {}
+    w.set_heard(true)
+    turn(mut w, App {}, mut sh)
+    let c = w.a11y.snapshot()
+    let .Some(open) = named(w, "Open") else { assert false; return }
+    assert open.traits == ui.OPENS && open.facts == 1
+    let f = c.facts[open.facts_at.to_u64()]
+    assert f.fact == .Keys && std.text.from_utf8_lossy(c.text(f.at, f.len)) == "Ctrl+O"
+    let .Some(title) = named(w, "Tides") else { assert false; return }
+    assert title.part == .Heading && title.level == 2
+    assert c.numbers(c.facts[title.facts_at.to_u64()]) == [0.0f32, 5.0].to_vec()
+    let .Some(deep) = named(w, "heard") else { assert false; return }
+    assert deep.facts == 1
+}
+
+test "with nobody listening no tree is made, and it is there whole once somebody does" {
+    let w = ui.Scene.open<u64>(64, 300.0, 200.0)
+    let sh = ui.FakeShell {}
+    w.set_heard(false)
+    turn(mut w, App {}, mut sh)
+    assert w.a11y.snapshot().nodes.is_empty()
+    let before = w.a11y.changes
+    w.set_heard(true)
+    w.invalidate()
+    turn(mut w, App {}, mut sh)
+    assert w.a11y.changes != before
+    assert named(w, "Tides") is .Some(_)
+    assert named(w, "heard") is .Some(_)
+    let after = w.a11y.changes
+    w.set_heard(false)
+    w.invalidate()
+    turn(mut w, App { over: true }, mut sh)
+    assert w.a11y.changes == after && named(w, "Done") is .None
+}
+
+test "what an overlay covers has the focus again once it's gone, unless something else took it" {
+    let w = ui.Scene.open<u64>(64, 300.0, 200.0)
+    let sh = ui.FakeShell {}
+    let s = App {}
+    turn(mut w, s, mut sh)
+    let .Some(open) = named(w, "Open") else { assert false; return }
+    w.input_with(mut s, .Focus { id: open.id }, draw, on)
+    turn(mut w, s, mut sh)
+    assert w.a11y.focus == open.id
+    ui.dispatch_with(mut w, mut s, 1, draw, on)
+    turn(mut w, s, mut sh)
+    assert w.a11y.focus != open.id
+    ui.dispatch_with(mut w, mut s, 2, draw, on)
+    turn(mut w, s, mut sh)
+    assert w.a11y.focus == open.id
+    ui.dispatch_with(mut w, mut s, 1, draw, on)
+    turn(mut w, s, mut sh)
+    let .Some(done) = named(w, "Done") else { assert false; return }
+    w.input_with(mut s, .Focus { id: done.id }, draw, on)
+    ui.dispatch_with(mut w, mut s, 2, draw, on)
+    turn(mut w, s, mut sh)
+    assert w.a11y.focus != open.id
+}

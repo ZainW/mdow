@@ -1,0 +1,122 @@
+namespace kit
+
+pub struct PopupItem {
+    pub id: str = ""
+    pub title: str = ""
+    pub symbol: str = ""
+    pub separator: bool = false
+    pub enabled: bool = true
+    pub ticked: bool = false
+    /// The rows of the menu it opens; empty for a row that is picked.
+    pub sub: Vec<PopupItem> = []
+}
+
+@inline(never)
+pub fn PopupItem.new(id: str, title: str) -> PopupItem {
+    PopupItem { id: id.clone(), title: title.clone() }
+}
+
+pub fn PopupItem.line() -> PopupItem { PopupItem { separator: true } }
+
+pub struct PopupMenu {
+    pub items: Vec<PopupItem> = []
+    pub state: MenuState = MenuState {}
+}
+
+pub fn PopupMenu.new() -> PopupMenu { PopupMenu {} }
+
+pub fn PopupMenu.at(x: f32, y: f32) -> PopupMenu { PopupMenu.under(ui.Rect.new(x, y, 0.0, 0.0)) }
+
+pub fn PopupMenu.under(anchor: ui.Rect) -> PopupMenu {
+    let state = MenuState {}
+    state.show(anchor)
+    PopupMenu { state: move state }
+}
+
+pub fn PopupMenu.push(mut menu_: PopupMenu, move item: PopupItem) { menu_.items.push(move item) }
+
+pub fn PopupMenu.picker(choices: [str], current: str) -> PopupMenu {
+    let items: Vec<PopupItem> = []
+    for name in choices { items.push(PopupItem { ticked: name == current, ..PopupItem.new(name, name) }) }
+    PopupMenu { items: move items }
+}
+
+pub enum PopupDone { Nothing, Picked(str), Closed }
+
+@derive(Copy)
+pub enum PopupAct { Menu(MenuAct) }
+
+pub fn PopupMenu.apply(mut menu_: PopupMenu, act: PopupAct) -> PopupDone {
+    let rows = popup_rows(menu_)
+    match act {
+        .Menu(event) => match menu_.state.apply(event, rows) {
+            .Nothing => .Nothing
+            .Closed => .Closed
+            .Picked(i) => if popup_id(menu_.items, i.to_u64()) is .Some(id) { .Picked(id) } else { .Closed }
+        }
+    }
+}
+
+/// When the row the pointer waits on acts, and that: see `MenuState.turn`.
+pub fn PopupMenu.due(menu_: PopupMenu) -> Option<u64> { menu_.state.due() }
+
+pub fn PopupMenu.turn(mut menu_: PopupMenu, now: u64) -> bool {
+    if menu_.state.due() is .None { return false }
+    let rows = popup_rows(menu_)
+    menu_.state.turn(now, rows)
+}
+
+/// Rows are numbered as they are read, each one's own menu straight after it.
+priv fn popup_size(items: [PopupItem]) -> u64 {
+    let n: u64 = 0
+    for item in items { n += 1 + popup_size(item.sub) }
+    n
+}
+
+priv fn popup_id(items: [PopupItem], n: u64) -> Option<str> {
+    let left = n
+    for item in items {
+        if left == 0 { return .Some(item.id.clone()) }
+        left -= 1
+        let inside = popup_size(item.sub)
+        if left < inside { return popup_id(item.sub, left) }
+        left -= inside
+    }
+    .None
+}
+
+priv fn popup_rows(menu_: PopupMenu) -> Vec<MenuItem> { popup_level(menu_.items, 0) }
+
+priv fn popup_level(items: [PopupItem], from: u64) -> Vec<MenuItem> {
+    let rows: Vec<MenuItem> = []
+    let ticks = items.any { item => item.ticked }
+    let n = from
+    for i in 0..items.len() {
+        let item: view PopupItem = items[i]
+        rows.push(MenuItem {
+            id: n.to_u32(), title: item.title.clone(), icon: popup_symbol(item.symbol)
+            rule: item.separator, enabled: item.enabled, tickable: ticks && item.symbol.is_empty(), ticked: item.ticked
+            sub: popup_level(item.sub, n + 1)
+        })
+        n += 1 + popup_size(item.sub)
+    }
+    move rows
+}
+
+priv fn popup_symbol(symbol: str) -> Option<Icon> {
+    match symbol {
+        "folder" => .Some(kit.icons.FOLDER)
+        "doc.on.clipboard" | "link" => .Some(kit.icons.COPY)
+        "pencil" | "square.and.pencil" => .Some(kit.companion.icons.PENCIL)
+        "arrow.clockwise" => .Some(kit.companion.icons.UNDO)
+        "rectangle.split.2x1" => .Some(kit.icons.SIDEBAR)
+        _ => .None
+    }
+}
+
+/// Menu at the model's anchor, last in the root stack.
+pub fn popup_menu<Msg: std.Clone>(mut v: ui.View<Msg>, p: kit.Pal, key: str, label: str, model: PopupMenu,
+    least: f32, wrap: PopupAct -> Msg) {
+    let rows = popup_rows(model)
+    kit.menu(mut v, p, key, label, model.state, rows, least) { act => wrap(.Menu(act)) }
+}

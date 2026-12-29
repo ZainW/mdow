@@ -1,0 +1,347 @@
+namespace kit.tests
+
+struct Deck {
+    panel: kit.Panel = kit.Panel {}
+    menu: kit.MenuState = kit.MenuState {}
+    tips: kit.Tips = kit.Tips {}
+    toasts: kit.Toasts = kit.Toasts.new()
+    picked: u32 = 0u32
+    inside: u64 = 0
+}
+
+enum DeckMsg { Panel(ui.Rect), PanelClose, Menu(kit.MenuAct), Tip(kit.TipAct), Inside, Say, Nop }
+
+fn deck_items() -> Vec<kit.MenuItem> {
+    let sub: Vec<kit.MenuItem> = [item(21u32, "Tomorrow"), item(22u32, "Next week")]
+    [
+        choice(1u32, "Unified", true),
+        choice(2u32, "Split", false),
+        kit.MenuItem { rule: true },
+        kit.MenuItem { enabled: false, ..item(3u32, "Inline") },
+        kit.MenuItem { title: "Snooze", sub: move sub },
+        kit.MenuItem { keys: "Ctrl+W", ..item(5u32, "Close") },
+    ]
+}
+
+fn deck_draw(s: Deck, mut v: ui.View<DeckMsg>) {
+    let p = pal(true)
+    v.stack("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.col("page", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 40.0, top: 30.0 }, gap: 10.0, align: .Start }) { mut v =>
+            kit.chrome_button(mut v, p, "inbox", kit.ChromeButton { title: "Inbox", style: kit.Chrome.Text }, DeckMsg.Nop)
+            kit.opens(mut v) { r => DeckMsg.Panel(r) }
+            kit.chrome_button(mut v, p, "layout", kit.ChromeButton { title: "Layout", style: kit.Chrome.Text }, DeckMsg.Nop)
+            kit.opens(mut v) { r => DeckMsg.Menu(kit.MenuAct.Open { anchor: r }) }
+            let keys: Vec<str> = ["Ctrl", "R"]
+            kit.chrome_button(mut v, p, "refresh", kit.ChromeButton { title: "Refresh", icon: .Some(kit.icons.BACK) }, DeckMsg.Inside)
+            kit.tip(mut v, s.tips, "Refresh", keys) { move a => DeckMsg.Tip(move a) }
+            kit.chrome_button(mut v, p, "say", kit.ChromeButton { title: "Snooze", style: kit.Chrome.Text }, DeckMsg.Say)
+        }
+        kit.panel(mut v, p, "panel", s.panel, kit.PanelLook { label: "Inbox", width: 200.0 }, DeckMsg.PanelClose) { mut v =>
+            kit.chrome_button(mut v, p, "row", kit.ChromeButton { title: "A request", style: kit.Chrome.Text }, DeckMsg.Inside)
+            kit.chrome_button(mut v, p, "in-panel", kit.ChromeButton { title: "Layout", style: kit.Chrome.Text }, DeckMsg.Nop)
+            kit.opens(mut v) { r => DeckMsg.Menu(kit.MenuAct.Open { anchor: r }) }
+        }
+        let items = deck_items()
+        kit.menu(mut v, p, "menu", "Diff layout", s.menu, items, 0.0) { a => DeckMsg.Menu(a) }
+        kit.toasts(mut v, p, s.toasts)
+        if v.now_ns >= s.tips.show_ns { kit.help_tip(mut v, kit.HelpLook { fill: p.elevated, ink: p.text, ring: p.line, radius: 5.0, shadow: p.shadow }, s.tips) }
+    }
+}
+
+fn deck_on(mut s: Deck, move m: DeckMsg, move c: ui.Cmds<DeckMsg>) -> ui.Cmds<DeckMsg> {
+    if !(m is .Tip(_)) { s.tips.dismiss() }
+    match move m {
+        .Panel(r) => s.panel = kit.Panel { open: !s.panel.open, anchor: r }
+        .PanelClose => s.panel.open = false
+        .Menu(a) => {
+            let items = deck_items()
+            if s.menu.apply(a, items) is .Picked(id) { s.picked = id }
+        }
+        .Tip(a) => s.tips.apply(move a)
+        .Inside => { s.inside += 1 }
+        .Say => s.toasts.show("Link copied", 2.5, 0)
+        .Nop => {}
+    }
+    move c
+}
+
+fn deck_step(mut w: ui.Scene<DeckMsg>, s: Deck) {
+    let _ = w.step_with(s, mut ui.FakeShell {}, ui.OutlineText {}, deck_draw)
+}
+
+fn deck_open() -> (ui.Scene<DeckMsg>, Deck) {
+    let w = ui.Scene.open<DeckMsg>(256, 600.0, 400.0)
+    w.set_heard(true)
+    w.prefer(.Instant)
+    let s = Deck {}
+    deck_step(mut w, s)
+    (move w, move s)
+}
+
+fn deck_press(mut w: ui.Scene<DeckMsg>, mut s: Deck, x: f32, y: f32) {
+    w.input_with(mut s, .Move { x, y }, deck_draw, deck_on)
+    w.input_with(mut s, .Down { x, y }, deck_draw, deck_on)
+    w.input_with(mut s, .Up { x, y }, deck_draw, deck_on)
+    deck_step(mut w, s)
+}
+
+fn deck_click(mut w: ui.Scene<DeckMsg>, mut s: Deck, id: ui.Id) {
+    let .Some(r) = w.rect_of(id) else { assert false; return }
+    deck_press(mut w, mut s, r.x + r.w / 2.0, r.y + r.h / 2.0)
+}
+
+fn deck_key(mut w: ui.Scene<DeckMsg>, mut s: Deck, key: ui.KeyIn) {
+    w.input_with(mut s, .Key { key }, deck_draw, deck_on)
+    deck_step(mut w, s)
+}
+
+fn page(name: str) -> ui.Id { ui.key("root").child("page").child(name) }
+
+test "a float finds its place below, above and inside the window" {
+    let vp = ui.Size { w: 600.0, h: 400.0 }
+    let below = kit.Spot { anchor: ui.Rect.new(40.0, 30.0, 80.0, 28.0) }.place(vp, 200.0, 120.0)
+    assert !below.above && below.x == 40.0 && below.y == 62.0 && below.room == 330.0
+    // No room under a control at the foot: it opens upward, its bottom edge over the control.
+    let up = kit.Spot { anchor: ui.Rect.new(40.0, 360.0, 80.0, 28.0) }.place(vp, 200.0, 120.0)
+    assert up.above && up.y == 356.0
+    // With no room to the right it hangs from the anchor's other end, as Rune's floats do.
+    let turned = kit.Spot { anchor: ui.Rect.new(560.0, 30.0, 30.0, 28.0) }.place(vp, 200.0, 120.0)
+    assert turned.x == 390.0
+    // Against the edge itself it slides to stay in the window.
+    let slid = kit.Spot { anchor: ui.Rect.new(570.0, 30.0, 28.0, 28.0) }.place(ui.Size { w: 600.0, h: 400.0 }, 200.0, 120.0)
+    assert slid.x == 392.0
+    // At a point near the edge it opens to the left of it.
+    assert kit.Spot { anchor: ui.Rect.new(500.0, 30.0, 0.0, 0.0), gap: 0.0 }.place(vp, 200.0, 120.0).x == 300.0
+    let ended = kit.Spot { anchor: ui.Rect.new(300.0, 30.0, 80.0, 28.0), align: kit.Align.End }.place(vp, 200.0, 120.0)
+    assert ended.x == 180.0
+    // One that turns hangs from the anchor's other end first, where there's room for it.
+    let turned = kit.Spot { anchor: ui.Rect.new(480.0, 30.0, 80.0, 28.0) }
+    assert turned.place(vp, 200.0, 120.0).x == 360.0 && turned.place(vp, 100.0, 120.0).x == 480.0
+    assert turned.place(vp, 580.0, 120.0).x == 12.0
+    let back = kit.Spot { anchor: ui.Rect.new(40.0, 30.0, 80.0, 28.0), align: kit.Align.End }
+    assert back.place(vp, 200.0, 120.0).x == 40.0 && back.place(vp, 100.0, 120.0).x == 20.0
+    let side = kit.Spot { anchor: ui.Rect.new(500.0, 100.0, 80.0, 28.0), side: kit.Side.Right, gap: 2.0 }.place(vp, 160.0, 60.0)
+    assert side.side == kit.Side.Left && side.x == 338.0 && side.y == 100.0
+}
+
+test "a press on a control hands its place to the panel it opens, and outside or Escape closes it" {
+    let (w, s) = deck_open()
+    let .Some(at) = w.rect_of(page("inbox")) else { assert false; return }
+    deck_click(mut w, mut s, page("inbox"))
+    assert s.panel.open && s.panel.anchor == at
+    let .Some(panel) = w.rect_of(ui.key("root").child("panel").child("at").child("panel")) else { assert false; return }
+    assert panel.x == at.x && panel.y == at.y + at.h + 6.0 && panel.w == 200.0
+    // What is in it takes presses; the page under it does not.
+    deck_click(mut w, mut s, ui.key("root").child("panel").child("at").child("panel").child("row"))
+    assert s.inside == 1 && s.panel.open
+    deck_press(mut w, mut s, 500.0, 300.0)
+    assert !s.panel.open
+    w.input_with(mut s, .Focus { id: page("inbox") }, deck_draw, deck_on)
+    deck_key(mut w, mut s, .Enter)
+    assert s.panel.open
+    deck_key(mut w, mut s, .Escape)
+    assert !s.panel.open
+}
+
+test "Escape closes the float in front first" {
+    let (w, s) = deck_open()
+    deck_click(mut w, mut s, page("inbox"))
+    assert s.panel.open
+    deck_click(mut w, mut s, ui.key("root").child("panel").child("at").child("panel").child("in-panel"))
+    assert s.menu.open
+    deck_key(mut w, mut s, .Escape)
+    assert !s.menu.open && s.panel.open
+    deck_key(mut w, mut s, .Escape)
+    assert !s.panel.open
+}
+
+test "a menu is worked by the arrows, Return and a letter, and skips what can't be picked" {
+    let (w, s) = deck_open()
+    deck_click(mut w, mut s, page("layout"))
+    assert s.menu.open && s.menu.lit.len() == 1
+    deck_key(mut w, mut s, .Down)
+    deck_key(mut w, mut s, .Down)
+    assert s.menu.lit[0] == 1
+    // The line and the disabled row are passed over.
+    deck_key(mut w, mut s, .Down)
+    assert s.menu.lit[0] == 4
+    deck_key(mut w, mut s, .Right)
+    assert s.menu.lit.len() == 2 && s.menu.lit[1] == 0
+    deck_key(mut w, mut s, .Left)
+    assert s.menu.lit.len() == 1
+    deck_key(mut w, mut s, .Char { ch: 99u32 })
+    assert s.menu.lit[0] == 5
+    deck_key(mut w, mut s, .Up)
+    deck_key(mut w, mut s, .Enter)
+    deck_key(mut w, mut s, .Down)
+    deck_key(mut w, mut s, .Enter)
+    assert !s.menu.open && s.picked == 22u32
+}
+
+test "a menu's rows are pressed and pointed at, and say where they stand" {
+    let (w, s) = deck_open()
+    deck_click(mut w, mut s, page("layout"))
+    let menu = ui.key("root").child("menu").child("at").child("menu")
+    let said = w.a11y.speak(menu.index(1))
+    assert said.starts_with("Split") && said.contains("2 of 5")
+    assert w.a11y.speak(menu.index(0)).contains("checked")
+    assert w.a11y.speak(menu.index(5)).contains("Ctrl+W")
+    // The pointer resting on Snooze opens its submenu beside it, after a fifth of a second.
+    let .Some(r) = w.rect_of(menu.index(4)) else { assert false; return }
+    w.input_with(mut s, .Move { x: r.x + 20.0, y: r.y + 10.0 }, deck_draw, deck_on)
+    deck_step(mut w, s)
+    assert s.menu.lit.len() == 1 && s.menu.lit[0] == 4
+    let .Some(due) = s.menu.due() else { assert false; return }
+    let rows = deck_items()
+    assert !s.menu.turn(due - 1, rows) && s.menu.turn(due, rows) && s.menu.due() is .None
+    w.invalidate()
+    deck_step(mut w, s)
+    assert s.menu.lit.len() == 2 && s.menu.lit[0] == 4
+    let sub = ui.key("root").child("menu").child("sub1").child("at").child("menu")
+    let .Some(sr) = w.rect_of(sub) else { assert false; return }
+    assert sr.x >= r.x + r.w
+    deck_click(mut w, mut s, sub.index(0))
+    assert s.picked == 21u32 && !s.menu.open
+    // A press on a row that can't be picked does nothing; one outside closes.
+    deck_click(mut w, mut s, page("layout"))
+    deck_click(mut w, mut s, menu.index(3))
+    assert s.menu.open
+    deck_press(mut w, mut s, 500.0, 350.0)
+    assert !s.menu.open
+}
+
+/// The pointer moves on a row of the first level, whose submenu is beside it.
+fn on(mut m: kit.MenuState, rows: [kit.MenuItem], ix: u64, x: f32, y: f32, at_ns: u64) {
+    let _ = m.apply(.Point { level: 0, ix, x, y, at_ns, sub: .Some(ui.Rect.new(162.0, 0.0, 160.0, 60.0)) }, rows)
+}
+
+test "an open submenu waits for a pointer on its way to it, and not for one going elsewhere" {
+    let ms: u64 = 1_000_000
+    let sub: Vec<kit.MenuItem> = [item(11u32, "Small"), item(12u32, "Large")]
+    let more: Vec<kit.MenuItem> = [item(21u32, "Red")]
+    let rows: Vec<kit.MenuItem> = [
+        kit.MenuItem { title: "Size", sub: move sub }, kit.MenuItem { title: "Colour", sub: move more }
+        item(3u32, "Close"), kit.MenuItem { enabled: false, ..item(4u32, "Print") }
+    ]
+    let m = kit.MenuState {}
+    m.show(ui.Rect.new(0.0, 0.0, 0.0, 0.0))
+    // It opens after 200 ms on its row, counted from when the pointer came.
+    on(mut m, rows, 0, 20.0, 14.0, 0)
+    on(mut m, rows, 0, 30.0, 14.0, 150 * ms)
+    assert m.lit[..] == [0u64] && !m.turn(199 * ms, rows)
+    assert m.turn(200 * ms, rows) && m.lit[..] == [0u64, kit.NO_ROW]
+    // Straight down to the next one: that takes over after 100 ms.
+    on(mut m, rows, 0, 30.0, 20.0, 300 * ms)
+    on(mut m, rows, 1, 30.0, 40.0, 310 * ms)
+    assert m.lit[..] == [0u64, kit.NO_ROW] && !m.turn(409 * ms, rows)
+    assert m.turn(410 * ms, rows) && m.lit[..] == [1u64, kit.NO_ROW]
+    // Towards the submenu, across another row: it stays for 100 ms after the last such move.
+    on(mut m, rows, 1, 60.0, 40.0, 500 * ms)
+    on(mut m, rows, 2, 90.0, 57.0, 510 * ms)
+    on(mut m, rows, 2, 110.0, 58.0, 590 * ms)
+    assert !m.turn(610 * ms, rows) && m.due() == .Some(690 * ms)
+    // Into it, and nothing waits any more.
+    let _ = m.apply(.Point { level: 1, ix: 0, x: 170.0, y: 50.0, at_ns: 650 * ms, sub: .None }, rows)
+    assert m.due() is .None && m.lit[..] == [1u64, 0]
+    // Back out onto a row that opens nothing: that only closes it.
+    on(mut m, rows, 2, 120.0, 64.0, 700 * ms)
+    assert m.turn(800 * ms, rows) && m.lit[..] == [2u64] && m.due() is .None
+    // The light goes with the pointer, and a row left early opens nothing.
+    let _ = m.apply(.Leave { level: 0, ix: 2 }, rows)
+    assert m.lit[..] == [kit.NO_ROW]
+    on(mut m, rows, 0, 20.0, 14.0, 900 * ms)
+    let _ = m.apply(.Leave { level: 0, ix: 0 }, rows)
+    assert m.due() is .None && !m.turn(2000 * ms, rows)
+    // A row that can't be picked closes another's submenu too.
+    let _ = m.apply(.Press { level: 0, ix: 0 }, rows)
+    on(mut m, rows, 3, 20.0, 100.0, 2100 * ms)
+    assert m.turn(2200 * ms, rows) && m.lit[..] == [kit.NO_ROW]
+}
+
+test "a pointer creeping towards a submenu holds it for a second and no longer" {
+    let sub = ui.Rect.new(162.0, 0.0, 160.0, 60.0)
+    let a = kit.MenuAim {}
+    let ms: u64 = 1_000_000
+    a.step(20.0, 30.0, 0, .Some(sub))
+    assert a.until_ns == 0
+    for i in 1u64..30 { a.step(20.0 + i.to_f32(), 30.0, i * 50 * ms, .Some(sub)) }
+    assert a.until_ns == 1050 * ms
+    // To the side it neither starts nor ends; away from it, it ends.
+    assert kit.towards(60.0, 30.0, 60.0, 31.0, sub) == .Beside
+    assert kit.towards(60.0, 30.0, 55.0, 30.0, sub) == .Away
+    // The same on the other side, where there's no room on the right.
+    assert kit.towards(200.0, 30.0, 190.0, 32.0, ui.Rect.new(0.0, 0.0, 150.0, 60.0)) == .Towards
+}
+
+test "a tip follows the pointer onto a control and goes with a press or the pointer" {
+    let (w, s) = deck_open()
+    let id = page("refresh")
+    let .Some(r) = w.rect_of(id) else { assert false; return }
+    w.input_with(mut s, .Move { x: r.x + 5.0, y: r.y + 5.0 }, deck_draw, deck_on)
+    deck_step(mut w, s)
+    assert s.tips.target == id.bits && s.tips.anchor == r && s.tips.text == "Refresh" && s.tips.keys.len() == 2 && !s.tips.at_once
+    let tip = ui.key("root").child("kit-tip-${id.bits}")
+    assert w.rect_of(tip) is .None && s.tips.show_ns == 500_000_000
+    w.input_with(mut s, .Tick { now_ns: 500_000_000 }, deck_draw, deck_on)
+    w.invalidate()
+    deck_step(mut w, s)
+    let .Some(tr) = w.rect_of(tip) else { assert false; return }
+    assert tr.y == r.y + r.h + 6.0
+    // A press takes it down, and it stays down while the pointer stays.
+    deck_press(mut w, mut s, r.x + 6.0, r.y + 6.0)
+    assert s.inside == 1 && s.tips.quiet && w.rect_of(tip) is .None
+    w.input_with(mut s, .Move { x: 400.0, y: 300.0 }, deck_draw, deck_on)
+    assert s.tips.target == 0
+    w.input_with(mut s, .Move { x: r.x + 5.0, y: r.y + 5.0 }, deck_draw, deck_on)
+    assert s.tips.target == id.bits && !s.tips.quiet
+}
+
+test "a tip comes at once with the keyboard's focus" {
+    let (w, s) = deck_open()
+    w.input_with(mut s, .Focus { id: page("refresh") }, deck_draw, deck_on)
+    deck_step(mut w, s)
+    assert s.tips.target == page("refresh").bits && s.tips.at_once && s.tips.by_focus
+    w.input_with(mut s, .Focus { id: page("say") }, deck_draw, deck_on)
+    assert s.tips.target == 0
+}
+
+test "a message replaces the previous one and its timer pauses while hidden" {
+    let t = kit.Toasts.new()
+    let sec: u64 = 1_000_000_000
+    t.show("Copied", 2.5, 0)
+    assert t.due() == .Some(2 * sec + sec / 2)
+    t.show("Reloaded", 4.0, sec)
+    assert t.text == "Reloaded" && t.due() == .Some(5 * sec)
+    t.apply(.Page { visible: false, now: 3 * sec })
+    assert t.due().is_none() && !t.poll(20 * sec)
+    t.apply(.Page { visible: true, now: 21 * sec })
+    assert t.due() == .Some(23 * sec) && !t.poll(23 * sec - 1)
+    assert t.poll(23 * sec) && t.text.is_empty()
+}
+
+test "the toast is centred above the foot of the window" {
+    let (w, s) = deck_open()
+    deck_click(mut w, mut s, page("say"))
+    let pill = ui.key("root").child("toast").child("toast-text")
+    let .Some(r) = w.rect_of(pill) else { assert false; return }
+    assert r.y + r.h == 400.0 - 28.0 && r.x + r.w / 2.0 == 300.0
+    assert w.a11y.speak(pill.child("words")).starts_with("Link copied")
+}
+
+test "a toast's words are set where they come to rest, and slide there with it" {
+    let w = ui.Scene.open<DeckMsg>(256, 600.0, 400.0)
+    let s = Deck {}
+    let words = ui.key("root").child("toast").child("toast-text").child("words")
+    deck_step(mut w, s)
+    s.toasts.show("Link copied", 2.5, 0)
+    let on_the_way: Vec<(f32, f32)> = []
+    for i in 0..60u64 {
+        w.input_with(mut s, .Tick { now_ns: 1_000_000_000 + i * 16_666_667 }, deck_draw, deck_on)
+        w.invalidate()
+        deck_step(mut w, s)
+        if w.rect_of(words) is .Some(at) && w.rect_of(ui.key("root").child("toast").child("toast-text")) is .Some(pill) { on_the_way.push((at.y, pill.y)) }
+    }
+    let end = on_the_way[on_the_way.len() - 1]
+    assert on_the_way.any({ p => p.1 > end.1 + 2.0 })
+    for p in on_the_way { assert (p.0 - end.0).abs() < 0.01 }
+}

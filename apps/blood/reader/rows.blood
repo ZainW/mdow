@@ -1,0 +1,271 @@
+/// Which rows of a document keep their names when it's read again. Rust Mdow asks Rune's diff
+/// (`FileDiff`): the shortest edit script by Myers' algorithm, and within each run of changed
+/// lines, removed ones paired with added ones by place, or shifted to where they're most alike,
+/// as `@pierre/diffs` does. This is the part of that diff the names need.
+namespace reader.rows
+
+/// Where a search for the shortest edit stops, and splits its range where it got furthest.
+priv const MAX_EDITS: u64 = 1024
+/// A run that takes more comparisons than this to line up pairs by place.
+priv const MAX_COMPARISONS: u64 = 4096
+/// How much more alike, a pair, a shifted pairing must be than pairing by place.
+priv const MIN_GAIN: f64 = 0.5
+/// How much of a row's start stands for it in the diff.
+priv const START: u64 = 40
+
+/// The names of rows whose texts are `new`, read in place of `old`, whose rows had `names`: a row
+/// the diff matches or pairs with one there has its name.
+pub fn kept(names: [u32], old: [Vec<str>], new: [Vec<str>]) -> Vec<u32> {
+    let head: u64 = 0
+    while head < old.len() && head < new.len() && same(old[head], new[head]) { head += 1 }
+    let tail: u64 = 0
+    while head + tail < old.len() && head + tail < new.len()
+        && same(old[old.len() - 1 - tail], new[new.len() - 1 - tail]) { tail += 1 }
+    let removed = lines(old[head..old.len() - tail])
+    let added = lines(new[head..new.len() - tail])
+    let ids = Map.new<str, u64>()
+    let a = numbered(removed, mut ids)
+    let b = numbered(added, mut ids)
+    let script = Script.of(a, b)
+
+    let fresh: u32 = 0
+    for n in names { fresh = std.num.max(fresh, n + 1) }
+    let rows: Vec<u32> = Vec.with_capacity(new.len())
+    for n in names[..head] { rows.push(n) }
+    let i: u64 = 0
+    let j: u64 = 0
+    while i < a.len() || j < b.len() {
+        if i < a.len() && j < b.len() && !script.removed[i] && !script.added[j] {
+            rows.push(names[head + i])
+            i += 1
+            j += 1
+            continue
+        }
+        let (from, to) = (i, j)
+        while i < a.len() && script.removed[i] { i += 1 }
+        while j < b.len() && script.added[j] { j += 1 }
+        let gone = i - from
+        let come = j - to
+        let shift = shifted(removed[from..i], added[to..j])
+        for k in 0..come {
+            // The removed line this added one is beside.
+            let was = if come > gone { if k >= shift && k - shift < gone { k - shift } else { gone } } else { k + shift }
+            if was < gone { rows.push(names[head + from + was]) } else {
+                rows.push(fresh)
+                fresh += 1
+            }
+        }
+    }
+    for n in names[old.len() - tail..] { rows.push(n) }
+    rows
+}
+
+priv fn same(a: Vec<str>, b: Vec<str>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if a[i] != b[i] { return false } }
+    true
+}
+
+/// A line for each row: how it starts, which pairs an edited row with what it was, and a hash of
+/// it all, as the diff takes far longer over long lines.
+priv fn lines(rows: [Vec<str>]) -> Vec<str> {
+    let out: Vec<str> = Vec.with_capacity(rows.len())
+    for texts in rows {
+        let line = ""
+        let n: u64 = 0
+        let all = std.bytes.Bytes.new()
+        all.push_u64_le(texts.len())
+        for t in texts {
+            all.push_str(t)
+            all.push_byte(255)
+            if n == START { continue }
+            for c in t.chars() {
+                if n == START { break }
+                if c < 32 || (c >= 127 && c < 160) { continue }
+                line.push_char(c)
+                n += 1
+            }
+        }
+        // Rust's own hash: which lines pair turns on how alike their hashes are too.
+        line.push(" ")
+        line.push_hex_u64(std.crypto.siphash13(0, 0, all), 0)
+        out.push(move line)
+    }
+    out
+}
+
+priv fn numbered(lines: [str], mut ids: Map<str, u64>) -> Vec<u64> {
+    let out: Vec<u64> = Vec.with_capacity(lines.len())
+    for l in lines {
+        let id = ids.get_cloned(l) ?? ids.len()
+        if id == ids.len() { ids.insert(l.clone(), id) }
+        out.push(id)
+    }
+    out
+}
+
+/// How far along the longer side the shorter one's lines pair, by how alike they are.
+priv fn shifted(removed: [str], added: [str]) -> u64 {
+    let pairs = std.num.min(removed.len(), added.len())
+    let more = std.num.max(removed.len(), added.len()) - pairs
+    if pairs == 0 || more == 0 || pairs * (more + 1) > MAX_COMPARISONS { return 0 }
+    let a = stripped(removed)
+    let b = stripped(added)
+    let most = pairs.to_f64()
+    let by_place: f64 = 0.0
+    for k in 0..pairs { by_place += alike(a[k], b[k]) }
+    let best = by_place + most * MIN_GAIN
+    let at: u64 = 0
+    for shift in 1..=more {
+        if best >= most { break }
+        let score: f64 = 0.0
+        for k in 0..pairs {
+            score += if added.len() > removed.len() { alike(a[k], b[k + shift]) } else { alike(a[k + shift], b[k]) }
+        }
+        if score > best {
+            best = score
+            at = shift
+        }
+    }
+    at
+}
+
+/// Each line without its white space, in UTF-16, as JavaScript compares them.
+priv fn stripped(lines: [str]) -> Vec<Vec<u16>> {
+    let out: Vec<Vec<u16>> = []
+    for l in lines {
+        let units: Vec<u16> = []
+        for ch in l.chars() {
+            let c: u32 = ch
+            if is_space(c) { continue }
+            if c < 0x10000 { units.push(c.to_u16()) } else {
+                units.push((0xD800 + (c - 0x10000 >> 10)).to_u16())
+                units.push((0xDC00 + (c - 0x10000 & 0x3FF)).to_u16())
+            }
+        }
+        out.push(move units)
+    }
+    out
+}
+
+/// JavaScript's `\s`.
+priv fn is_space(c: u32) -> bool {
+    (c >= 9 && c <= 13) || c is 32 | 0xA0 | 0x1680 | 0x2028 | 0x2029 | 0x202F | 0x205F | 0x3000 | 0xFEFF
+        || (c >= 0x2000 && c <= 0x200A)
+}
+
+/// How alike two lines are, 0 to 1: how much of the longer one their common start and end cover.
+priv fn alike(a: Vec<u16>, b: Vec<u16>) -> f64 {
+    let short = std.num.min(a.len(), b.len())
+    let long = std.num.max(a.len(), b.len())
+    if long == 0 { return 1.0 }
+    let n: u64 = 0
+    while n < short && a[n] == b[n] { n += 1 }
+    let m: u64 = 0
+    while n + m < short && a[a.len() - 1 - m] == b[b.len() - 1 - m] { m += 1 }
+    (n + m).to_f64() / long.to_f64()
+}
+
+/// Which lines of each side the edit script takes out or puts in.
+priv struct Script { priv removed: Vec<bool>, priv added: Vec<bool> }
+
+/// The furthest place reached on each diagonal, forward and back.
+priv struct Reach { priv f: Vec<i64>, priv b: Vec<i64>, priv off: i64 }
+
+priv const NEVER: i64 = 0x7FFF_FFFF_FFFF_FFFF
+
+priv fn Reach.i(r: Reach, d: i64) -> u64 { (d + r.off).to_u64() }
+
+priv fn Script.of(a: [u64], b: [u64]) -> Script {
+    let s = Script { removed: [], added: [] }
+    for _ in a { s.removed.push(false) }
+    for _ in b { s.added.push(false) }
+    let r = Reach { f: [], b: [], off: b.len().to_i64() + 1 }
+    for _ in 0..a.len() + b.len() + 3 {
+        r.f.push(0)
+        r.b.push(0)
+    }
+    s.conquer(a, 0, a.len(), b, 0, b.len(), mut r)
+    s
+}
+
+priv fn Script.conquer(mut s: Script, a: [u64], a0: u64, a1: u64, b: [u64], b0: u64, b1: u64, mut r: Reach) {
+    let (i, j, m, n) = (a0, b0, a1, b1)
+    while i < m && j < n && a[i] == b[j] {
+        i += 1
+        j += 1
+    }
+    while i < m && j < n && a[m - 1] == b[n - 1] {
+        m -= 1
+        n -= 1
+    }
+    if i < m && j < n && middle(a, i, m, b, j, n, mut r) is .Some((x, y)) {
+        s.conquer(a, i, x, b, j, y, mut r)
+        s.conquer(a, x, m, b, y, n, mut r)
+        return
+    }
+    for k in i..m { s.removed[k] = true }
+    for k in j..n { s.added[k] = true }
+}
+
+/// A point on a shortest path through the box that splits it into two smaller ones; past
+/// `MAX_EDITS`, the furthest the search from its start got.
+priv fn middle(a: [u64], a0: u64, a1: u64, b: [u64], b0: u64, b1: u64, mut r: Reach) -> Option<(u64, u64)> {
+    let (x0, x1, y0, y1) = (a0.to_i64(), a1.to_i64(), b0.to_i64(), b1.to_i64())
+    let (dmin, dmax) = (x0 - y1, x1 - y0)
+    let (fmid, bmid) = (x0 - y0, x1 - y1)
+    let (fmin, fmax, bmin, bmax) = (fmid, fmid, bmid, bmid)
+    let odd = (fmid - bmid) % 2 != 0
+    r.f[r.i(fmid)] = x0
+    r.b[r.i(bmid)] = x1
+    for _ in 0..MAX_EDITS {
+        if fmin > dmin {
+            fmin -= 1
+            r.f[r.i(fmin - 1)] = -1
+        } else { fmin += 1 }
+        if fmax < dmax {
+            fmax += 1
+            r.f[r.i(fmax + 1)] = -1
+        } else { fmax -= 1 }
+        let d = fmax
+        while d >= fmin {
+            let (lo, hi) = (r.f[r.i(d - 1)], r.f[r.i(d + 1)])
+            let x = if lo >= hi { lo + 1 } else { hi }
+            while x < x1 && x - d < y1 && a[x.to_u64()] == b[(x - d).to_u64()] { x += 1 }
+            r.f[r.i(d)] = x
+            if odd && bmin <= d && d <= bmax && r.b[r.i(d)] <= x { return split(x, x - d, x0, x1, y0, y1) }
+            d -= 2
+        }
+        if bmin > dmin {
+            bmin -= 1
+            r.b[r.i(bmin - 1)] = NEVER
+        } else { bmin += 1 }
+        if bmax < dmax {
+            bmax += 1
+            r.b[r.i(bmax + 1)] = NEVER
+        } else { bmax -= 1 }
+        d = bmax
+        while d >= bmin {
+            let (lo, hi) = (r.b[r.i(d - 1)], r.b[r.i(d + 1)])
+            let x = if lo < hi { lo } else { hi - 1 }
+            while x0 < x && y0 < x - d && a[(x - 1).to_u64()] == b[(x - d - 1).to_u64()] { x -= 1 }
+            r.b[r.i(d)] = x
+            if !odd && fmin <= d && d <= fmax && x <= r.f[r.i(d)] { return split(x, x - d, x0, x1, y0, y1) }
+            d -= 2
+        }
+    }
+    let far = fmin
+    let d = fmin
+    while d <= fmax {
+        if 2 * r.f[r.i(d)] - d >= 2 * r.f[r.i(far)] - far { far = d }
+        d += 2
+    }
+    let x = r.f[r.i(far)]
+    split(x, x - far, x0, x1, y0, y1)
+}
+
+priv fn split(x: i64, y: i64, x0: i64, x1: i64, y0: i64, y1: i64) -> Option<(u64, u64)> {
+    let cx = std.num.clamp(x, x0, x1)
+    let cy = std.num.clamp(y, y0, y1)
+    if (cx == x1 && cy == y1) || (cx == x0 && cy == y0) { .None } else { .Some((cx.to_u64(), cy.to_u64())) }
+}

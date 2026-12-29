@@ -1,0 +1,236 @@
+/// Which children a node lays out, in which style, before it is assembled: latex-rust's
+/// `layout/engine_walk.rs`.
+///
+/// latex-rust keeps its own stack of work so a deep tree can't overflow the thread's; the nesting
+/// cap (`max_depth`) is what bounds the recursion here. The order is the same: a node's depth is
+/// checked, its children are laid out left to right, then the node is assembled.
+namespace media.tex
+
+priv fn lay_item(mut e: Engine, f: MathFont, node: MathNode, style: MathStyle, depth: u64) -> Item fails { Error } {
+    if depth >= e.max_depth { fail Error.Unsupported("tree nests deeper than ${e.max_depth} levels") }
+    if node is .Matrix(ms, _, rows) && align_numbered(ms, rows) is .Some(numbered) {
+        let body: MathStyle = if ms.is_display_env() { .Display } else { style }
+        return align_walk(mut e, f, rows, body, numbered, depth)?
+    }
+    let k = Kids {}
+    plan_node(mut e, f, node, style, depth, mut k)?
+    item_inner(mut e, f, node, style, mut k)?
+}
+
+/// The box of `node`, for a caller that has no use for its class.
+priv fn lay_box(mut e: Engine, f: MathFont, node: MathNode, style: MathStyle, depth: u64) -> MathBox fails { Error } {
+    let it = lay_item(mut e, f, node, style, depth)?
+    it.bx
+}
+
+/// Lay `node` out as a child and queue it.
+@inline(never)
+priv fn lay_kid(mut e: Engine, f: MathFont, node: MathNode, style: MathStyle, depth: u64, mut k: Kids) fails { Error } {
+    k.items.push(lay_item(mut e, f, node, style, depth + 1)?)
+}
+
+/// Whether the environment is walked row by row, taking an equation number after each row, and
+/// whether its rows are numbered.
+priv fn align_numbered(ms: MatrixStyle, rows: [EnvRow]) -> Option<bool> {
+    match ms {
+        .Align => .Some(true)
+        .Split => .Some(false)
+        .Aligned => if all_cells(rows) { .None } else { .Some(false) }
+        _ => .None
+    }
+}
+
+priv fn align_walk(mut e: Engine, f: MathFont, rows: [EnvRow], style: MathStyle, numbered: bool, depth: u64) -> Item fails { Error } {
+    let math_rows: Vec<Vec<MathBox>> = []
+    let nums: Vec<Option<MathBox>> = []
+    let extras: Vec<RowKind> = []
+    let ncols: u64 = 0
+    for row in rows {
+        match row {
+            .Hline => extras.push(.Hline)
+            .Intertext(body) => extras.push(.Intertext(lay_box(mut e, f, body, .Text, depth + 1)?))
+            .Cells { cells, .. } => {
+                let rboxes: Vec<MathBox> = []
+                for cell in cells { rboxes.push(lay_box(mut e, f, cell, style, depth + 1)?) }
+                ncols = std.num.max(ncols, rboxes.len())
+                math_rows.push(move rboxes)
+                extras.push(.Cells)
+                if numbered { nums.push(next_number_box(mut e, f)?) }
+            }
+        }
+    }
+    finish_align(e, move math_rows, move nums, move extras, ncols, style, numbered)?
+}
+
+priv fn plan_node(mut e: Engine, f: MathFont, node: MathNode, style: MathStyle, depth: u64, mut k: Kids) fails { Error } {
+    match node {
+        .Row(items) => for item in items { lay_kid(mut e, f, item, style, depth, mut k)? }
+        .Fraction(kind, num, den) => {
+            let styled = frac_math_style(kind, style)
+            lay_kid(mut e, f, num, styled.numerator(), depth, mut k)?
+            lay_kid(mut e, f, den, styled.denominator(), depth, mut k)?
+        }
+        .Radical(deg, rad) => {
+            lay_kid(mut e, f, rad, style.cramp(), depth, mut k)?
+            if deg is .Some(d) { lay_kid(mut e, f, d, .ScriptScript, depth, mut k)? }
+        }
+        .Superscript(base, exp) => {
+            lay_kid(mut e, f, base, style, depth, mut k)?
+            lay_kid(mut e, f, exp, style.into_script().cramp(), depth, mut k)?
+        }
+        .Subscript(base, sub) => {
+            lay_kid(mut e, f, base, style, depth, mut k)?
+            lay_kid(mut e, f, sub, style.into_script(), depth, mut k)?
+        }
+        .SubSup(base, sub, exp) => {
+            lay_kid(mut e, f, base, style, depth, mut k)?
+            lay_kid(mut e, f, exp, style.into_script().cramp(), depth, mut k)?
+            lay_kid(mut e, f, sub, style.into_script(), depth, mut k)?
+        }
+        .Delimited(_, body, _) => lay_kid(mut e, f, body, style, depth, mut k)?
+        .Phantom(_, body) => lay_kid(mut e, f, body, style, depth, mut k)?
+        .Color(_, body) | .TextColor(_, body) | .ColorBox(_, body) => lay_kid(mut e, f, body, style, depth, mut k)?
+        .FColorBox(_, _, body) => lay_kid(mut e, f, body, style, depth, mut k)?
+        .Intertext(body) => lay_kid(mut e, f, body, .Text, depth, mut k)?
+        .Tag { body, .. } => lay_kid(mut e, f, body, .Text, depth, mut k)?
+        .Accent(base, kind) => lay_kid(mut e, f, base, if is_tex_accent(kind) { style.cramp() } else { style }, depth, mut k)?
+        .CancelTo(value, expr) => {
+            lay_kid(mut e, f, expr, style, depth, mut k)?
+            lay_kid(mut e, f, value, style.into_script(), depth, mut k)?
+        }
+        .Sum(lo, hi) | .Product(lo, hi) => {
+            let script = style.into_script()
+            if hi is .Some(h) { lay_kid(mut e, f, h, if style.is_display() { script } else { script.cramp() }, depth, mut k)? }
+            if lo is .Some(l) { lay_kid(mut e, f, l, script, depth, mut k)? }
+        }
+        .Integral(_, lo, hi) => {
+            let script = style.into_script()
+            if hi is .Some(h) { lay_kid(mut e, f, h, script.cramp(), depth, mut k)? }
+            if lo is .Some(l) { lay_kid(mut e, f, l, script, depth, mut k)? }
+        }
+        .Limit(sub) => if sub is .Some(s) { lay_kid(mut e, f, s, style.into_script(), depth, mut k)? }
+        .OverUnder(base, over, under) => {
+            lay_kid(mut e, f, base, style, depth, mut k)?
+            let script = style.into_script()
+            if over is .Some(o) { lay_kid(mut e, f, o, script, depth, mut k)? }
+            if under is .Some(u) { lay_kid(mut e, f, u, script, depth, mut k)? }
+            if over is .Some(o) { lay_kid(mut e, f, o, script, depth, mut k)? }
+            if under is .Some(u) { lay_kid(mut e, f, u, script, depth, mut k)? }
+        }
+        .Substack(lines) => for line in lines { lay_kid(mut e, f, line, .Script, depth, mut k)? }
+        .Matrix(ms, _, rows) => plan_matrix(mut e, f, ms, rows, style, depth, mut k)?
+        .Text(run, _) => plan_text(mut e, f, run, style, depth, mut k)?
+        .Atom(_, _) | .Symbol(_) | .SizedDelim(_, _, _) | .Space(_) | .Strut(_, _) | .Operator(_, _) | .Ref(_) | .Label(_) | .NoNumber
+        | .Hline => {}
+    }
+}
+
+priv fn plan_matrix(mut e: Engine, f: MathFont, ms: MatrixStyle, rows: [EnvRow], style: MathStyle, depth: u64, mut k: Kids) fails { Error } {
+    let body: MathStyle = if ms.is_display_env() { .Display } else { style }
+    match ms {
+        .Align | .Split => {}
+        .Aligned => {
+            if !all_cells(rows) { return }
+            for row in rows {
+                let .Cells { cells, .. } = row else { continue }
+                for column in 0..cells.len() {
+                    lay_kid(mut e, f, cells[column], .Display, depth, mut k)?
+                    if column % 2 == 1 {
+                        lay_kid(mut e, f, cells[column], .Display, depth, mut k)?
+                        lay_kid(mut e, f, prefixed_cell(cells[column]), .Display, depth, mut k)?
+                    }
+                }
+            }
+        }
+        .Gather | .Gathered => {
+            for row in rows {
+                match row {
+                    .Hline => {}
+                    .Intertext(text) => lay_kid(mut e, f, text, .Text, depth, mut k)?
+                    .Cells { cells, .. } => push_row_job(mut e, f, cells, if ms == .Gathered { .Display } else { body }, depth, mut k)?
+                }
+            }
+        }
+        .Multline => {
+            if !all_cells(rows) { return }
+            for row in rows {
+                if row is .Cells { cells, .. } { push_row_job(mut e, f, cells, body, depth, mut k)? }
+            }
+        }
+        .Equation => {
+            if !all_cells(rows) { return }
+            push_equation(mut e, f, rows, body, depth, mut k)?
+        }
+        .Array => {
+            for row in rows {
+                match row {
+                    .Hline => {}
+                    .Intertext(text) => lay_kid(mut e, f, text, .Text, depth, mut k)?
+                    .Cells { cells, .. } => for cell in cells { lay_kid(mut e, f, cell, body, depth, mut k)? }
+                }
+            }
+        }
+        .Cases | .Matrix | .Pmatrix | .Bmatrix | .Vmatrix | .VVmatrix | .BBmatrix => {
+            if !all_cells(rows) { return }
+            for row in rows {
+                if row is .Cells { cells, .. } {
+                    for cell in cells { lay_kid(mut e, f, cell, .Text, depth, mut k)? }
+                }
+            }
+        }
+    }
+}
+
+priv fn push_row_job(mut e: Engine, f: MathFont, cells: [MathNode], style: MathStyle, depth: u64, mut k: Kids) fails { Error } {
+    if cells.len() == 1 {
+        lay_kid(mut e, f, cells[0], style, depth, mut k)?
+        return
+    }
+    let all: Vec<MathNode> = []
+    for cell in cells { all.push(cell.clone()) }
+    lay_kid(mut e, f, MathNode.Row(all), style, depth, mut k)?
+}
+
+priv fn push_equation(mut e: Engine, f: MathFont, rows: [EnvRow], style: MathStyle, depth: u64, mut k: Kids) fails { Error } {
+    let count: u64 = 0
+    for row in rows {
+        if row is .Cells { cells, .. } { count += cells.len() }
+    }
+    if count == 1 {
+        for row in rows {
+            if row is .Cells { cells, .. } {
+                for cell in cells { lay_kid(mut e, f, cell, style, depth, mut k)? }
+            }
+        }
+        return
+    }
+    let parts: Vec<MathNode> = []
+    for row in rows {
+        if row is .Cells { cells, .. } {
+            for i in 0..cells.len() {
+                if i > 0 { parts.push(.Space(.Quad)) }
+                parts.push(cells[i].clone())
+            }
+        }
+    }
+    lay_kid(mut e, f, MathNode.Row(parts), style, depth, mut k)?
+}
+
+priv fn plan_text(mut e: Engine, f: MathFont, run: TextRun, style: MathStyle, depth: u64, mut k: Kids) fails { Error } {
+    for item in run.items() {
+        match item {
+            .Math(m) => lay_kid(mut e, f, m, style, depth, mut k)?
+            .Nested(_, r) => plan_text(mut e, f, r, style, depth, mut k)?
+            _ => {}
+        }
+    }
+}
+
+priv fn prefixed_cell(cell: MathNode) -> MathNode {
+    let with_ord: Vec<MathNode> = [MathNode.Row([])]
+    match cell {
+        .Row(items) => for item in items { with_ord.push(item.clone()) }
+        _ => with_ord.push(cell.clone())
+    }
+    .Row(with_ord)
+}

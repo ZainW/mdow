@@ -1,0 +1,114 @@
+namespace desktop
+
+pub service GSettings {
+    fn interface(key: str) -> str
+}
+
+priv fn trimmed(s: str) -> str {
+    let start = s.len()
+    let end: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        let ch = s.decode_char(i)
+        if !std.text.is_whitespace(ch.c) {
+            if start == s.len() { start = i }
+            end = i + ch.len
+        }
+        i += ch.len
+    }
+    if end == 0 { "" } else { s[start..end].clone() }
+}
+
+priv fn value(s: str) -> str {
+    trimmed(s).trim_bytes({ b => b == 39u8 || b == 34u8 }).lower()
+}
+
+fn resolve_gsettings_dark(scheme: str, theme: str) -> Option<bool> {
+    let name = value(theme)
+    let dark = name == "dark" || name.ends_with("-dark") || name.ends_with(":dark")
+    match value(scheme) {
+        "prefer-dark" => .Some(true)
+        "prefer-light" => .Some(false)
+        "default" => .Some(dark)
+        _ => if dark { .Some(true) } else { .None }
+    }
+}
+
+priv fn background(raw: str) -> Option<bool> {
+    let rgb = raw.split(",")
+    if rgb.len() != 3 { return .None }
+    let sum: u64 = 0
+    let weights = [299u64, 587, 114]
+    for i in 0..3 {
+        let n = std.num.parse_u64(trimmed(rgb[i])) ?? return .None
+        if n > 255 { return .None }
+        sum += weights[i] * n
+    }
+    .Some(sum < 128000)
+}
+
+/// KDE window colours and GTK's explicit preference take priority over theme names.
+fn settings_dark(contents: str, kde: bool) -> Option<bool> {
+    let section = ""
+    let named: Option<bool> = .None
+    let start: u64 = if contents.starts_with("\u{feff}") { 3 } else { 0 }
+    let body = contents[start..].clone()
+    for raw in body.split("\n") {
+        let line = trimmed(raw)
+        if line.is_empty() || line.starts_with("#") || line.starts_with(";") { continue }
+        if line.starts_with("[") && line.ends_with("]") {
+            section = trimmed(line[1..line.len() - 1])
+            continue
+        }
+        let eq = line.find("=") ?? continue
+        let key = trimmed(line[..eq])
+        let val = trimmed(line[eq + 1..])
+        if kde {
+            if section == "Colors:Window" && key == "BackgroundNormal" {
+                if background(val) is .Some(dark) { return .Some(dark) }
+            } else if section == "General" && key == "ColorScheme" {
+                let name = val.lower()
+                if name.contains("dark") { named = .Some(true) }
+                else if name.contains("light") { named = .Some(false) }
+            }
+        } else if section.lower() == "settings" {
+            match key.lower() {
+                "gtk-application-prefer-dark-theme" => match val.lower() {
+                    "1" | "true" | "yes" => return .Some(true)
+                    "0" | "false" | "no" => return .Some(false)
+                    _ => {}
+                }
+                "gtk-theme-name" => if resolve_gsettings_dark("", val).is_some() { named = .Some(true) }
+                _ => {}
+            }
+        }
+    }
+    named
+}
+
+priv fn from_file(dir: str, file: str, kde: bool) -> Option<bool> needs { std.sys.Fs } {
+    let contents: Option<str> = try std.sys.Fs.read_text(std.path.join(dir, file))
+    settings_dark(contents?, kde)
+}
+
+/// Run once on the appearance worker when the portal gave no colour scheme.
+pub fn read_color_scheme_fallback() -> Option<bool> needs { std.sys.Env, std.sys.Fs, GSettings } {
+    let kde = false
+    let desktops = std.sys.Env.var("XDG_CURRENT_DESKTOP") ?? ""
+    for name in desktops.split(":") { if name.lower() == "kde" { kde = true } }
+    if !kde {
+        let scheme = GSettings.interface("color-scheme")
+        if resolve_gsettings_dark(scheme, GSettings.interface("gtk-theme")) is .Some(dark) { return .Some(dark) }
+    }
+    let dir = std.sys.Env.var("XDG_CONFIG_HOME") ?? ""
+    if dir.is_empty() {
+        let home = std.sys.Env.var("HOME") ?? ""
+        if home.is_empty() { return .None }
+        dir = std.path.join(home, ".config")
+    }
+    if kde && from_file(dir, "kdeglobals", true) is .Some(dark) { return .Some(dark) }
+    for file in ["gtk-4.0/settings.ini", "gtk-3.0/settings.ini"] {
+        if from_file(dir, file, false) is .Some(dark) { return .Some(dark) }
+    }
+    if kde { .None } else { from_file(dir, "kdeglobals", true) }
+}

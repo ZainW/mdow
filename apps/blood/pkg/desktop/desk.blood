@@ -1,0 +1,66 @@
+/// What passes between the app and the desktop.
+namespace desktop
+
+/// Who the app is to the desktop. `id` is the name of its desktop entry, its icon and its name on
+/// the bus.
+pub struct App {
+    pub id: str
+    pub name: str
+}
+
+/// Where the app answers calls: its id as a path, the way desktop entries expect it.
+pub fn App.path(a: App) -> str { "/${a.id.replace(".", "/").replace("-", "_")}" }
+
+pub struct Note {
+    /// What it's about. A later one about the same replaces it, and a click says it.
+    pub request: str
+    pub title: str
+    pub body: str
+}
+
+/// Arguments after argv[0], and the launching process's working directory.
+@derive(Eq, Show)
+pub struct Launch {
+    pub args: Vec<str> = []
+    pub cwd: str = ""
+    pub token: str = ""
+}
+
+pub enum Order {
+    Post(Note)
+    /// Takes down the notification about this.
+    Close(str)
+    /// The count on the app's icon. 0 shows none.
+    Badge(u64)
+    Quit
+}
+
+@derive(Eq, Show)
+pub enum Event {
+    Dark(bool)
+    /// Whether to go without motion.
+    Reduced(bool)
+    /// Where the accessibility bus is, once a screen reader or the like asks apps to join it, or
+    /// none when they needn't any longer.
+    Heard(Option<str>)
+    /// `token` is what the compositor wants before a window may come forward. It can be empty.
+    Clicked { request: str, token: str }
+    /// The app was started again, or asked for by name.
+    Activated(str)
+    OpenArgs(Launch)
+    OpenFiles(Vec<str>)
+}
+
+/// The desktop as the window sees it. Nothing here waits.
+pub service Desk {
+    fn post(note: Note)
+    fn close(request: str)
+    fn badge(count: u64)
+    /// What happened since the last time, in order.
+    fn events() -> Vec<Event>
+}
+
+/// Wakes the window, from any thread, to look at [[Desk.events]]. It must not wait.
+pub shareable service Nudge {
+    fn nudge()
+}

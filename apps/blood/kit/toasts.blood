@@ -1,0 +1,64 @@
+namespace kit
+
+pub struct Toasts {
+    pub text: str = ""
+    /// What it said last, to go out with.
+    priv said: str = ""
+    priv until: u64 = 0
+    priv hidden: Option<u64> = .None
+}
+
+pub fn Toasts.new() -> Toasts { Toasts {} }
+
+@derive(Copy)
+pub enum ToastAct { Page { visible: bool, now: u64 }, Dismiss }
+
+/// A new message replaces the old one. If the window is hidden, its timer starts on return.
+pub fn Toasts.show(mut t: Toasts, text: str, seconds: f64, now: u64) {
+    t.text = text.clone()
+    t.said = text.clone()
+    t.until = now.saturating_add((seconds * 1_000_000_000.0).to_u64())
+    if t.hidden.is_some() { t.hidden = .Some(now) }
+}
+
+pub fn Toasts.due(t: Toasts) -> Option<u64> {
+    if t.text.is_empty() || t.hidden.is_some() { .None } else { .Some(t.until) }
+}
+
+pub fn Toasts.poll(mut t: Toasts, now: u64) -> bool {
+    if t.due() is .Some(at) && now >= at { t.text = ""; return true }
+    false
+}
+
+pub fn Toasts.apply(mut t: Toasts, act: ToastAct) {
+    match act {
+        .Dismiss => t.text = ""
+        .Page { visible: false, now } => if t.hidden.is_none() { t.hidden = .Some(now) }
+        .Page { visible: true, now } => if std.mem.take(mut t.hidden) is .Some(since) {
+            t.until = t.until.saturating_add(now.saturating_sub(since))
+        }
+    }
+}
+
+/// How the toast rises into place and sinks out of it.
+priv const TOAST_RISE: motion.Token = motion.Token { enter: motion.Spring { duration: 0.25, bounce: 0.0 }, exit: motion.Spring { duration: 0.18, bounce: 0.0 } }
+
+/// The toast is inert, centred 28 points from the bottom of the window.
+pub fn toasts<Msg>(mut v: ui.View<Msg>, p: Pal, t: Toasts) {
+    let up = v.spring("toast-up", if t.text.is_empty() { 0.0 } else { 1.0 }, TOAST_RISE)
+    if t.text.is_empty() && !(up > 0.0) { return }
+    let low = 8.0 * (1.0 - up)
+    let layer = v.style(ui.Style { overlay: true, blocks_input: false, opacity: up, offset_y: low })
+    v.col("toast", ui.Box { h: .Fill, align: .Center, justify: .End, pad: ui.Insets { bottom: 28.0 }, style: layer }) { mut v =>
+        let st = v.style(ui.Style {
+            bg: .Some(p.elevated), border: .Some(p.float_line), border_w: 1.0, radius: 8.0 * p.round,
+            shadow_dy: 6.0, shadow_blur: 20.0, shadow_alpha: p.shadow.a, shadow_tint: p.shadow
+        })
+        v.row("toast-text", ui.Box { w: .Hug, pad: ui.Insets.xy(14.0, 8.0), style: st }) { mut v =>
+            // Set where it comes to rest and slid from there, between pixels, as Rune moves words. Set on the
+            // way it would hop from one whole pixel to the next.
+            kit.line_aligned(mut v, "words", if t.text.is_empty() { t.said } else { t.text }, kit.sans(12.5, kit.MEDIUM), p.text, .Hug, .Left, -low)
+            let _ = v.slide_text(0.0, low, 0.0)
+        }
+    }
+}

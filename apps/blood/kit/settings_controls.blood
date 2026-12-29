@@ -1,0 +1,31 @@
+namespace kit
+
+@derive(Copy)
+pub enum StepAct { Press { up: bool, now: u64 }, Release, Single(bool) }
+
+@derive(Copy)
+pub struct Stepper {
+    priv held: Option<bool> = .None
+    priv next: u64 = 0
+}
+
+pub fn Stepper.new() -> Stepper { Stepper {} }
+
+/// Initial step on pointer-down and keyboard activation. `true` means increment.
+pub fn Stepper.apply(mut s: Stepper, act: StepAct) -> Option<bool> {
+    match act {
+        .Press { up, now } => { s.held = .Some(up); s.next = now.saturating_add(400_000_000); .Some(up) }
+        .Release => { s.held = .None; .None }
+        .Single(up) => .Some(up)
+    }
+}
+
+pub fn Stepper.due(s: Stepper) -> Option<u64> { if s.held.is_some() { .Some(s.next) } else { .None } }
+
+pub fn Stepper.poll(mut s: Stepper, now: u64, less: bool, more: bool) -> Option<bool> {
+    let up = s.held ?? return .None
+    if (up && !more) || (!up && !less) { s.held = .None; return .None }
+    if now < s.next { return .None }
+    s.next = now.saturating_add(60_000_000)
+    .Some(up)
+}

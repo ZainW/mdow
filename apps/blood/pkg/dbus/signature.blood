@@ -1,0 +1,82 @@
+/// Type signatures, such as `sa{sv}`: what each code means and where each type ends.
+namespace dbus
+
+/// Arrays inside arrays, and separately structs inside structs, that one signature may have.
+pub const MAX_SIGNATURE_DEPTH: u64 = 32
+
+/// A signature that follows the rules, with where each type that starts in it ends. So a reader
+/// steps over the type of an empty array at once, however long that type is.
+pub struct Shape {
+    priv codes: Vec<u8>
+    /// For each place where a type starts, the place after that type.
+    priv ends: Vec<u8>
+}
+
+/// What a value starts at a multiple of.
+priv fn alignment(code: u8) -> u64 {
+    match code {
+        'y' | 'g' | 'v' => 1
+        'n' | 'q' => 2
+        'b' | 'i' | 'u' | 'h' | 's' | 'o' | 'a' => 4
+        _ => 8
+    }
+}
+
+priv fn is_basic(code: u8) -> bool {
+    match code {
+        'y' | 'b' | 'n' | 'q' | 'i' | 'u' | 'x' | 't' | 'd' | 'h' | 's' | 'o' | 'g' => true
+        _ => false
+    }
+}
+
+/// The end of the type at `at`, after noting it and every type inside it in `ends`.
+priv fn walk(codes: [u8], at: u64, arrays: u64, structs: u64, mut ends: Vec<u8>) -> u64 fails { Bad } {
+    if at >= codes.len() { fail .Signature }
+    let code = codes[at]
+    let end = if is_basic(code) || code == 'v' {
+        at + 1
+    } else if code == 'a' {
+        if arrays == MAX_SIGNATURE_DEPTH { fail .Depth }
+        if at + 1 < codes.len() && codes[at + 1] == '{' {
+            if structs == MAX_SIGNATURE_DEPTH { fail .Depth }
+            if at + 2 >= codes.len() || !is_basic(codes[at + 2]) { fail .Signature }
+            let key = walk(codes, at + 2, arrays + 1, structs + 1, mut ends)?
+            let value = walk(codes, key, arrays + 1, structs + 1, mut ends)?
+            if value >= codes.len() || codes[value] != '}' { fail .Signature }
+            ends[at + 1] = (value + 1).to_u8()
+            value + 1
+        } else {
+            walk(codes, at + 1, arrays + 1, structs, mut ends)?
+        }
+    } else if code == '(' {
+        if structs == MAX_SIGNATURE_DEPTH { fail .Depth }
+        let next = at + 1
+        while next < codes.len() && codes[next] != ')' {
+            next = walk(codes, next, arrays, structs + 1, mut ends)?
+        }
+        if next >= codes.len() || next == at + 1 { fail .Signature }
+        next + 1
+    } else {
+        fail .Signature
+    }
+    ends[at] = end.to_u8()
+    end
+}
+
+/// Reads a signature of any number of types, none included.
+pub fn Shape.of(codes: [u8]) -> Shape fails { Bad } {
+    if codes.len() > MAX_NAME { fail .Signature }
+    let ends: Vec<u8> = [0 for _ in codes]
+    let at: u64 = 0
+    while at < codes.len() { at = walk(codes, at, 0, 0, mut ends)? }
+    Shape { codes: codes.to_vec(), ends }
+}
+
+/// Reads a signature of exactly one type, as a variant has.
+pub fn Shape.single(codes: [u8]) -> Shape fails { Bad } {
+    let shape = Shape.of(codes)?
+    if codes.len() == 0 || shape.ends[0].to_u64() != codes.len() { fail .Signature }
+    shape
+}
+
+pub fn is_signature(text: str) -> bool { (try Shape.of(text)).is_ok() }

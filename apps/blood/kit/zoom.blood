@@ -1,0 +1,325 @@
+namespace kit
+
+pub const IMAGE_ZOOM_KEY: str = "image-preview"
+/// Its Close button, which takes the keyboard when it opens.
+pub const IMAGE_ZOOM_CLOSE: str = "image-preview-close"
+
+@derive(Copy, Eq)
+pub struct ZoomView { pub scale: f32 = 1.0, pub x: f32 = 0.0, pub y: f32 = 0.0 }
+
+/// `viewport` is what a picture shows in once it's larger: the window but for its margins, in its
+/// middle.
+@derive(Copy)
+pub struct ZoomBounds {
+    pub viewport: ui.Size
+    pub fit: ui.Size
+    pub ratio: f32
+}
+
+/// Room over and under the picture, for the controls.
+priv const BAND: f32 = 44.0
+/// The picture's own margin in the viewport when it fits, which it fades out over when it doesn't.
+priv const PAD: f32 = 12.0
+
+pub fn ZoomBounds.measure(window: ui.Size, natural: ui.Size) -> ZoomBounds {
+    let w = std.num.max<f32>(window.w - 2.0 * clamp(window.w * 0.03, 8.0, 36.0), 1.0)
+    let h = std.num.max<f32>(window.h - 2.0 * BAND, 1.0)
+    let ratio = std.num.min<f32>(1.0, std.num.min<f32>(std.num.max<f32>(w - 2.0 * PAD, 1.0) / std.num.max<f32>(1.0, natural.w), std.num.max<f32>(h - 2.0 * PAD, 1.0) / std.num.max<f32>(1.0, natural.h)))
+    ZoomBounds { viewport: ui.Size { w, h }, fit: ui.Size { w: natural.w * ratio, h: natural.h * ratio }, ratio }
+}
+
+/// An eased zoom on its way: where to, how fast it goes now, and the frame it was last moved on,
+/// which is none until the first one that shows it. A frame goes on towards what was `sought`
+/// before it, and takes up a new place to go from there.
+@derive(Copy)
+priv struct ZoomGlide { priv to: ZoomView, priv sought: ZoomView, priv speed: ZoomView, priv at: Option<u64> }
+
+@derive(Copy)
+pub struct ImageZoom {
+    priv shown: ZoomView = ZoomView {}
+    /// Whether a frame has shown the preview: the next one gives its controls their way out.
+    pub came: bool = false
+    priv glide: Option<ZoomGlide> = .None
+    /// How far the drag under way has come.
+    priv grab: Option<(f32, f32)> = .None
+    /// Where the picture was pressed twice: it zooms there once the button comes up.
+    priv twice: Option<(f32, f32)> = .None
+}
+
+pub fn ImageZoom.shown(z: ImageZoom) -> ZoomView { z.shown }
+
+pub fn ImageZoom.new() -> ImageZoom { ImageZoom {} }
+/// Back to fit at once, as another picture opens.
+pub fn ImageZoom.reset(mut z: ImageZoom) { z = ImageZoom { came: z.came } }
+pub fn ImageZoom.gliding(z: ImageZoom) -> bool { z.glide.is_some() }
+
+/// Advances the preview's glide; true if the picture changed. Schedule another frame while
+/// `gliding` remains true.
+pub fn ImageZoom.poll(mut z: ImageZoom, now: u64) -> bool {
+    let glide = z.glide ?? return false
+    let .Some(last) = glide.at else { z.glide = .Some(ZoomGlide { at: .Some(now), ..glide }); return false }
+    let dt = std.num.min<f32>(std.u64.saturating_sub(now, last).to_f32() / 1.0e9, 0.1)
+    let to = glide.sought
+    let (scale, faster) = zoom_spring(z.shown.scale, glide.speed.scale, to.scale, dt)
+    let (x, along) = zoom_spring(z.shown.x, glide.speed.x, to.x, dt)
+    let (y, down) = zoom_spring(z.shown.y, glide.speed.y, to.y, dt)
+    z.shown = ZoomView { scale, x, y }
+    z.glide = if z.shown == glide.to { .None } else { .Some(ZoomGlide { to: glide.to, sought: glide.to, speed: ZoomView { scale: faster, x: along, y: down }, at: .Some(now) }) }
+    true
+}
+
+/// How far a zoom has come after `dt` seconds from `from`, and its speed then, on a spring of
+/// 0.3 s that doesn't pass `to`. The scale and both offsets take the same one, so the place under
+/// the pointer stays there, and a step taken on the way keeps the speed it has.
+priv fn zoom_spring(from: f32, speed: f32, to: f32, dt: f32) -> (f32, f32) {
+    let w = std.f32.TAU / 0.3
+    let away = from - to
+    let e = std.f32.exp(-w * dt)
+    let left = e * ((1.0 + w * dt) * away + dt * speed)
+    let next = e * ((1.0 - w * dt) * speed - w * w * dt * away)
+    let size = std.num.max<f32>(std.num.max<f32>(std.f32.abs(to), std.f32.abs(from)), 1.0)
+    let there = std.f32.abs(left) < std.num.max<f32>(0.005, size * 0.0001) && std.f32.abs(next) < std.num.max<f32>(0.02, size * 0.0004)
+    if there { (to, 0.0) } else { (to + left, next) }
+}
+
+@derive(Copy)
+pub enum ZoomKind {
+    In
+    Out
+    Fit
+    ActualSize
+    /// The second press of a double click, which zooms as its button comes up.
+    Detail { x: f32, y: f32 }
+    WheelZoom { dx: f32, x: f32, y: f32 }
+    Pinch { scale: f32, x: f32, y: f32 }
+    Pan { dx: f32, dy: f32 }
+    Grab
+    Drag { dx: f32, dy: f32 }
+    Release { cancelled: bool }
+    Escape
+    Close
+    Previous
+    Next
+}
+
+@derive(Copy)
+pub struct ZoomAct {
+    pub kind: ZoomKind
+    pub bounds: ZoomBounds
+    pub reduced: bool
+}
+
+@derive(Copy, Eq)
+pub enum ZoomDone { Nothing, Close, Previous, Next }
+
+priv fn zoom_clamp(v: ZoomView, b: ZoomBounds) -> ZoomView {
+    let scale = clamp(v.scale, 1.0, 8.0 / std.num.max<f32>(b.ratio, 0.0001))
+    let mx = std.num.max<f32>(0.0, (b.fit.w * scale - b.viewport.w) / 2.0)
+    let my = std.num.max<f32>(0.0, (b.fit.h * scale - b.viewport.h) / 2.0)
+    ZoomView { scale, x: clamp(v.x, -mx, mx), y: clamp(v.y, -my, my) }
+}
+
+priv fn zoom_at(v: ZoomView, b: ZoomBounds, target: f32, x: f32, y: f32) -> ZoomView {
+    let scale = clamp(target, 1.0, 8.0 / std.num.max<f32>(b.ratio, 0.0001))
+    let factor = scale / v.scale
+    zoom_clamp(ZoomView { scale, x: x - (x - v.x) * factor, y: y - (y - v.y) * factor }, b)
+}
+
+pub fn ImageZoom.apply(mut z: ImageZoom, act: ZoomAct) -> ZoomDone {
+    let b = act.bounds
+    let shown = zoom_clamp(z.shown, b)
+    let target = if z.glide is .Some(g) { zoom_clamp(g.to, b) } else { shown }
+    let next = match act.kind {
+        .Close => return .Close
+        .Previous => return .Previous
+        .Next => return .Next
+        .Escape if target.scale <= 1.0 => return .Close
+        .Escape | .Fit => ZoomView {}
+        .In => zoom_at(target, b, target.scale * 1.41421356, 0.0, 0.0)
+        .Out => zoom_at(target, b, target.scale / 1.41421356, 0.0, 0.0)
+        .ActualSize => zoom_at(target, b, 1.0 / b.ratio, 0.0, 0.0)
+        .Detail { x, y } => { z.twice = .Some((x, y)); return .Nothing }
+        .Release { cancelled } => {
+            z.grab = .None
+            let twice = std.mem.replace(mut z.twice, .None)
+            let .Some((x, y)) = twice else { return .Nothing }
+            if cancelled { return .Nothing }
+            let actual = 1.0 / b.ratio
+            if target.scale > 1.0 { ZoomView {} } else { zoom_at(target, b, if actual >= 1.5 { actual } else { 2.0 }, x, y) }
+        }
+        .WheelZoom { dx, x, y } => zoom_at(shown, b, shown.scale * std.f32.exp(-clamp(dx, -30.0, 30.0) / 100.0), x, y)
+        // As far for one event as the wheel goes.
+        .Pinch { scale, x, y } => zoom_at(shown, b, shown.scale * clamp(scale, std.f32.exp(-0.3), std.f32.exp(0.3)), x, y)
+        .Pan { dx, dy } => zoom_clamp(ZoomView { x: shown.x + dx, y: shown.y + dy, ..shown }, b)
+        // A press leaves a glide on its way; it's the hand moving that takes over from it.
+        .Grab => { z.grab = .Some((0.0, 0.0)); return .Nothing }
+        // By how far the hand came since the last move, so at an edge it turns as the hand does.
+        .Drag { dx, dy } => {
+            let (x, y) = z.grab ?? return .Nothing
+            z.grab = .Some((dx, dy))
+            zoom_clamp(ZoomView { x: shown.x + dx - x, y: shown.y + dy - y, ..shown }, b)
+        }
+    }
+    if act.reduced || act.kind is .Pan { .. } | .Drag { .. } | .WheelZoom { .. } | .Pinch { .. } {
+        z.shown = next
+        z.glide = .None
+    } else if z.glide is .Some(g) {
+        z.glide = .Some(ZoomGlide { to: next, ..g })
+    } else if next != shown {
+        z.shown = shown
+        z.glide = .Some(ZoomGlide { to: next, sought: next, speed: ZoomView { scale: 0.0, x: 0.0, y: 0.0 }, at: .None })
+    }
+    .Nothing
+}
+
+/// How a picture flies into the preview, and how the page and the controls fade.
+priv const FLIGHT: motion.Spring = motion.Spring { duration: 0.3, bounce: 0.0 }
+priv const FADE: motion.Token = motion.SETTLE
+
+/// What the page fades behind while `image_preview` is `open`. Install it first in the root stack
+/// and leave it there: a picture flying back to its place in the page is drawn over it, where the
+/// preview's own box would fade out over the picture.
+pub fn image_backdrop<Msg>(mut v: ui.View<Msg>, p: kit.Pal, open: bool) {
+    let opacity: f32 = if open { 1.0 } else { 0.0 }
+    let scrim = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(kit.on(p.paper, 0.96, p.text)), opacity, transition: .Curve(if open { FADE.enter } else { FADE.exit }) })
+    v.rect("image-backdrop", ui.Box { w: .Fill, h: .Fill, style: scrim })
+    v.decorative()
+}
+
+/// What `e` does to the picture. The bands over and under the picture's viewport are not its.
+priv fn zoom_input(e: ui.InputEvent, vp: ui.Size, b: ZoomBounds) -> Option<ZoomKind> {
+    // Only what took a press hears of its end, and that's a double click's.
+    if e.kind is .Up { button: .Left } { return .Some(.Release { cancelled: false }) }
+    if e.kind is .Cancel { return .Some(.Release { cancelled: true }) }
+    let x = e.rect.x + e.x - vp.w / 2.0
+    let y = e.rect.y + e.y - vp.h / 2.0
+    if std.f32.abs(x) > b.viewport.w / 2.0 || std.f32.abs(y) > b.viewport.h / 2.0 { return .None }
+    match e.kind {
+        .Down { button: .Left, clicks: 2 } => .Some(.Detail { x, y })
+        .Wheel { dx, dy, .. } => .Some(if e.mods.cmd || e.mods.ctrl { .WheelZoom { dx: dy, x, y } } else { .Pan { dx: -dx, dy: -dy } })
+        .Pinch { scale } => .Some(.Pinch { scale, x, y })
+        _ => .None
+    }
+}
+
+/// Draws the full-window overlay. Install it last in the root stack and focus
+/// `IMAGE_ZOOM_CLOSE` when opening; the app handles `Close`, `Previous`, and `Next`.
+pub fn image_preview<Msg: std.Clone>(mut v: ui.View<Msg>, p: kit.Pal, photo_key: str, label: str, image: ui.ImageId,
+    natural: ui.Size, z: ImageZoom, reduced: bool, tips: kit.Tips, tell: |move kit.TipAct| -> Msg, wrap: ZoomAct -> Msg) {
+    let vp = ui.Size { w: v.width(), h: v.height() }
+    let b = ZoomBounds.measure(vp, natural)
+    let shown = zoom_clamp(z.shown, b)
+    let style = v.style(ui.Style { overlay: true, clip_children: true })
+    let act = ZoomAct { kind: .Close, bounds: b, reduced }
+    v.stack(IMAGE_ZOOM_KEY, ui.Box { h: .Fill, style }) { mut v =>
+        v.describe_dialog()
+        v.traits(ui.MODAL)
+        v.name(label)
+        v.key(.Escape, ui.Mods {}, wrap(ZoomAct { kind: .Escape, ..act }))
+        v.key(.Left, ui.Mods {}, wrap(ZoomAct { kind: .Previous, ..act }))
+        v.key(.Right, ui.Mods {}, wrap(ZoomAct { kind: .Next, ..act }))
+        v.key(.Char { ch: '0' }, ui.Mods {}, wrap(ZoomAct { kind: .Fit, ..act }))
+        v.key(.Char { ch: '0' }, ui.Mods { cmd: true }, wrap(ZoomAct { kind: .Fit, ..act }))
+        v.key(.Char { ch: '=' }, ui.Mods { cmd: true }, wrap(ZoomAct { kind: .In, ..act }))
+        v.key(.Char { ch: '-' }, ui.Mods { cmd: true }, wrap(ZoomAct { kind: .Out, ..act }))
+        v.rect("backdrop", ui.Box { w: .Fill, h: .Fill })
+        v.on_click(wrap(act))
+        // Beside the picture the wheel and a pinch are the picture's too, but a press closes.
+        v.on_input { move e =>
+            if e.kind is .Down { .. } { return .Pass }
+            if zoom_input(e, vp, b) is .Some(kind) { .Send(wrap(ZoomAct { kind, ..act })) } else { .Pass }
+        }
+        v.decorative()
+        let w = b.fit.w * shown.scale
+        let h = b.fit.h * shown.scale
+        let (x, y) = ((b.viewport.w - w) / 2.0 + shown.x, (b.viewport.h - h) / 2.0 + shown.y)
+        let photo = v.style(ui.Style { offset_x: x, offset_y: y })
+        // What flies out of the page is the picture itself and the line round it (tagged
+        // `photo_key` and `"$photo_key-edge"` there): each takes the other's size on the way.
+        let round = 6.0 * p.round * shown.scale
+        // With less motion it stays where it is and fades in over the page, once.
+        let still = ui.Style { fade_enter: !z.came, fade_exit: true, transition: .Curve(if z.came { motion.SNAP.exit } else { motion.SNAP.enter }) }
+        let fly = v.style(if reduced { ui.Style { radius: round, ..still } } else { ui.Style { radius: round, transition: .Curve(FLIGHT) } })
+        let zoomed = shown.scale > 1.0
+        let body = v.style(ui.Style { offset_x: (vp.w - b.viewport.w) / 2.0, offset_y: BAND, clip_children: zoomed })
+        v.stack("image-preview-body", ui.Box { w: .Fixed(b.viewport.w), h: .Fixed(b.viewport.h), style: body }) { mut v =>
+            v.stack(photo_key, ui.Box { w: .Fixed(w), h: .Fixed(h), style: photo }) { mut v =>
+                v.on_drag { d =>
+                    let kind: ZoomKind = match d.kind {
+                        .Start => .Grab
+                        .Move => .Drag { dx: d.dx, dy: d.dy }
+                        .End => .Release { cancelled: false }
+                        .Cancel => .Release { cancelled: true }
+                    }
+                    .Some(wrap(ZoomAct { kind, ..act }))
+                }
+                v.image_styled("photo", ui.Size { w, h }, image, fly)
+                if !reduced { v.shared_above(photo_key) }
+                let edge = v.style(ui.Style { radius: round, border_w: 1.0, border: .Some(kit.picture_edge(p.dark, p.paper)), ..if reduced { still } else { ui.Style { transition: .Curve(FLIGHT) } } })
+                v.rect("edge", ui.Box { w: .Fill, h: .Fill, style: edge })
+                if !reduced { v.shared_above("$photo_key-edge") }
+                v.decorative()
+            }
+            v.on_input { move e => if zoom_input(e, vp, b) is .Some(kind) { .Send(wrap(ZoomAct { kind, ..act })) } else { .Pass } }
+            if zoomed { cut_softly(mut v, p.paper, ui.Rect.new(x, y, w, h), b.viewport) }
+        }
+        v.col("controls-slot", ui.Box { h: .Fill, justify: .End, align: .Center, pad: ui.Insets { bottom: PAD } }) { mut v =>
+            let bar = v.style(ui.Style { bg: .Some(p.well), overlay: false, fade_enter: true, fade_exit: true, transition: .Curve(if z.came { FADE.exit } else { FADE.enter }), ..kit.floating(p, 8.0) })
+            v.row("image-preview-controls", ui.Box { w: .Fixed(BAR), h: .Fixed(32.0), pad: ui.Insets.all(2.0), gap: 2.0, align: .Center, style: bar }) { mut v =>
+                kit.floating_ring(mut v, p, BAR, 32.0, 8.0)
+                bar_button(mut v, p, "image-preview-zoom-out", "Zoom out", kit.glyphs.DASH, wrap(ZoomAct { kind: .Out, ..act }))
+                let pc = std.f32.round(shown.scale * b.ratio * 100.0).to_u32()
+                let level = v.style(kit.Skin { fill: ui.Color.clear(), hover: p.hover, press: p.selected, ink: p.secondary }.style(4.0 * p.round, true))
+                v.row("image-preview-zoom-level", ui.Box { w: .Fixed(68.0), h: .Fixed(24.0), align: .Center, justify: .Center, style: level }) { mut v =>
+                    kit.press(mut v, wrap(ZoomAct { kind: .Fit, ..act }), "Zoom to fit", 0u8, "")
+                    kit.label(mut v, "level", "$pc%", kit.sans(13.0, kit.REGULAR).tabular(), p.secondary)
+                }
+                let none: Vec<str> = []
+                kit.tip(mut v, tips, "Zoom to fit", none, tell)
+                bar_button(mut v, p, "image-preview-zoom-in", "Zoom in", kit.glyphs.PLUS, wrap(ZoomAct { kind: .In, ..act }))
+                // A line with two points on either side of it.
+                v.stack("image-preview-divider", ui.Box { w: .Fixed(5.0), h: .Fixed(16.0) }) { mut v =>
+                    v.decorative()
+                    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(2.0, 0.0, 1.0, 16.0), fill: p.line })
+                }
+                bar_button(mut v, p, IMAGE_ZOOM_CLOSE, "Close", kit.glyphs.CLOSE, wrap(act))
+            }
+            v.on_input { move ev => if ev.kind is .Down { .. } { .Take } else { .Pass } }
+        }
+    }
+}
+
+/// A picture at `at` goes on past the sides of `view`: it fades into `paper` there.
+priv fn cut_softly<Msg>(mut v: ui.View<Msg>, paper: ui.Color, at: ui.Rect, view: ui.Size) {
+    let x = std.num.max<f32>(at.x, 0.0)
+    let y = std.num.max<f32>(at.y, 0.0)
+    let w = std.num.min<f32>(at.x + at.w, view.w) - x
+    let h = std.num.min<f32>(at.y + at.h, view.h) - y
+    if at.x < PAD { soft_side(mut v, "left", paper, ui.Rect.new(0.0, y, PAD, h), false, false) }
+    if at.x + at.w > view.w - PAD { soft_side(mut v, "right", paper, ui.Rect.new(view.w - PAD, y, PAD, h), false, true) }
+    if at.y < PAD { soft_side(mut v, "top", paper, ui.Rect.new(x, 0.0, w, PAD), true, false) }
+    if at.y + at.h > view.h - PAD { soft_side(mut v, "foot", paper, ui.Rect.new(x, view.h - PAD, w, PAD), true, true) }
+}
+
+/// `paper` coming up over `r`, towards its left or top, or its right or foot when it's the `last`.
+priv fn soft_side<Msg>(mut v: ui.View<Msg>, key: str, paper: ui.Color, r: ui.Rect, vertical: bool, last: bool) {
+    let clear = kit.alpha(paper, 0.0)
+    let st = v.style(ui.Style {
+        offset_x: r.x, offset_y: r.y, bg: .Some(paper), blocks_input: false
+        gradient: .Some(ui.Gradient { from: if last { clear } else { paper }, to: if last { paper } else { clear }, vertical })
+    })
+    v.rect(key, ui.Box { w: .Fixed(r.w), h: .Fixed(r.h), style: st })
+    v.decorative()
+}
+
+/// The bar's width: three buttons, the level, the divider, four gaps and the padding.
+priv const BAR: f32 = 3.0 * 28.0 + 68.0 + 5.0 + 4.0 * 2.0 + 4.0
+
+/// A button of the bar: rune-kit's ghost `IconButton`.
+priv fn bar_button<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, label: str, glyph: kit.Icon, move msg: Msg) {
+    let st = v.style(kit.Skin { fill: ui.Color.clear(), hover: p.hover, press: p.selected, ink: p.text }.style(6.0 * p.round, true))
+    v.row(key, ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), align: .Center, justify: .Center, style: st }) { mut v =>
+        kit.press(mut v, move msg, label, 0u8, "")
+        kit.icon(mut v, "icon", glyph, 15.0, p.text)
+    }
+}

@@ -1,0 +1,524 @@
+/// A window's chat with an agent, checked over every order in which its messages may arrive.
+///
+/// The code here is the real one: `Companion` for the window, `Actor` for its task and
+/// `acp.Client` for the agent's pipes. Only the agent, the queues between the three and the hub
+/// that passes jobs on are written for this. Each state holds the three as they are, and two states
+/// are the same when `S.key` writes them the same.
+///
+/// Proved for two questions to Claude, where the reader stops as often as they like, or starts over
+/// once, or leaves, or the agent dies, at any moment: the agent writes only what the reader
+/// accepted; nothing of one question's reply shows under another's; no question of the agent's is
+/// answered twice, and each is answered in the end unless the agent has died; a reply ends, or waits
+/// for the reader. Any two of those together were proved by hand (`may: "Halt Leave"`, the largest,
+/// has 132,061 states); all four at once are too many.
+/// Not covered: what an agent says beyond a word, an edit and the end; starting an agent, which
+/// here answers at once; models and efforts; OpenCode, Codex and Cursor, which have plain tests.
+namespace companion.service
+
+@derive(Copy, Eq, Hash, Show)
+priv enum Act {
+    // The reader
+    Ask, Accept, Decline, Halt, Fresh, Leave
+    // What's passed on: a job to the actor by the hub, one by the actor itself, a word to the window,
+    // a job to the agent's client, a line to the agent, and an answer back to the actor
+    Pass, Work, Land, Pipe, Hear
+    // The agent
+    Speak, Propose, End, Crash
+    Rest
+}
+
+@derive(Copy, Eq)
+priv enum Slip {
+    None
+    /// The window takes what's said of a chat that's over.
+    AnyEpoch
+    /// A stopped prompt is forgotten though the agent is still at it.
+    Unowed
+    /// The agent isn't told that an edit was declined.
+    Unanswered
+    /// An agent that's gone when it's asked leaves the reply waiting.
+    SilentExit
+    /// A declined edit is allowed.
+    Yes
+    /// An answer goes out again.
+    Again
+}
+
+/// A question the agent is at.
+@derive(Eq, Show)
+priv struct Run {
+    /// "1" or "2", which is what the reader typed too.
+    tag: str
+    spoke: bool = false
+    proposed: bool = false
+    waits: bool = false
+    cancelled: bool = false
+}
+
+priv struct S {
+    c: companion.Companion
+    a: Actor
+    client: Option<companion.acp.Client> = .None
+    /// The hub's: the window's epoch, the chats it knows, and the number of the last.
+    epoch: u64 = 0
+    chats: Vec<u64> = []
+    /// The keys whose agent process is running.
+    alive: Vec<u64> = []
+    next: u64 = 0
+    orders: Vec<companion.Job> = []
+    inbox: Vec<Cmd> = []
+    said: Vec<companion.Landed> = []
+    asked: Vec<companion.acp.Job> = []
+    lines: Vec<str> = []
+    heard: Vec<companion.acp.Landed> = []
+    runs: Vec<Run> = []
+    /// Edits the agent waits to hear about, those the reader accepted, and those it wrote.
+    open: Vec<str> = []
+    accepted: Vec<str> = []
+    written: Vec<str> = []
+    /// It heard an answer to nothing it had asked.
+    odd: bool = false
+    sent: u64 = 0
+    fresh: bool = false
+    crashed: bool = false
+    left: bool = false
+    gone: bool = false
+    key: str = ""
+}
+
+priv fn landed_key(l: companion.acp.Landed) -> str {
+    match l {
+        .Reply { key, ticket, result } => "r$key/$ticket/${if result is .Ok(v) { v.encode() } else { "!" }}"
+        .Event { key, turn, event: .Update(v) } => "u$key/$turn/${v.encode()}"
+        .Event { key, turn, event: .Permission { id, .. } } => "p$key/$turn/${id.encode()}"
+        .Exited(key) => "x$key"
+    }
+}
+
+priv fn job_key(j: companion.Job) -> str {
+    match j {
+        .Send { text, epoch, .. } => "send$text/$epoch"
+        .Stop(e) => "stop$e"
+        .NewChat(e) => "new$e"
+        .Review { permission_id, decision, .. } => "review$permission_id/$decision"
+        .Close => "close"
+        _ => "other"
+    }
+}
+
+priv fn said_key(l: companion.Landed) -> str {
+    match l {
+        .Chat { epoch, reply: .Update(u) } => "$epoch/$u"
+        .Chat { epoch, reply: .Error(e) } => "$epoch/!$e"
+        .Chat { epoch, reply: .ReviewFailed { tool_call_id, permission_id } } => "$epoch/f$tool_call_id/$permission_id"
+        _ => "other"
+    }
+}
+
+/// Everything that anything here acts on. Times aren't in it.
+priv fn S.write_key(mut s: S) {
+    let k = ""
+    // What can't be read from here is found by asking a copy.
+    let probe = s.c.conversation.clone()
+    probe.append_user_message("")
+    k.push("${s.c.epoch} ${s.c.conversation.streaming} ${s.c.conversation.error} ${s.c.conversation.warnings.len()} ${probe.messages[probe.messages.len() - 1].id};")
+    for m in s.c.conversation.messages { k.push("${m.role} ${m.id} ${m.status} ${m.parts};") }
+    let turn = if s.a.turn is .Some(t) { t.message_id.clone() } else { "" }
+    let ids = s.a.ids
+    k.push("| $turn ${s.a.ticket} ${s.a.prompt} ${s.a.epoch} ${ids.new_id("")}")
+    if s.a.acp is .Some(x) {
+        let t = x.translator.clone()
+        let calls = [t.translate(companion.acp.obj([("sessionUpdate", .Str("tool_call_update")), ("toolCallId", .Str(id.clone()))])) for id in "e1 e2".split(" ")]
+        k.push(" ${x.key} ${[r.id.clone() for r in x.reviews]} $calls")
+    }
+    k.push("| ${s.epoch} ${s.chats} ${s.next} |")
+    if s.client is .Some(c) {
+        let turn = if c.claude.turn is .Some(t) { "${t.key}/${t.ticket}" } else { "" }
+        k.push("${c.sessions.keys()} ${c.next} ${[a.id.encode() for a in c.asks]} $turn ${c.claude.number} ${c.claude.cancelled} ${c.claude.stale} ${c.claude.asked.keys()}")
+    }
+    for j in s.orders { k.push("${job_key(j)},") }
+    k.push("|")
+    for i in s.inbox { k.push("${match i { .Job(j) => job_key(j), .Agent(l) => landed_key(l), _ => "other" }},") }
+    k.push("|")
+    for l in s.said { k.push("${said_key(l)},") }
+    k.push("|")
+    for j in s.asked {
+        k.push(match j {
+            .Open { key, .. } => "open$key,"
+            .Request { key, ticket, .. } => "ask$key/$ticket,"
+            .Respond { key, id, allow, .. } => "answer$key/${id.encode()}/$allow,"
+            .Cancel(key) => "cancel$key,"
+            .Close(key) => "close$key,"
+            .StopAll => "stop,"
+        })
+    }
+    k.push("| ${s.lines} |")
+    for l in s.heard { k.push("${landed_key(l)},") }
+    k.push("| ${s.runs} ${s.open} ${s.accepted} ${s.written} ${s.odd} ${s.sent} ${s.fresh} ${s.crashed} ${s.left} ${s.gone}")
+    s.key = move k
+}
+
+impl std.Eq for S { fn eq(a: Self, b: Self) -> bool { a.key == b.key } }
+impl std.Hash for S { fn hash(s: Self) -> u64 { std.Hash.hash(s.key) } }
+
+priv struct Chat { slip: Slip = .None, may: str = "all" }
+
+priv const ABOUT: companion.Context = companion.Context { folder: .Some("/docs") }
+
+priv fn settings() -> data.prefs.Prefs {
+    let prefs = data.prefs.Prefs { companion_agent: "claude" }
+    prefs.companion_agent_commands.insert("claude", "/bin/claude")
+    prefs
+}
+
+/// Nothing on disk but the agent's program.
+priv layer OneProgram: std.sys.Fs needs { std.sys.Fs } {
+    fn stat_follow_os(path: std.path.OsPath) -> std.sys.Stat fails { std.sys.IoError } {
+        if path.display_safe() != "/bin/claude" { return std.sys.Fs.stat_follow_os(path)? }
+        std.sys.Stat { kind: .File, len: 1, modified: std.time.Timestamp { ns: 0 }, inode: 1, mode: 0o755 }
+    }
+    ..
+}
+
+/// No server here.
+priv layer Nobody: companion.client.Transport {
+    fn send(_url: str, _authorization: str, _request: companion.client.Request) -> (u16, Vec<u8>) fails { companion.types.Failed } {
+        fail companion.types.Failed { message: "nobody" }
+    }
+}
+
+/// One turn of the actor's loop, with an agent that starts at once.
+priv fn S.act(mut s: S, move cmd: Cmd) needs { std.sys.Fs } {
+    let w = World.new("/notion")
+    provide { OneProgram, std.sys.Env.Empty, std.sys.Clock.Fixed, std.sys.Process.Test, std.tasks.Tasks.Deterministic, Nobody } {
+        let ears = Ears { inbox: std.sync.Channel.unbounded<Cmd>(), listen: std.sync.Channel.unbounded<Listen>() }
+        w.dirs.with { mut d => d = .Some([]) }
+        w.runtime.with { mut r =>
+            r.seats.push(Seat { id: 1, window: 1, epoch: s.epoch })
+            r.next = s.next
+            for key in s.chats { r.chats.insert(key, 1) }
+        }
+        w.alive.with { mut a => for key in s.alive { let _ = a.insert(key) } }
+        let hello = companion.acp.obj([("sessionId", .Str("s${s.next + 1}"))])
+        let _ = ears.inbox.send(.Agent(.Reply { key: s.next + 1, ticket: s.a.ticket + 1, result: .Ok(hello) }))
+        if cmd is .Shutdown {
+            Actor.leave(mut s.a, w, ears)
+            s.gone = true
+        } else { Actor.handle(mut s.a, w, ears, move cmd) }
+        w.runtime.with { mut r =>
+            s.next = r.next
+            s.chats = r.chats.keys()
+            s.chats.sort()
+        }
+        s.alive = w.alive.with { mut a => a.items() }
+        let mail: Vec<Mail> = []
+        let _ = w.mail.drain(mut mail)
+        for m in move mail { if m is .Say(_, .Chat { epoch, reply }) { s.said.push(.Chat { epoch, reply: reply.clone() }) } }
+        let _ = w.asked.drain(mut s.asked)
+        let Ears { inbox, listen } = move ears
+        inbox.release()
+        listen.release()
+    }
+    World.release(move w)
+}
+
+/// What the client made of something: lines for the agent, and answers for the actor.
+priv fn S.take(mut s: S, mut client: companion.acp.Client, move out: companion.acp.Output) {
+    provide { std.sys.Fs.Empty } {
+        let checks = std.mem.take(mut out.checks)
+        for check in checks { client.inspect(check, mut out) }
+    }
+    let companion.acp.Output { lines, landed, .. } = move out
+    s.lines.append_move(lines)
+    s.heard.append_move(landed)
+}
+
+/// The agent's process is over, and with it whatever it waited for.
+priv fn S.end(mut s: S, move client: companion.acp.Client) {
+    for key in client.sessions.keys() { s.alive.retain { k => k != key } }
+    let companion.acp.Output { landed, .. } = client.exit("")
+    s.heard.append_move(landed)
+    s.runs.clear()
+    s.lines.clear()
+    s.open.clear()
+}
+
+/// `acp.handle`, for one Claude.
+priv fn S.pipe(mut s: S, move job: companion.acp.Job, slip: Slip) {
+    let client = s.client.take()
+    if job is .Open { key, .. } {
+        let c = companion.acp.Client { agent: .Claude, ready: true }
+        c.claude.id = "s$key"
+        c.claude.key = key
+        c.claude.directory = "/docs"
+        c.sessions.insert(key, "s$key")
+        s.client = .Some(c)
+        s.alive.push(key)
+        return
+    }
+    let .Some(c) = client else {
+        if job is .Request { key, ticket, .. } { s.heard.push(.Reply { key, ticket, result: .Err("The agent stopped.") }) }
+        return
+    }
+    let out = companion.acp.Output {}
+    let over = false
+    match move job {
+        .Request { key, ticket, method, params } => c.request(.{ to: .{ key, ticket }, method, params }, mut out)
+        .Respond { id, allow, .. } => if allow || slip != .Unanswered {
+            let before = c.clone()
+            c.settle(id, allow || slip == .Yes, mut out)
+            if slip == .Again { before.settle(id, allow, mut out) }
+        }
+        .Cancel(key) => c.cancel(key, false, mut out)
+        .Close(key) => {
+            c.cancel(key, true, mut out)
+            over = true
+        }
+        _ => over = true
+    }
+    s.take(mut c, move out)
+    if over { s.end(move c) } else { s.client = .Some(c) }
+}
+
+/// The agent says something.
+priv fn S.speak(mut s: S, line: str, slip: Slip) {
+    let .Some(c) = s.client.take() else { return }
+    // The client could forget that its last turn was stopped.
+    if slip == .Unowed { c.claude.stale = 0 }
+    let out = c.line(line)
+    s.take(mut c, move out)
+    s.client = .Some(c)
+}
+
+priv fn S.hear(mut s: S, line: str) {
+    let v = std.json.Value.parse(line) ?? return
+    if companion.json.word(v, "type") == "user" {
+        s.runs.push(Run { tag: companion.json.word(companion.acp.field(v, "message"), "content") })
+    } else if companion.json.word(v, "type") == "control_request" {
+        if !s.runs.is_empty() { s.runs[0].cancelled = true }
+    } else {
+        let r = companion.acp.field(v, "response")
+        let tag = companion.json.word(r, "request_id")
+        let .Some(i) = s.open.find_index({ o => o == tag }) else { s.odd = true; return }
+        let _ = try s.open.remove(i)
+        if s.runs.is_empty() || s.runs[0].tag != tag { return }
+        s.runs[0].waits = false
+        if companion.json.word(companion.acp.field(r, "response"), "behavior") != "allow" { return }
+        s.written.push(tag.clone())
+        s.speak("{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"e$tag\",\"content\":\"ok\"}]}}", .None)
+    }
+}
+
+/// What the reader does is taken off the window as its loop would.
+priv fn S.pushed(mut s: S) {
+    for j in std.mem.take(mut s.c.jobs) { if !(j is .Hello) { s.orders.push(j.clone()) } }
+}
+
+priv fn first<T>(mut from: Vec<T>) -> Option<T> { if from.is_empty() { .None } else { (try from.remove(0)).ok() } }
+
+priv fn Chat.go(m: Chat, mut s: S, a: Act) -> bool {
+    let live = !s.runs.is_empty() && s.client.is_some()
+    if a is .Halt | .Fresh | .Leave | .Crash && m.may != "all" && !m.may.contains("$a".replace("Act.", "")) { return false }
+    match a {
+        .Ask => {
+            if s.left || s.sent == 2 || s.c.conversation.streaming { return false }
+            s.sent += 1
+            s.c.send(settings(), "${s.sent}", ABOUT, 0.0)
+            s.pushed()
+        }
+        .Accept | .Decline => {
+            let .Some(change) = s.c.conversation.pending_change() else { return false }
+            if s.left { return false }
+            if a is .Accept { s.accepted.push(change.tool_call_id[1..].clone()) }
+            s.c.review(change.permission_id ?? "", if a is .Accept { .Approve } else { .Reject })
+            s.pushed()
+        }
+        .Halt => {
+            if s.left || !s.c.conversation.streaming { return false }
+            s.c.stop()
+            s.pushed()
+        }
+        .Fresh => {
+            if s.left || s.fresh || s.sent == 0 { return false }
+            s.fresh = true
+            s.c.new_chat(settings())
+            s.pushed()
+        }
+        .Leave => {
+            if s.left || s.sent == 0 { return false }
+            s.left = true
+            s.c.shutdown()
+            s.pushed()
+        }
+        .Pass => {
+            let .Some(job) = first(mut s.orders) else { return false }
+            match job {
+                .Stop(e) | .NewChat(e) => { s.epoch = e; s.inbox.push(.Job(job)) }
+                .Close => { s.epoch = 99; s.inbox.push(.Shutdown); s.asked.push(.StopAll) }
+                _ => s.inbox.push(.Job(job))
+            }
+        }
+        .Work => {
+            let .Some(cmd) = first(mut s.inbox) else { return false }
+            if s.gone { return true }
+            let gone = cmd is .Agent(.Exited(_))
+            let prompt = s.a.prompt
+            provide { std.sys.Fs.Empty } { s.act(move cmd) }
+            if m.slip == .SilentExit && gone && prompt.is_some() { s.said.clear() }
+        }
+        .Land => {
+            let .Some(l) = first(mut s.said) else { return false }
+            if m.slip == .AnyEpoch && l is .Chat { reply, .. } { s.c.land(.Chat { epoch: s.c.epoch, reply: reply.clone() }) }
+            else { s.c.land(l) }
+            let _ = s.c.poll(0.0)
+            s.c.said.clear()
+        }
+        .Pipe => {
+            let .Some(job) = first(mut s.asked) else { return false }
+            s.pipe(move job, m.slip)
+        }
+        .Hear => {
+            let .Some(line) = first(mut s.lines) else { return false }
+            s.hear(line)
+        }
+        .Speak => {
+            if !live || s.runs[0].spoke || s.runs[0].waits { return false }
+            s.runs[0].spoke = true
+            s.speak("{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"${s.runs[0].tag}\"}}}", m.slip)
+        }
+        .Propose => {
+            if !live || s.runs[0].proposed { return false }
+            let tag = s.runs[0].tag.clone()
+            s.runs[0].proposed = true
+            s.runs[0].waits = true
+            s.open.push(tag.clone())
+            s.speak("{\"type\":\"control_request\",\"request_id\":\"$tag\",\"request\":{\"subtype\":\"can_use_tool\",\"tool_name\":\"Write\",\"tool_use_id\":\"e$tag\",\"input\":{\"file_path\":\"/docs/a.md\",\"content\":\"new\"}}}", m.slip)
+        }
+        .End => {
+            if !live || (s.runs[0].waits && !s.runs[0].cancelled) { return false }
+            let _ = try s.runs.remove(0)
+            s.speak("{\"type\":\"result\",\"subtype\":\"success\",\"stop_reason\":\"end_turn\"}", m.slip)
+        }
+        .Crash => {
+            if s.crashed { return false }
+            let .Some(c) = s.client.take() else { return false }
+            s.crashed = true
+            s.end(move c)
+        }
+        .Rest => {}
+    }
+    true
+}
+
+/// Passes on what the client heard, and leaves out what nobody will act on: words for a chat that's
+/// over, and for a window whose reader has moved on. Neither can come to matter again.
+priv fn S.settle(mut s: S, slip: Slip) {
+    for l in std.mem.take(mut s.heard) {
+        let key = match l { .Reply { key, .. } => key, .Event { key, .. } => key, .Exited(key) => key }
+        if s.chats.contains(key) { s.inbox.push(.Agent(l.clone())) }
+    }
+    let next = s.next
+    let chat: u64 = if s.a.acp is .Some(x) { x.key } else { 0 }
+    s.inbox.retain { c => !(c is .Agent(.Event { key, .. }) && key <= next && chat != key) && !(c is .Agent(.Exited(key)) && key <= next && chat != key) }
+    if slip != .AnyEpoch {
+        let epoch = s.c.epoch
+        s.said.retain { l => l is .Chat { epoch: e, .. } && e >= epoch }
+    }
+    if s.gone { s.inbox.clear() }
+}
+
+impl verify.Model<S, Act> for Chat {
+    fn init(_m: Self, mut out: Vec<S>) {
+        let s = S { c: companion.Companion.new(settings()), a: Actor { id: 1, window: 1 } }
+        s.c.jobs.clear()
+        s.write_key()
+        out.push(s)
+    }
+    fn actions(m: Self, s: S, mut out: Vec<Act>) {
+        for a in [Act.Ask, .Accept, .Decline, .Halt, .Fresh, .Leave, .Pass, .Work, .Land, .Pipe, .Hear, .Speak, .Propose, .End, .Crash] {
+            let n = s.clone()
+            if m.go(mut n, a) { out.push(a) }
+        }
+        out.push(.Rest)
+    }
+    fn step(m: Self, s: S, a: Act) -> Option<S> {
+        let n = s.clone()
+        if !m.go(mut n, a) { return .None }
+        n.settle(m.slip)
+        n.write_key()
+        .Some(n)
+    }
+    fn check(_m: Self, s: S, mut broken: Vec<verify.FailureId>) {
+        if s.written.any({ w => !s.accepted.contains(w) }) { broken.push(verify.FailureId.invariant("write", .Custom("unasked"))) }
+        if s.odd { broken.push(verify.FailureId.invariant("answer", .Custom("twice"))) }
+        let tag = ""
+        for m in s.c.conversation.messages {
+            if m.role == .User { tag = m.content.clone(); continue }
+            for p in m.parts {
+                let ours = match p { .Text(t) => t == tag, .Change(c) => c.tool_call_id == "e$tag", _ => true }
+                if !ours { broken.push(verify.FailureId.invariant("reply", .Custom("strayed"))); return }
+            }
+        }
+    }
+}
+
+impl verify.Named<Act> for Chat { fn action_name(_m: Self, a: Act) -> str { "$a" } }
+
+@derive(Copy, Eq, Hash)
+priv enum Is { Settled, Answered }
+
+impl verify.Temporal<S, Act, Is, Act> for Chat {
+    fn holds(_m: Self, p: Is, s: S) -> bool {
+        let asks = s.c.conversation.pending_change().is_some()
+        match p {
+            .Settled => !s.c.conversation.streaming || asks
+            .Answered => s.open.is_empty() || asks
+        }
+    }
+    /// What's passed on arrives, and an agent that waits for nothing ends its reply.
+    fn law(_m: Self, a: Act) -> Option<Act> {
+        if a is .Pass | .Work | .Land | .Pipe | .Hear | .End { .Some(a) } else { .None }
+    }
+    fn law_bit(_m: Self, law: Act) -> u8 {
+        match law { .Pass => 0, .Work => 1, .Land => 2, .Pipe => 3, .Hear => 4, _ => 5 }
+    }
+    fn properties(_m: Self, mut props: Vec<verify.Property<Is>>, mut fair: Vec<verify.Fairness<Act>>) {
+        props.push(.AlwaysEventually { pred: .Settled })
+        props.push(.AlwaysEventually { pred: .Answered })
+        for a in [Act.Pass, .Work, .Land, .Pipe, .Hear, .End] { fair.push(.Weak { law: a }) }
+    }
+}
+
+priv fn proved(may: str) needs { std.test.Asserts } {
+    let sp = verify.spec<Chat, S, Act>(Chat { may: may.clone() })
+    sp.liveness(sp.explore(.{ name: "chat" }), .{ name: "chat" })
+}
+
+test "model: a reply that's stopped keeps to itself, writes nothing and ends" { proved("Halt") }
+
+test "model: so does one whose reader starts over or leaves" {
+    proved("Fresh")
+    proved("Leave")
+}
+
+test "model: so does one whose agent dies" { proved("Crash") }
+
+priv fn slipped(slip: Slip, may: str) -> verify.Proof<Act> {
+    verify.spec<Chat, S, Act>(Chat { slip, may: may.clone() }).try_explore(.{ name: "chat" }).verdict
+}
+
+priv fn hangs(slip: Slip, may: str) -> verify.Proof<Act> needs { std.test.Asserts } {
+    let sp = verify.spec<Chat, S, Act>(Chat { slip, may: may.clone() })
+    sp.try_liveness(sp.explore(.{ name: "chat" }), .{ name: "chat" })
+}
+
+test "model: a chat's checks catch what they're for" {
+    verify.assert_all_break([
+        verify.breaks("a window takes an old turn's words", slipped(.AnyEpoch, "Fresh"), op: .Some("reply"), kind: .Some(.Custom("strayed")))
+        verify.breaks("a stopped prompt is forgotten", slipped(.Unowed, "Halt"), op: .Some("reply"), kind: .Some(.Custom("strayed")))
+        verify.breaks("declining allows", slipped(.Yes, ""), op: .Some("write"), kind: .Some(.Custom("unasked")))
+        verify.breaks("an answer goes out again", slipped(.Again, ""), op: .Some("answer"), kind: .Some(.Custom("twice")))
+        verify.breaks("a declined edit goes unanswered", hangs(.Unanswered, ""), kind: .Some(.Liveness))
+        verify.breaks("nobody says the agent died", hangs(.SilentExit, "Crash"), kind: .Some(.Liveness))
+    ])
+}

@@ -1,0 +1,160 @@
+/// Settings › Notion: connecting a workspace.
+namespace mdow.notion_settings
+
+pub const KEY: str = "notion-settings"
+priv const FIELD: str = "notion-token"
+priv const HOW: str = "Give the token the Notion API capability. Mdow uses it only to read, and keeps it in this computer’s keychain. If Notion won’t let you make one, ask your workspace’s admin."
+priv const HOW_NTN: str = "Mdow asks Notion through ntn, only to read, and never sees its login. A token of your own needs the Notion API capability, and is kept in this computer’s keychain. If Notion won’t let you in, ask your workspace’s admin."
+
+pub enum Msg { Edit(kit.EditAct), Connect, GetToken, Ntn, OpenAgain, Cancel, Disconnect }
+
+pub fn on(mut g: mdow.Shared, mut s: mdow.App, move m: Msg, mut tx: mdow.Tx) needs { std.sys.Fs } {
+    match move m {
+        .Edit(act) => { let _ = s.notion_token.apply(move act) }
+        .Connect => {
+            if g.notion.status() == .Connecting || s.notion_token.with_text({ text => data.space.is_blank(text) }) { return }
+            let token = std.mem.replace(mut s.notion_token, kit.SecretInput.empty())
+            s.notion_token.focused = token.focused
+            token.with_text { text => g.notion.connect(text) }
+        }
+        .GetToken => tx.open_url(notion.TOKENS_URL)
+        .Ntn => g.notion.connect_ntn()
+        .OpenAgain => if g.notion.login_to_open(true) is .Some(url) { tx.open_url(url) }
+        .Cancel => g.notion.cancel()
+        .Disconnect => g.notion.disconnect()
+    }
+}
+
+/// Has the next Settings window go to this section.
+pub fn want(mut g: mdow.Shared) { g.notion_wanted = true }
+
+/// Goes to the section in this Settings window, if that was asked for.
+pub fn come_up(mut g: mdow.Shared, mut s: mdow.App, mut tx: mdow.Tx) -> bool {
+    if !std.mem.replace(mut g.notion_wanted, false) { return false }
+    s.notion_token.focused = g.notion.is_on() && !g.notion.account().has_ntn
+    if s.notion_token.focused { tx.focus("$FIELD/f", false) }
+    tx.scroll_into_view(KEY)
+    true
+}
+
+pub fn count(n: u64) -> str {
+    let digits = "$n"
+    let out = ""
+    for i in 0..digits.len() {
+        if i > 0 && (digits.len() - i) % 3 == 0 { out.push(",") }
+        out.push(digits[i..i + 1])
+    }
+    if n == 1 { "$out page" } else { "$out pages" }
+}
+
+priv fn note(a: notion.Account) -> str {
+    if a.status != .On { return if a.has_ntn { HOW_NTN } else { HOW } }
+    let words = "Quick Open searches the titles on this computer. Open from Notion sends what you type to Notion. Titles, and the pages you open, are saved on this computer. Disconnecting deletes them. Asking the companion about a page sends it to the AI you’ve chosen there."
+    if a.by_ntn { return "Read through ntn, which stays logged in when you disconnect. $words" }
+    if !a.kept { return "This computer has no keychain Mdow can use, so you’ll need the token again next time. $words" }
+    words
+}
+
+pub fn view(g: mdow.Shared, s: mdow.App, p: look.Palette, mut v: ui.View<mdow.Msg>) {
+    let a = g.notion.account()
+    let enabled = s.prefs.experimental_notion
+    let width: f32 = if s.panel.is_some() { v.width() - 40.0 } else { 520.0 }
+    let detail = if !enabled {
+        if a.workspace.is_empty() { "Search and read your Notion pages here, and ask the companion about them." }
+        else { "Pages from ${a.workspace} are still saved here. Turn this on to delete them." }
+    } else if a.workspace.is_empty() { "New, and may change. Turn it off to hide it everywhere." }
+    else { "New, and may change. Turning it off keeps the pages saved here." }
+    mdow.sheets.group(mut v, p, width, KEY, "Experimental", if enabled { note(a) } else { "" }) { mut v =>
+        mdow.sheets.switch(mut v, p, width, "experimental-notion", "Notion", detail, enabled, .Notion, if enabled { .Among } else { .Last })
+        if enabled {
+            if a.status == .On { connected(mut v, p, width, a) }
+            else {
+                if a.has_ntn { ntn_row(mut v, p, width, a, a.code.is_some() && a.status != .Expired) }
+                if a.code.is_none() { token_row(mut v, p, width, a, s.notion_token, a.status != .Expired) }
+                if a.status == .Expired { saved_row(mut v, p, width, a) }
+            }
+        }
+    }
+}
+
+priv fn connected(mut v: ui.View<mdow.Msg>, p: look.Palette, width: f32, a: notion.Account) {
+    let pages = count(a.pages)
+    let detail = if a.listing && !a.listed { "Listing titles… $pages so far" } else { "$pages to search in Quick Open" }
+    let name = if a.workspace.is_empty() { "Notion" } else { a.workspace.clone() }
+    v.row("connected", mdow.sheets.row_box()) { mut v =>
+        let room = width - 44.0 - look.button_width(mut v, "Disconnect")
+        mdow.sheets.setting(mut v, p, "Connected to $name", detail, room)
+        look.button(mut v, p, "notion-disconnect", "Disconnect", .Outline, true, .NotionSettings(.Disconnect))
+    }
+}
+
+priv fn ntn_row(mut v: ui.View<mdow.Msg>, p: look.Palette, width: f32, a: notion.Account, last: bool) {
+    if a.code is .Some(code) {
+        v.row("login", mdow.sheets.row_box()) { mut v =>
+            if !last { mdow.sheets.under(mut v, p, width) }
+            let room = width - 52.0 - look.button_width(mut v, "Open Again") - look.button_width(mut v, "Cancel")
+            mdow.sheets.setting(mut v, p, "Approve the login in your browser", "Check that it shows $code.", room)
+            v.row("buttons", ui.Box { w: .Hug, gap: 8.0 }) { mut v =>
+                look.button(mut v, p, "notion-open-again", "Open Again", .Outline, true, .NotionSettings(.OpenAgain))
+                look.button(mut v, p, "notion-cancel", "Cancel", .Outline, true, .NotionSettings(.Cancel))
+            }
+        }
+        return
+    }
+    let connecting = a.status == .Connecting
+    let title = if connecting && a.trying_ntn { "Connecting…" } else { "Connect" }
+    let label = if a.status == .Expired { "Connect again with ntn" } else { "Connect with ntn" }
+    let detail = "Notion’s CLI is on this computer. Mdow uses its login, or opens your browser to log in."
+    v.col("ntn", ui.Box { gap: 10.0, pad: ui.Insets.xy(14.0, 10.0) }) { mut v =>
+        if !last { mdow.sheets.under(mut v, p, width) }
+        v.row("connect", ui.Box { gap: 16.0, align: .Center }) { mut v =>
+            let room = width - 44.0 - look.button_width(mut v, title)
+            mdow.sheets.setting(mut v, p, label, detail, room)
+            look.button(mut v, p, "notion-ntn", title, .Default, !connecting, .NotionSettings(.Ntn))
+        }
+        if a.trying_ntn && a.problem is .Some(why) { problem(mut v, p, width, why) }
+    }
+}
+
+priv fn problem(mut v: ui.View<mdow.Msg>, p: look.Palette, width: f32, why: str) {
+    mdow.sheets.paragraph(mut v, "notion-problem", why, kit.sans(12.0, kit.REGULAR).lh_pt(17.0), p.removed, width - 28.0)
+}
+
+priv fn saved_row(mut v: ui.View<mdow.Msg>, p: look.Palette, width: f32, a: notion.Account) {
+    let label = if a.workspace.is_empty() { "Saved pages" } else { "Pages from ${a.workspace}" }
+    v.row("saved", mdow.sheets.row_box()) { mut v =>
+        let room = width - 44.0 - look.button_width(mut v, "Delete")
+        mdow.sheets.setting(mut v, p, label, "Titles, and the pages you opened, are still on this computer.", room)
+        look.button(mut v, p, "notion-delete", "Delete", .Outline, true, .NotionSettings(.Disconnect))
+    }
+}
+
+priv fn token_row(mut v: ui.View<mdow.Msg>, p: look.Palette, width: f32, a: notion.Account, token: kit.SecretInput, last: bool) {
+    let (label, detail) = if a.has_ntn {
+        ("Or use a token", "Make one in Notion, and paste it here.")
+    } else if a.status == .Expired {
+        ("Connect again", "The token expired or was removed.")
+    } else {
+        ("Connect your workspace", "Search and read your Notion pages here, with a token from Notion.")
+    }
+    let connecting = a.status == .Connecting
+    let by_ntn = a.trying_ntn && a.has_ntn
+    v.col("token", ui.Box { gap: 10.0, pad: ui.Insets.xy(14.0, 10.0) }) { mut v =>
+        if !last { mdow.sheets.under(mut v, p, width) }
+        v.row("get", ui.Box { gap: 16.0, align: .Center }) { mut v =>
+            let room = width - 44.0 - look.button_width(mut v, "Get a Token…")
+            mdow.sheets.setting(mut v, p, label, detail, room)
+            look.button(mut v, p, "notion-get-token", "Get a Token…", .Outline, true, .NotionSettings(.GetToken))
+        }
+        v.row("connect", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            let title = if connecting && !by_ntn { "Connecting…" } else { "Connect" }
+            let room = width - 36.0 - look.button_width(mut v, title)
+            let field = kit.Field { label: "Notion token", placeholder: "Paste the token", width: room }
+            let pal = kit.Pal { paper: p.elevated, strong_line: p.line, ..p.kit() }
+            kit.secret_input(mut v, pal, FIELD, field, token) { move act => mdow.Msg.NotionSettings(.Edit(move act)) }
+            if token.focused { v.key(.Enter, ui.Mods {}, .NotionSettings(.Connect)) }
+            look.button(mut v, p, "notion-connect", title, .Default, !connecting && !token.is_empty(), .NotionSettings(.Connect))
+        }
+        if !by_ntn && a.problem is .Some(why) { problem(mut v, p, width, why) }
+    }
+}

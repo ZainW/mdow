@@ -1,0 +1,126 @@
+/// Settings kept through a crash, and through two windows changing them.
+///
+/// The crash is tried on the real `Store.update`, cut before and after each thing it does to the
+/// disk, and the disk then loses power in each of the ways Blood's simulated one knows: every cut,
+/// but only a sample of what a real disk may leave.
+/// The windows are proved: two of them, whose copies may be as old as they like, over every order
+/// of changes. Two Mdows writing one file aren't covered: the last to write wins.
+namespace data.prefs
+
+priv const FILE: str = "/c/settings.json"
+
+priv fn zoomed(zoom: f32) -> Prefs { Prefs { zoom, recents: ["/a.md", "/b.md"] } }
+
+priv fn start() needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/c")?
+    std.sys.Fs.write_durable(FILE, std.bytes.of_str(write(zoomed(1.1))).view_of(), .Stable)?
+}
+
+/// The old settings or the new, whole.
+priv fn whole() -> bool needs { std.sys.Fs } {
+    let p = load(FILE).get()
+    p == zoomed(1.1) || p == zoomed(1.25)
+}
+
+priv layer Saves: std.sim.CutSweepTarget needs { std.sys.Fs } {
+    fn setup() fails { std.sys.IoError } { start()? }
+    fn run() fails { std.sys.IoError } {
+        let s = load(FILE)
+        let _ = s.update { mut p => p.zoom_in() }
+    }
+    fn verify() -> bool fails { std.sys.IoError } { whole() }
+}
+
+/// Writes over the file as it is.
+priv layer Overwrites: std.sim.CutSweepTarget needs { std.sys.Fs } {
+    fn setup() fails { std.sys.IoError } { start()? }
+    fn run() fails { std.sys.IoError } {
+        let fd = std.sys.Fs.open(FILE, .Truncate)?
+        defer std.sys.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, write(zoomed(1.25)))?
+    }
+    fn verify() -> bool fails { std.sys.IoError } { whole() }
+}
+
+test "a crash while settings are saved leaves the old ones or the new" {
+    let sweep = provide { std.sim.SimDisk, std.sys.SimFs, Saves } { std.sim.sim_fs_cut_sweep()? }
+    assert sweep.baseline() && sweep.edges() >= 3 && sweep.passed()
+}
+
+test "the crash check catches a file that's written over" {
+    let sweep = provide { std.sim.SimDisk, std.sys.SimFs, Overwrites } { std.sim.sim_fs_cut_sweep()? }
+    assert sweep.baseline() && !sweep.passed()
+}
+
+@derive(Copy, Eq, Hash, Show)
+priv enum Act { Zoom(u8), Size(u8), Look(u8) }
+
+priv struct S {
+    store: Store = Store {}
+    seen: Vec<(Prefs, u64)> = []
+    /// What was last picked.
+    zoom: f32 = 1.0
+    size: f32 = 16.0
+    key: str = ""
+}
+
+impl std.Eq for S { fn eq(a: Self, b: Self) -> bool { a.key == b.key } }
+impl std.Hash for S { fn hash(s: Self) -> u64 { std.Hash.hash(s.key) } }
+
+/// `stale`: a window saves the settings it sees, instead of changing those there are.
+@derive(Copy)
+priv struct Windows { stale: bool = false }
+
+/// Picks the other zoom or the other text size, over the window's own copy where it saves that.
+priv fn pick(mut p: Prefs, zooms: bool, from: Option<Prefs>) {
+    if from is .Some(old) { p = old.clone() }
+    if zooms { p.zoom = if p.zoom == 1.0 { 1.5 } else { 1.0 } } else { p.text_size = if p.text_size == 16.0 { 18.0 } else { 16.0 } }
+}
+
+priv fn picked(mut store: Store, zooms: bool, from: Option<Prefs>) -> Prefs needs { std.sys.Fs } {
+    store.update { mut p => pick(mut p, zooms, from) }
+}
+
+priv fn S.name(mut s: S) {
+    s.key = "${s.store.prefs.zoom} ${s.store.prefs.text_size} ${s.zoom} ${s.size}"
+    for (p, r) in s.seen { s.key.push(" ${p.zoom} ${p.text_size} ${r == s.store.revision}") }
+}
+
+impl verify.Model<S, Act> for Windows {
+    fn init(_m: Self, mut out: Vec<S>) {
+        let s = S {}
+        for _ in 0..2 { s.seen.push((s.store.get(), s.store.revision())) }
+        s.name()
+        out.push(s)
+    }
+    fn actions(_m: Self, _s: S, mut out: Vec<Act>) { for i in 0u8..2u8 { for a in [Act.Zoom(i), .Size(i), .Look(i)] { out.push(a) } } }
+    fn step(m: Self, s: S, a: Act) -> Option<S> {
+        let n = s.clone()
+        provide { std.sys.Fs.Empty } {
+            match a {
+                .Look(i) => if n.seen[i.to_u64()].1 != n.store.revision() { n.seen[i.to_u64()] = (n.store.get(), n.store.revision()) }
+                .Zoom(i) | .Size(i) => {
+                    let from: Option<Prefs> = if m.stale { .Some(n.seen[i.to_u64()].0.clone()) } else { .None }
+                    let zooms = a is .Zoom(_)
+                    let got = picked(mut n.store, zooms, from)
+                    if a is .Zoom(_) { n.zoom = got.zoom } else { n.size = got.text_size }
+                    n.seen[i.to_u64()] = (got, n.store.revision())
+                }
+            }
+        }
+        n.name()
+        .Some(n)
+    }
+    fn check(_m: Self, s: S, mut broken: Vec<verify.FailureId>) {
+        if s.store.prefs.zoom != s.zoom || s.store.prefs.text_size != s.size { broken.push(verify.FailureId.invariant("setting", .Custom("lost"))) }
+        for (p, r) in s.seen { if r == s.store.revision && p != s.store.prefs { broken.push(verify.FailureId.invariant("window", .Custom("behind"))) } }
+    }
+}
+
+impl verify.Named<Act> for Windows { fn action_name(_m: Self, a: Act) -> str { "$a" } }
+
+test "model: neither of two windows undoes what the other set" {
+    let q = verify.spec<Windows, S, Act>(Windows {}).try_explore(.{ name: "settings" })
+    q.verdict.assert_proved()
+    verify.assert_all_break([verify.breaks("a window saves its old copy", verify.spec<Windows, S, Act>(Windows { stale: true }).try_explore(.{ name: "settings" }).verdict, op: .Some("setting"), kind: .Some(.Custom("lost")))])
+}

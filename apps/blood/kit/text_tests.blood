@@ -1,0 +1,346 @@
+/// The text engine against a real host's fonts: the places Rune's own tests and the reference
+/// pages pin down, with the fonts Mdow carries. Each skips itself where there is no window host.
+namespace kit.text_tests
+
+enum Msg { None }
+
+/// `text` laid out in the kit's fonts.
+fn laid(text: str, spans: [kit.Span], ty: kit.Type, wrap: kit.Wrap) -> Option<kit.Laid> needs { ui.WindowHost } {
+    if ui.host_capabilities().is_empty() { return .None }
+    let sh = ui.Window.open(400.0, 300.0, "text", .Light, .Headless {})
+    defer sh.close()
+    assert kit.register_fonts(mut sh, "kit/assets/fonts", "kit/assets/mdow-icons.ttf")
+    let out: Option<kit.Laid> = .None
+    let scene = ui.Scene.open<Msg>(256, 400.0, 300.0)
+    for _ in 0u8..3u8 {
+        scene.invalidate()
+        let _ = scene.step_host_with(0u8, mut sh, { _, mut v => out = .Some(kit.lay(mut v, text, spans, ty, wrap)) })
+    }
+    out
+}
+
+fn lines(l: kit.Laid, text: str) -> str {
+    let out = ""
+    for r in l.rows {
+        if !out.is_empty() { out.push("|") }
+        let words: view str = text[r.from..r.to]
+        out.push(words.trim())
+    }
+    out
+}
+
+fn body() -> kit.Type { kit.reading(16.0, 400.0).lh_pt(25.0) }
+
+test "a paragraph's levels cross spans and reorder each wrapped line" {
+    provide { ui.WindowHost } {
+        let text = "אב (abc) 12 גד\nabc אב"
+        let spans = [kit.Span { from: 6, to: 9, ty: body().weighted(700.0), color: ui.Color.clear(), link: 1u32 }]
+        let .Some(l) = laid(text, spans, body(), kit.Wrap { width: 300.0 }) else { return }
+        assert l.rows.len() == 2 && l.rows[0].rtl && !l.rows[1].rtl
+        assert l.rows[0].x > 100.0 && l.rows[1].x == 0.0
+        assert l.segs[0].level == 1u8 && l.segs[0].to == 18
+        let link = l.segs.find_index({ s => s.from == 6 }) ?? l.segs.len()
+        assert link < l.segs.len() && l.segs[link].level == 2u8
+        assert spans[l.segs[link].span.to_u64()].link == 1u32
+        let .Some(w) = laid("אב abc 123 abc 123", [], body(), kit.Wrap { width: 75.0 }) else { return }
+        assert w.rows.len() > 1 && w.rows[1].rtl
+    }
+}
+
+test "visual positions reverse within Hebrew; copied ranges stay logical" {
+    provide { ui.WindowHost } {
+        let sh = ui.Window.open(400.0, 300.0, "text", .Light, .Headless {})
+        defer sh.close()
+        assert kit.register_fonts(mut sh, "kit/assets/fonts", "kit/assets/mdow-icons.ttf")
+        let scene = ui.Scene.open<Msg>(256, 400.0, 300.0)
+        let text = "abc אבג 12"
+        let result = false
+        for _ in 0..3 {
+            scene.invalidate()
+            let _ = scene.step_host_with(0u8, mut sh, { _, mut v =>
+                let l = kit.lay(mut v, text, [], body(), kit.Wrap { width: 300.0 })
+                let a = kit.place_of(mut v, text, [], body(), l, 6).0
+                let b = kit.place_of(mut v, text, [], body(), l, 8).0
+                let rects = kit.rects_of(mut v, text, [], body(), l, 6, 8)
+                result = b < a && kit.index_at(mut v, text, [], body(), l, b, 1.0) == 8 && rects.len() == 1 && rects[0].1 == b && rects[0].2 == a
+            })
+        }
+        assert result
+    }
+}
+
+test "a short last word brings another down with it" {
+    provide { ui.WindowHost } {
+        let text = "How Mdow runs it"
+        if laid(text, [], kit.reading(16.0, 600.0).lh_pt(23.0), kit.Wrap { width: 136.0, anywhere: true }) is .Some(l) {
+            assert lines(l, text) == "How Mdow|runs it"
+            assert std.f32.abs(l.tall - 46.0) < 0.01
+        }
+    }
+}
+
+test "a greedy paragraph leaves a short last line that others break again to fill" {
+    provide { ui.WindowHost } {
+        let text = "one two three four five six seven eight nine ten eleven twelve thirteen on"
+        let short: u64 = 0
+        for width in [120.0f32, 150.0f32, 180.0f32, 210.0f32, 240.0f32, 270.0f32, 300.0f32, 330.0f32] {
+            let .Some(even) = laid(text, [], body(), kit.Wrap { width }) else { return }
+            let .Some(greedy) = laid(text, [], body(), kit.Wrap { width, greedy: true }) else { return }
+            assert greedy.rows.len() == even.rows.len()
+            // No line of it has room for the word after.
+            for i in 1..greedy.rows.len() {
+                let next = word(text, greedy.rows[i].from)
+                let .Some(more) = laid(" $next", [], body(), kit.Wrap { width: 1000.0 }) else { return }
+                assert greedy.rows[i - 1].w + more.width > width - 0.5
+            }
+            if greedy.rows[greedy.rows.len() - 1].from != even.rows[even.rows.len() - 1].from { short += 1 }
+        }
+        assert short > 0
+    }
+}
+
+test "the thin space before a code chip hangs on the line above, and counts at the end" {
+    provide { ui.WindowHost } {
+        let text = "aaaa aaaa aaaa \u{2009}code\u{2009} b"
+        let at = 18u64
+        let chip = [kit.Span { from: at, to: at + 4, ty: kit.code(14.0), color: kit.hex(0u32) }]
+        if laid(text, chip, body(), kit.Wrap { width: 124.0 }) is .Some(l) {
+            assert l.rows.len() == 2
+            assert l.rows[1].from == at
+        }
+        if laid("a\u{2009}", [], body(), kit.Wrap { width: 200.0 }) is .Some(l) {
+            if laid("a", [], body(), kit.Wrap { width: 200.0 }) is .Some(bare) { assert l.width > bare.width + 2.0 }
+        }
+    }
+}
+
+test "what a font lacks comes from Inter, in whole cells in code" {
+    provide { ui.WindowHost } {
+        // Charter's own arrow, and Inter's.
+        if laid("→", [], body(), kit.Wrap { width: 200.0 }) is .Some(l) { assert std.f32.abs(l.width - 16.0) < 0.1 }
+        // CoreText takes it from the Mac's own fonts, as wide as it is there.
+        if std.os.target() is .MacOs { return }
+        if laid("⇧", [], body(), kit.Wrap { width: 200.0 }) is .Some(l) { assert std.f32.abs(l.width - 16.42) < 0.1 }
+        if laid("⇧", [], kit.code(14.0), kit.Wrap { width: 200.0 }) is .Some(l) { assert std.f32.abs(l.width - 8.4) < 0.1 }
+    }
+}
+
+test "an object stands on the baseline and makes room for itself" {
+    provide { ui.WindowHost } {
+        let text = "a xx b"
+        let thing = [kit.Span { from: 2, to: 4, ty: body(), color: kit.hex(0u32), object: .Some(kit.Object { w: 40.0, up: 30.0, down: 10.0 }) }]
+        if laid(text, thing, body(), kit.Wrap { width: 200.0 }) is .Some(l) {
+            assert std.f32.abs(l.rows[0].base - 30.0) < 0.01
+            assert std.f32.abs(l.tall - 40.0) < 0.01
+            if laid("a  b", [], body(), kit.Wrap { width: 200.0 }) is .Some(bare) { assert std.f32.abs(l.width - bare.width - 40.0) < 0.1 }
+        }
+    }
+}
+
+/// A paragraph with a picture in it, alone in a scene.
+fn pictured(mut v: ui.View<Msg>, image: ui.ImageId) {
+    let thing = [kit.Span { from: 2, to: 4, ty: body(), color: kit.hex(0u32), object: .Some(kit.Object { w: 40.0, up: 30.0, down: 10.0, image }) }]
+    v.col("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        let _ = kit.para_with(mut v, "p", "a xx b", thing, body(), kit.hex(0u32), kit.Wrap { width: 300.0 })
+    }
+}
+
+test "a paragraph with a picture in it still says its words" {
+    let .Some(slot) = ui.ExternalSlot.new(1u32) else { assert false }
+    let image = ui.ImageId.external(slot)
+    let w = ui.Scene.new<Msg>(400.0, 300.0)
+    let _ = w.step_with(image, mut ui.FakeShell {}, ui.OutlineText {}) { image, mut v => pictured(mut v, image) }
+    assert w.a11y.speak(ui.key("root").child("p")).contains("a xx b")
+}
+
+test "aligned lines, and text written from the right, end where they should" {
+    provide { ui.WindowHost } {
+        if laid("ab", [], body(), kit.Wrap { width: 200.0, align: .Center }) is .Some(l) {
+            assert std.f32.abs(l.rows[0].x - (200.0 - l.width) / 2.0) < 0.01
+            assert std.f32.abs(l.right - (200.0 + l.width) / 2.0) < 0.01
+        }
+        if laid("שלום", [], body(), kit.Wrap { width: 200.0 }) is .Some(l) { assert std.f32.abs(l.right - 200.0) < 0.01 }
+    }
+}
+
+test "the machine's own fonts have all the document's looks" {
+    provide { ui.WindowHost } {
+        if ui.host_capabilities().is_empty() { return }
+        let sh = ui.Window.open(40.0, 30.0, "fonts", .Light, .Headless {})
+        defer sh.close()
+        assert kit.register_fonts(mut sh, "kit/assets/fonts", "kit/assets/mdow-icons.ttf")
+        // What Settings calls "System" and "SF Mono", and a family nobody has.
+        assert kit.set_reading_fonts(mut sh, "kit/assets/fonts", "SF Pro Text, system-ui, Inter Variable", "SystemMono")
+        assert kit.set_reading_fonts(mut sh, "kit/assets/fonts", "No Such Family, Charter", "Geist Mono")
+        assert !kit.set_reading_fonts(mut sh, "kit/assets/fonts", "No Such Family", "Geist Mono")
+    }
+}
+
+test "a Mac has each font Settings names" {
+    provide { ui.WindowHost } {
+        if !(std.os.target() is .MacOs) || ui.host_capabilities().is_empty() { return }
+        let sh = ui.Window.open(40.0, 30.0, "fonts", .Light, .Headless {})
+        defer sh.close()
+        assert kit.register_fonts(mut sh, "kit/assets/fonts", "kit/assets/mdow-icons.ttf")
+        let wide = Set.new<str>()
+        for body in ["Charter", "Inter", "system-ui", "New York", "Georgia", "Avenir Next"] {
+            assert kit.set_reading_fonts(mut sh, "kit/assets/fonts", body, "Geist Mono")
+            assert wide.insert("${sh.measure_text("Harbour field guide", 16.0, kit.FACE_READING, "")}")
+        }
+        let marks = Set.new<str>()
+        for code in ["Geist Mono", "monospace", "Menlo", "Monaco"] {
+            assert kit.set_reading_fonts(mut sh, "kit/assets/fonts", "Charter", code)
+            assert marks.insert("${sh.font_metrics(14.0, kit.FACE_CODE)}")
+        }
+    }
+}
+
+test "the glyph for a broken picture goes to the window once, and only when it's wanted" {
+    provide { ui.WindowHost } {
+        if ui.host_capabilities().is_empty() { return }
+        let sh = ui.Window.open(40.0, 30.0, "glyph", .Light, .Headless {})
+        defer sh.close()
+        let b = kit.BrokenPicture {}
+        assert !b.sync(mut sh)
+        b.want()
+        assert b.sync(mut sh) && !b.sync(mut sh)
+    }
+}
+
+fn word(text: str, at: u64) -> str {
+    let r = kit.word_at(text, at)
+    let w: view str = text[r.from..r.to]
+    w.clone()
+}
+
+test "a double click's word keeps its apostrophe and leaves quotes and dashes" {
+    assert word("I don't know", 3) == "don't" && word("I don’t know", 8) == "don’t"
+    assert word("“harbour”—tide", 5) == "harbour"
+    assert word("at example.com.", 5) == "example.com" && word("3.14, or 3,000", 1) == "3.14" && word("3.14, or 3,000", 10) == "3,000"
+    assert word("a  b", 1) == "  " && word("(a)", 0) == "(" && word("naïve café", 8) == "café"
+    assert word("end.", 3) == "." && word("", 0) == ""
+}
+
+test "a part fades at an end by how much is beyond it" {
+    let part = kit.Part { key: "p", w: 100.0, inner: 130.0, x: 0.0 }
+    assert part.fades() == (0.0, 1.0)
+    part.x = 7.5
+    assert part.fades() == (0.5, 1.0)
+    part.x = 30.0
+    assert part.fades() == (1.0, 0.0)
+    assert kit.Part { key: "p", w: 100.0, inner: 100.0, x: 0.0 }.fades() == (0.0, 0.0)
+}
+
+test "a selected line end shows, on an empty line too" {
+    provide { ui.WindowHost } {
+        if ui.host_capabilities().is_empty() { return }
+        let sh = ui.Window.open(400.0, 300.0, "text", .Light, .Headless {})
+        defer sh.close()
+        assert kit.register_fonts(mut sh, "kit/assets/fonts", "kit/assets/mdow-icons.ttf")
+        let text = "ab\n\ncd"
+        let got: Vec<Vec<(u32, f32, f32)>> = []
+        let scene = ui.Scene.open<Msg>(256, 400.0, 300.0)
+        for _ in 0u8..2u8 {
+            scene.invalidate()
+            let _ = scene.step_host_with(0u8, mut sh, { _, mut v =>
+                let l = kit.lay(mut v, text, [], body(), kit.Wrap { width: 200.0 })
+                got = [for_sel(mut v, text, l, 0, 2), for_sel(mut v, text, l, 0, 3), for_sel(mut v, text, l, 1, 6)]
+            })
+        }
+        // The words alone, then with the line's end, then from the second letter to the last line's end.
+        assert got[0].len() == 1 && got[1].len() == 1 && got[1][0].2 > got[0][0].2 + 3.0
+        assert got[2].len() == 3 && got[2][1].0 == 1u32 && got[2][1].1 == 0.0 && got[2][1].2 > 3.0
+        assert got[2][0].1 > 5.0 && got[2][2].1 == 0.0
+    }
+}
+
+fn for_sel(mut v: ui.View<Msg>, text: str, l: kit.Laid, from: u64, to: u64) -> Vec<(u32, f32, f32)> {
+    kit.selected_of(mut v, text, [], body(), l, kit.Range { from, to })
+}
+
+test "a selection's edges are on whole pixels wherever the words stand" {
+    let at = kit.on_pixels(ui.Rect.new(10.3, 0.0, 20.0, 14.375), 0.2, 8.5625, 2.0)
+    assert (at.x + 0.2 - 10.5).abs() < 0.001 && (at.x + at.w + 0.2 - 30.5).abs() < 0.001
+    assert (at.y + 8.5625 - 8.5).abs() < 0.001 && (at.y + at.h + 8.5625 - 23.0).abs() < 0.001
+}
+
+/// A label by itself, its lines `tall` points apart.
+struct Close { text: str, size: f32, tall: f32 }
+
+fn draw_close(c: Close, mut v: ui.View<Msg>) {
+    let paper = v.style(ui.Style { bg: .Some(ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }) })
+    v.col("page", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: paper }) { mut v =>
+        kit.label(mut v, "word", c.text, kit.sans(c.size, kit.REGULAR).lh_pt(c.tall), ui.Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 })
+    }
+}
+
+/// How much ink it leaves in a window.
+fn ink_of(c: Close) -> f64 needs { ui.WindowHost } {
+    let sh = ui.Window.open(60.0, 60.0, "ink", .Light, .Headless {})
+    defer sh.close()
+    assert kit.register_fonts(mut sh, "kit/assets/fonts", "kit/assets/mdow-icons.ttf")
+    let scene = ui.Scene.open<Msg>(64, 60.0, 60.0)
+    for _ in 0..3 {
+        scene.invalidate()
+        let _ = scene.step_host_with(c, mut sh, draw_close)
+    }
+    let _ = sh.flush_offscreen(scene.slab.v.decl.bytes.view_of(), .Paint, false)
+    ink_in(sh)
+}
+
+/// The ink on a window's white paper.
+fn ink_in(sh: ui.Window) -> f64 needs { ui.WindowHost } {
+    let at = sh.pixel_size()
+    let n = at.w.to_u64() * at.h.to_u64() * 4
+    let px: buf<u8> = std.buf.filled<u8>(n, 0u8)
+    let got = {
+        let dst: [u8] = std.buf.slice_mut<u8>(mut px, 0, n)
+        sh.read_pixels(mut dst)
+    }
+    assert got == n && n > 0
+    darker(px, n)
+}
+
+fn darker(px: buf<u8>, n: u64) -> f64 {
+    let paper = px[0].to_f64()
+    let ink: f64 = 0.0
+    for i in 0..n / 4 { ink += paper - px[i * 4].to_f64() }
+    ink
+}
+
+test "a line's letters are whole however close its lines are" {
+    provide { ui.WindowHost } {
+        // A Mac's window cuts a label to its line, and none here stands that close.
+        if ui.host_capabilities().is_empty() || std.os.target() is .MacOs { return }
+        for (size, tall) in [(13.0f32, 13.0f32), (11.0f32, 11.0f32), (11.0f32, 12.0f32)] {
+            let (close, wide) = (ink_of(Close { text: "Ågj", size, tall }), ink_of(Close { text: "Ågj", size, tall: tall * 2.0 }))
+            assert wide > 0.0 && std.f64.abs(close / wide - 1.0) < 0.02
+        }
+    }
+}
+
+test "a line may stick out of its room by half a pixel before it's cut, wherever it's cut" {
+    provide { ui.WindowHost } {
+        if ui.host_capabilities().is_empty() { return }
+        let sh = ui.Window.open(400.0, 300.0, "text", .Light, .Headless {})
+        defer sh.close()
+        assert kit.register_fonts(mut sh, "kit/assets/fonts", "kit/assets/mdow-icons.ttf")
+        let out: Vec<(str, bool)> = []
+        let scene = ui.Scene.open<Msg>(256, 400.0, 300.0)
+        let (text, ty) = ("~/Documents/harbour notes/2026", kit.sans(11.5, kit.REGULAR))
+        let _ = scene.step_host_with(0u8, mut sh, { _, mut v =>
+            out.clear()
+            let pixel = 1.0 / v.font_box(ty.font()).scale
+            let wide = kit.width_of(mut v, text, ty)
+            for short in [0.4 * pixel, 0.6 * pixel] {
+                let room = wide - short
+                let cut = kit.is_cut(mut v, text, ty, room)
+                out.push((kit.fit_end(mut v, text, ty, room), cut))
+                out.push((kit.fit_head(mut v, text, ty, room), cut))
+                out.push((kit.fit_middle(mut v, text, ty, room), cut))
+            }
+        })
+        assert out.len() == 6
+        for i in 0..6 { assert out[i].1 == (i > 2) && (out[i].0 != text) == (i > 2) }
+    }
+}

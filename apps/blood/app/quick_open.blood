@@ -1,0 +1,366 @@
+/// Quick Open (⌘K): files, recents and Notion’s pages by name.
+namespace mdow.quick_open
+
+pub enum Action {
+    Heading(u64, u64)
+    File(str)
+    Notion(str)
+    SearchNotion
+    Command(mdow.Cmd)
+}
+
+pub struct Item {
+    pub title: str
+    pub detail: str = ""
+    pub glyph: kit.Icon
+    pub hint: str = ""
+    pub action: Action
+}
+
+priv fn commands(page: bool, enabled: bool) -> Vec<(str, str, mdow.Cmd)> {
+    let out: Vec<(str, str, mdow.Cmd)> = [
+        ("Open…", "mod+o", .OpenDialog)
+        ("Open Folder…", "mod+shift+o", .OpenFolderDialog)
+        ("New Tab", "mod+t", .NewTab)
+        ("New Window", "mod+n", .NewWindow)
+        ("Find in Document…", "mod+f", .Find)
+        ("Find in Folder…", "mod+shift+f", .FindInFolder)
+    ]
+    if enabled { out.push(("Open from Notion…", "mod+shift+k", .OpenFromNotion)) }
+    out.push(("Toggle Sidebar", "mod+ctrl+s", .ToggleSidebar))
+    out.push(("Show Outline", "mod+ctrl+1", .Sidebar(.Outline)))
+    out.push(("Show Files", "mod+ctrl+2", .Sidebar(.Files)))
+    out.push(("Show Recents", "mod+ctrl+3", .Sidebar(.Recents)))
+    out.push(("Show Search", "mod+ctrl+4", .Sidebar(.Search)))
+    out.push(("Toggle Companion", "mod+alt+0", .ToggleCompanion))
+    out.push(("Toggle Split View", "mod+\\", .ToggleSplit))
+    out.push(("Zoom In", "mod+plus", .ZoomIn))
+    out.push(("Zoom Out", "mod+-", .ZoomOut))
+    out.push(("Actual Size", "mod+0", .ActualSize))
+    out.push(("Change Theme…", "mod+shift+l", .Themes))
+    out.push(("Toggle Light and Dark", "", .ToggleAppearance))
+    out.push(("Reload", "mod+r", .Reload))
+    out.push((if page { "Open in Notion" } else { data.platform.SHOW_IN_FILES.clone() }, "mod+alt+r", .ShowInFinder))
+    if !page { out.push(("Open in Editor", "mod+shift+e", .OpenInEditor)) }
+    out.push((if page { "Copy Link" } else { "Copy Path" }, "mod+alt+c", .CopyPath))
+    out.push(("Clear Recents", "", .ClearRecents))
+    out.push(("Settings…", "mod+comma", .Settings))
+    out.push(("Keyboard Shortcuts", "mod+/", .Shortcuts))
+    out
+}
+
+/// Rune's combobox score. The needle is already lower case.
+priv fn score_combobox_match(query: str, value: str) -> Option<i32> {
+    if value.contains("Σ") { return kit.score_combobox_match(query, data.space.lowercase(value)) }
+    kit.score_combobox_match(query, value)
+}
+
+priv fn score_words(words: [str], page: notion.library.Entry, lib: notion.library.Library) -> Option<f64> {
+    let title = data.space.lowercase(page.title)
+    let above: Option<str> = .None
+    let score: f64 = 0.0
+    let covered: u64 = 0
+    for word in words {
+        let run = (word.char_count() * 22).to_f64()
+        let from: u64 = 0
+        let start = false
+        while (try title.find_from(word, from)) is .Ok(at) {
+            from = at + word.len()
+            if at == 0 || !std.text.is_alphanumeric(title.decode_char(std.text.char_start_before(title, at)).c) {
+                start = true
+                break
+            }
+        }
+        if from > 0 {
+            score += run
+            if !start { score -= 12.0 }
+            covered += word.char_count()
+        } else {
+            if above.is_none() { above = .Some(data.space.lowercase(lib.place(page))) }
+            if !(above is .Some(place) && place.contains(word)) { return .None }
+            score += run * 0.3
+        }
+    }
+    .Some(score - std.num.min(title.char_count().saturating_sub(covered), 40).to_f64() * 0.5)
+}
+
+priv fn notion_item(e: notion.library.Entry, lib: notion.library.Library, now: i64) -> Item {
+    Item { title: e.title.clone(), detail: lib.place(e), glyph: kit.icons.NOTION,
+        hint: notion.library.ago(e.edited, now), action: .Notion(e.id.clone()) }
+}
+
+priv fn connect_item(title: str) -> Item {
+    Item { title: title.clone(), glyph: kit.icons.NOTION, action: .Command(.ConnectNotion) }
+}
+
+priv fn linked(n: notion.Notion, query: str) -> Option<Item> {
+    if !n.is_on() { return .None }
+    let link = notion.Link.parse(query)?
+    if !(n.status() is .On | .Connecting) { return .Some(connect_item("Connect Notion to read this page…")) }
+    if n.library().get(link.id) is .Some(e) && !e.title.is_empty() { return .Some(notion_item(e, n.library(), n.now())) }
+    .Some(Item { title: "Open this Notion page", glyph: kit.icons.NOTION, action: .Notion(link.id.clone()) })
+}
+
+priv enum Pick { Heading(u64), File(u64), Notion(str), Command(u64) }
+priv struct Ranked { score: f64, order: u64, pick: Pick }
+
+priv fn score_file(g: mdow.Shared, q: str, path: str, above: Option<str>) -> Option<f64> {
+    if q.is_empty() { return .Some(0.0) }
+    let name = data.paths.file_name(path) ?? path.clone()
+    let shown = if above is .Some(dir) && data.paths.strip_prefix(path, dir) is .Some(rel) { rel.clone() }
+        else { data.paths.join(g.notion.place(path) ?? data.files.display_dir(path, g.home), name) }
+    let best: Option<f64> = .None
+    if score_combobox_match(q, name) is .Some(score) { best = .Some(score.to_f64() * 1.5) }
+    if score_combobox_match(q, shown) is .Some(score) { best = .Some(std.num.max(best ?? score.to_f64(), score.to_f64())) }
+    if std.os.target() is .Windows && score_combobox_match(q, data.files.slashed(shown)) is .Some(score) {
+        best = .Some(std.num.max(best ?? score.to_f64(), score.to_f64()))
+    }
+    best
+}
+
+priv fn rank_pages(q: str, only: bool, lib: notion.library.Library, mut scored: Vec<Ranked>) {
+    if q.is_empty() {
+        if only {
+            let recent = lib.recent(40)
+            for i in 0..recent.len() {
+                scored.push(Ranked { score: 0.0, order: 1000 + i, pick: .Notion(recent[i].id.clone()) })
+            }
+        }
+        return
+    }
+    let words = data.space.split_whitespace(q)
+    let pages = lib.pages()
+    for i in 0..pages.len() {
+        let .Some(score) = score_words(words, pages[i], lib) else { continue }
+        let weight: f64 = if pages[i].opened > 0 { 1.5 } else if lib.is_tracked(pages[i]) { 0.9 } else { 1.35 }
+        scored.push(Ranked { score: score * weight, order: 50_000 + i, pick: .Notion(pages[i].id.clone()) })
+    }
+}
+
+/// Score everything before building the sixty results shown. A folder can
+/// contain thousands of files and each keystroke ranks them again.
+pub fn items(g: mdow.Shared, s: mdow.App, query: str) -> Vec<Item> {
+    if linked(g.notion, query) is .Some(item) { return [item.clone()] }
+    let trimmed = data.space.trim(query)
+    let q = data.space.lowercase(trimmed)
+    let only = s.quick_open is .Some(open) && open.notion_only
+    if only && g.notion.status() is .Off | .Expired { return [connect_item("Connect Notion…")] }
+    let pane: view mdow.Pane = s.here()
+    let scored: Vec<Ranked> = []
+    let paths: Vec<str> = []
+    let cmds = commands(s.notion_page(g).is_some(), g.notion.is_on())
+    if !only {
+        if pane.doc is .Some(d) {
+            for i in 0..d.doc.headings.len() {
+                if score_combobox_match(q, d.doc.headings[i].text) is .Some(score) {
+                    scored.push(Ranked { score: score.to_f64() * 1.2, order: i, pick: .Heading(i) })
+                }
+            }
+        }
+        let above = if s.tab().folder is .Some(folder) { data.paths.parent(folder) } else { Option<str>.None }
+        if s.tab().scan is .Some(scan) { data.files.flatten_files(scan.tree, mut paths) }
+        for r in s.sidebar.recents { if r.file { paths.push(r.path.clone()) } }
+        let seen = Set.new<str>()
+        for i in 0..paths.len() {
+            if !seen.insert(paths[i].clone()) { continue }
+            if s.quick_open is .Some(open) && g.notion.page_id(paths[i]) is .Some(id) && open.titles.get(id).is_some() {
+                if q.is_empty() { scored.push(Ranked { score: 0.0, order: 1000 + i, pick: .Notion(id.clone()) }) }
+                continue
+            }
+            if score_file(g, q, paths[i], above) is .Some(score) {
+                scored.push(Ranked { score, order: 1000 + i, pick: .File(i) })
+            }
+        }
+        for i in 0..cmds.len() {
+            if score_combobox_match(q, cmds[i].0) is .Some(score) {
+                scored.push(Ranked { score: score.to_f64(), order: 100_000 + i, pick: .Command(i) })
+            }
+        }
+    }
+    if s.quick_open is .Some(open) { rank_pages(q, only, open.titles, mut scored) }
+    let order = data.order.places(scored.len()) { a, b =>
+        if q.is_empty() || scored[a].score == scored[b].score { scored[a].order.cmp(scored[b].order) } else { scored[b].score.cmp(scored[a].score) }
+    }
+    let now = g.notion.now()
+    let out: Vec<Item> = []
+    for i in 0..std.num.min(scored.len(), 60) {
+        match scored[order[i]].pick {
+            .Heading(j) => if pane.doc is .Some(d) {
+                let h: view doc.Heading = d.doc.headings[j]
+                out.push(Item { title: h.text.clone(), hint: "H${h.level}", glyph: kit.icons.HASH, action: .Heading(pane.id, h.row) })
+            }
+            .File(j) => {
+                let path = paths[j].clone()
+                let recent = s.sidebar.recents.find_index { r => r.path == path }
+                out.push(Item {
+                    title: if recent is .Some(k) { s.sidebar.recents[k].label.clone() } else { data.files.display_name(path) }
+                    detail: g.notion.place(path) ?? data.files.display_dir(path, g.home)
+                    glyph: kit.icons.DOC, action: .File(move path)
+                })
+            }
+            .Notion(id) => if s.quick_open is .Some(open) && open.titles.get(id) is .Some(e) {
+                out.push(notion_item(e, open.titles, now))
+            }
+            .Command(j) => out.push(Item { title: cmds[j].0.clone(), hint: data.platform.keys(cmds[j].1),
+                glyph: kit.icons.COMMAND, action: .Command(cmds[j].2.clone()) })
+        }
+    }
+    if !only && g.notion.searchable(query) {
+        out.push(Item { title: "Search Notion for “$trimmed”", glyph: kit.icons.NOTION, action: .SearchNotion })
+    }
+    if only && !q.is_empty() && g.notion.found(trimmed) is .Some(found) {
+        for page in found {
+            if !out.any({ item => item.action is .Notion(id) && id == page.id }) {
+                out.push(notion_item(page, g.notion.library(), now))
+            }
+        }
+    }
+    out
+}
+
+pub enum Msg { Edit(kit.EditAct), Step(bool, u64), Choose(u64, bool), Hover(u64), Close }
+
+pub fn on(mut g: mdow.Shared, mut s: mdow.App, move m: Msg, mut tx: mdow.Tx) needs { std.sys.Fs } {
+    match move m {
+        .Close => s.quick_open = .None
+        .Edit(a) => if s.quick_open.take() is .Some(q) {
+            let result = q.query.apply(move a)
+            if !result.copy.is_empty() { tx.copy_text(move result.copy) }
+            if result.changed { q.query_changed(mut g.notion) }
+            s.quick_open = .Some(move q)
+        }
+        .Hover(i) => if s.quick_open.take() is .Some(q) { q.selected = i; s.quick_open = .Some(move q) }
+        .Step(forward, n) => if s.quick_open.take() is .Some(q) {
+            q.selected = if n == 0 { 0 } else if forward { (q.selected + 1) % n } else { (q.selected + n - 1) % n }
+            tx.scroll_into_view("qo-${q.selected}")
+            s.quick_open = .Some(move q)
+        }
+        .Choose(i, cmd) => {
+            let .Some(q) = s.quick_open else { return }
+            let query = q.query.text.clone()
+            let list = items(g, s, query)
+            if list.is_empty() { return }
+            let action = list[std.num.min(i, list.len() - 1)].action.clone()
+            s.quick_open = .None
+            match move action {
+                .Heading(pane, row) => s.scroll_to_row(pane, row)
+                .File(path) => s.open_in_front(mut g, path, cmd || tx.cmd())
+                .Notion(id) => {
+                    let path = g.notion.page_path(id)
+                    s.open_in_front(mut g, path, cmd || tx.cmd())
+                }
+                .SearchNotion => s.search_notion(mut g, query)
+                .Command(c) => s.run(mut g, move c, mut tx)
+            }
+        }
+    }
+}
+
+priv fn field(g: mdow.Shared, q: mdow.QuickOpen, p: look.Palette, n: u64, selected: u64, chosen: str, mut v: ui.View<mdow.Msg>) {
+    let waiting = "Searching Notion…"
+    let ty = kit.sans(11.5, kit.REGULAR)
+    // What's said at the end of the field is over it, and leaves the pointer to it.
+    let trailing = if q.waiting() { kit.width_of(mut v, waiting, ty) + 14.0 } else { 0.0 }
+    let f = kit.Field {
+        label: if q.notion_only { "Open from Notion" } else { "Quick Open" }
+        placeholder: if q.notion_only { "Search Notion or paste a link" }
+            else if g.notion.status() is .On { "Search documents, headings, Notion and commands" }
+            else { "Search headings, documents and commands" }
+        plain: true, pad: ui.Insets { left: 8.0, right: 8.0 + trailing }, icon: .Some(kit.icons.SEARCH), width: 580.0, height: 30.75, ty: kit.sans(15.0, kit.REGULAR)
+    }
+    v.stack("query", ui.Box { pad: ui.Insets.xy(10.0, 6.0) }) { mut v =>
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 42.25, 600.0, 0.5), edges: .Foot, fill: p.line })
+        kit.text_edit_with(mut v, p.kit(), "quick-open-field", f, q.query, |move a| -> mdow.Msg { .QuickOpen(.Edit(move a)) }) { mut v =>
+            v.describe(0, mdow.folder_search.spoken(q.query.text, chosen))
+            v.on_key(.Escape, ui.Mods {}, .QuickOpen(.Close))
+            kit.on_key_held(mut v, .Up) { _ => mdow.Msg.QuickOpen(.Step(false, n)) }
+            kit.on_key_held(mut v, .Down) { _ => mdow.Msg.QuickOpen(.Step(true, n)) }
+            kit.on_key_held(mut v, .Enter) { cmd => mdow.Msg.QuickOpen(.Choose(selected, cmd)) }
+        }
+        if q.waiting() {
+            v.row("trailing", ui.Box { h: .Fixed(30.75), justify: .End, align: .Center, pad: ui.Insets { right: 14.0 } }) { mut v =>
+                kit.label(mut v, "waiting", waiting, ty, p.tertiary)
+            }
+        }
+    }
+}
+
+priv fn result(s: mdow.App, p: look.Palette, item: Item, i: u64, on: bool, mut v: ui.View<mdow.Msg>) {
+    let st = v.style(ui.Style {
+        radius: p.r(6.0), bg: if on { .Some(p.on_elevated.soft) } else { .None }
+        pressed_bg: .Some(if on { p.on_elevated.soft_pressed } else { p.on_elevated.selected })
+    })
+    let ty = kit.sans(13.5, kit.MEDIUM)
+    let detail = kit.sans(11.5, kit.REGULAR)
+    let hint = kit.sans(11.5, kit.MEDIUM)
+    let keys = if item.hint.is_empty() { 0.0 } else { kit.width_of(mut v, item.hint, hint) + 10.0 }
+    let room = 533.0 - keys
+    let name = kit.width_of(mut v, item.title, ty)
+    let title = std.f32.min(name, room)
+    let rest = room - title
+    let id = v.scope_id().child("qo-$i")
+    // Beside a cut title there's no room left for the detail, so only one of them is ever cut in view.
+    let (at, help) = if kit.is_cut(mut v, item.title, ty, room) { (ui.Rect.new(35.0, (36.0 - ty.line_height()) / 2.0, title, ty.line_height()), item.title.clone()) }
+        else {
+            let cut = kit.is_cut(mut v, item.detail, detail, rest)
+            (ui.Rect.new(45.0 + title, (36.0 - detail.line_height()) / 2.0, rest, detail.line_height()), if cut { item.detail.clone() } else { "" })
+        }
+    v.row("qo-$i", ui.Box { style: st, h: .Fixed(36.0), gap: 10.0, pad: ui.Insets.xy(10.0, 0.0), align: .Center }) { mut v =>
+        kit.press(mut v, .QuickOpen(.Choose(i, false)), item.title, if on { ui.CHECKED } else { 0u8 }, "")
+        v.part(.Option)
+        v.traits(if on { ui.LIT } else { 0u16 })
+        // The field is the only Tab stop: the arrows move the highlight from there.
+        v.pointer_only()
+        kit.icon(mut v, "icon", item.glyph, 15.0, if on { p.accent } else { p.tertiary })
+        kit.line(mut v, "title", item.title, ty, p.text, .Fixed(title))
+        kit.line_middle(mut v, "detail", item.detail, detail, p.tertiary, rest)
+        if !item.hint.is_empty() { kit.label(mut v, "hint", item.hint, hint, p.tertiary) }
+    }
+    v.on_input { move e =>
+        if e.kind is .Move && !on { ui.Reply.Send(mdow.Msg.QuickOpen(.Hover(i))) }
+        else { mdow.sidebar.cut_tip(s, id, at, help, e) }
+    }
+    v.input_pointer_only()
+}
+
+pub fn view(g: mdow.Shared, s: mdow.App, q: mdow.QuickOpen, p: look.Palette, height: f32, mut v: ui.View<mdow.Msg>) {
+    let list = items(g, s, q.query.text)
+    let n = list.len()
+    let selected = std.num.min(q.selected, n.saturating_sub(1))
+    let h = std.f32.min(std.f32.min(390.0, height - 160.0), std.num.max(n, 1).to_f32() * 36.0 + 12.0)
+    let radius = p.r(12.0)
+    let modal = v.style(ui.Style { overlay: true, blocks_input: true })
+    v.stack("quick-open-layer", ui.Box { style: modal, h: .Fill }) { mut v =>
+        v.key(.Escape, ui.Mods {}, .QuickOpen(.Close))
+        v.rect("outside", ui.Box { h: .Fill })
+        v.on_click(.QuickOpen(.Close))
+        v.pointer_only()
+        v.decorative()
+        v.col("mid", ui.Box { h: .Fill, pad: ui.Insets { top: 72.0 }, align: .Center }) { mut v =>
+            let st = v.style(ui.Style { bg: .Some(p.elevated), radius, shadow_dy: 18.0, shadow_blur: 48.0, shadow_alpha: p.shadow.a, shadow_tint: p.shadow })
+            v.col("quick-open", ui.Box { w: .Fixed(600.0), style: st }) { mut v =>
+                v.describe_dialog()
+                v.traits(ui.MODAL)
+                v.name("Quick Open")
+                let clip = v.style(ui.Style { radius, clip_children: true, border_w: 1.0, border: .Some(p.float_line()) })
+                v.col("panel", ui.Box { style: clip }) { mut v =>
+                    field(g, q, p, n, selected, if n > 0 { list[selected].title.clone() } else { "" }, mut v)
+                    v.scroll("quick-open-list", ui.Box { h: .Fixed(h) }) { mut v =>
+                        v.col("rows", ui.Box { pad: ui.Insets.all(6.0) }) { mut v =>
+                            kit.say(mut v, "Results", 0, "")
+                            v.part(.Listbox)
+                            v.traits(ui.VERTICAL)
+                            if list.is_empty() {
+                                let busy = q.waiting() || (q.notion_only && g.notion.account().listing)
+                                v.row("empty", ui.Box { pad: ui.Insets.xy(12.0, 10.0) }) { mut v =>
+                                    kit.label(mut v, "label", if busy { "Looking in Notion…" } else { "No matches" }, kit.sans(13.0, kit.REGULAR), p.tertiary)
+                                }
+                            }
+                            for i in 0..n { result(s, p, list[i], i, selected == i, mut v) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

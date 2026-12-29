@@ -1,0 +1,240 @@
+/// `Collection`: a reader's "next heading", asked for as a rule that objects match or don't.
+namespace atspi
+
+/// How a rule's list is to be met.
+@derive(Copy, Eq)
+enum Match { Never, All, Any, None_, Empty }
+
+/// A list with how it's to be met.
+struct Rule {
+    /// States and roles are bits in words of 32.
+    states: Vec<u32>
+    by_state: Match
+    attributes: Vec<(str, str)>
+    by_attribute: Match
+    roles: Vec<u32>
+    by_role: Match
+    interfaces: Vec<str>
+    by_interface: Match
+    invert: bool
+}
+
+fn match_of(v: dbus.Value) -> Match fails { No } {
+    let .I32(n) = v else { fail No.Arguments("A match type is an integer.") }
+    match n {
+        0 => .Never
+        1 => .All
+        2 => .Any
+        3 => .None_
+        4 => .Empty
+        _ => fail No.Arguments("invalid AT-SPI2 MatchType: $n")
+    }
+}
+
+fn words_of(v: dbus.Value) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for x in v.items() ?? [] { if x is .I32(n) { out.push((n.to_i64() & 4294967295).to_u32()) } }
+    out
+}
+
+/// An attribute's values, which come with a colon between them and a backslash before one that's
+/// part of a value.
+fn values_of(raw: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let one = ""
+    let escaped = false
+    for c in std.text.chars(raw) {
+        if escaped { one.push_char(c); escaped = false }
+        else if c == '\\' { escaped = true }
+        else if c == ':' { out.push(std.mem.take(mut one)) }
+        else { one.push_char(c) }
+    }
+    if escaped { one.push("\\") }
+    out.push(move one)
+    out
+}
+
+fn Rule.from_value(v: dbus.Value) -> Rule fails { No } {
+    let parts = v.items() ?? fail No.Arguments("A rule is a struct.")
+    let attributes: Vec<(str, str)> = []
+    for e in parts[2].entries() ?? [] {
+        for one in values_of(e.value.as_str() ?? "") { attributes.push(((e.key.as_str() ?? "").to_owned(), one.clone())) }
+    }
+    Rule {
+        states: words_of(parts[0]), by_state: match_of(parts[1])?, attributes, by_attribute: match_of(parts[3])?
+        roles: words_of(parts[4]), by_role: match_of(parts[5])?, interfaces: [(x.as_str() ?? "").to_owned() for x in parts[6].items() ?? []]
+        by_interface: match_of(parts[7])?, invert: parts[8].as_bool() ?? false
+    }
+}
+
+/// Whether a rule's empty list is met, for an object that has `none` of what it's about.
+fn empty_met(by: Match, none: bool) -> bool {
+    match by {
+        .Never => false
+        .Empty => none
+        _ => true
+    }
+}
+
+fn met(by: Match, all: bool, any: bool) -> bool {
+    match by {
+        .Never => false
+        .All | .Empty => all
+        .Any => any
+        .None_ => !any
+    }
+}
+
+fn blank(words: Vec<u32>) -> bool {
+    for w in words { if w != 0 { return false } }
+    true
+}
+
+fn Rule.states_met(r: Rule, states: u64) -> bool {
+    if blank(r.states) { return empty_met(r.by_state, states == 0) }
+    let all = true
+    let any = false
+    for i in 0..r.states.len() {
+        let have = if i == 0 { (states & 4294967295).to_u32() } else if i == 1 { (states >> 32).to_u32() } else { 0 }
+        if r.states[i] & ~have != 0 { all = false }
+        if r.states[i] & have != 0 { any = true }
+    }
+    met(r.by_state, all, any)
+}
+
+fn Rule.role_met(r: Rule, role: u32) -> bool {
+    if blank(r.roles) { return empty_met(r.by_role, false) }
+    let at = (role / 32).to_u64()
+    let has = at < r.roles.len() && r.roles[at] & (1 << (role % 32)) != 0
+    // An object has one role, so it can only have all of them when one is asked for.
+    let asked: u32 = 0
+    for w in r.roles { asked = std.u32.saturating_add(asked, w.popcount()) }
+    met(r.by_role, has && asked == 1, has)
+}
+
+fn Rule.interfaces_met(r: Rule, has: u32) -> bool {
+    if r.interfaces.is_empty() { return empty_met(r.by_interface, false) }
+    let all = true
+    let any = false
+    for name in r.interfaces {
+        let low = std.text.ascii_lower_str(name)
+        let short = if low.starts_with(PREFIX) { low[PREFIX.len()..].clone() } else { move low }
+        let want = "${std.text.ascii_lower_str(PREFIX)}$short"
+        let ok = false
+        // "action(click)" asks for an action by name.
+        if short.starts_with("action(") { ok = has & ACTION != 0 && short == "action(click)" }
+        else {
+            for (bit, full) in INTERFACES { if has & bit != 0 && std.text.ascii_lower_str(full) == want { ok = true } }
+        }
+        if ok { any = true } else { all = false }
+    }
+    met(r.by_interface, all, any)
+}
+
+fn Rule.attributes_met(r: Rule, w: Window, i: u32) -> bool {
+    let has = w.attributes(i)
+    if r.attributes.is_empty() { return empty_met(r.by_attribute, has.is_empty()) }
+    let all = true
+    let any = false
+    for (key, value) in r.attributes {
+        let ok = false
+        for (k, v) in has {
+            if std.text.ascii_lower_str(k) == std.text.ascii_lower_str(key) && std.text.ascii_lower_str(v) == std.text.ascii_lower_str(value) { ok = true }
+        }
+        if ok { any = true } else { all = false }
+    }
+    met(r.by_attribute, all, any)
+}
+
+fn Rule.matches(r: Rule, w: Window, i: u32) -> bool {
+    if r.by_state == .Never || r.by_attribute == .Never || r.by_role == .Never || r.by_interface == .Never { return false }
+    let ok = r.role_met(w.tree.nodes[i.to_u64()].role) && r.states_met(w.states(i)) && r.interfaces_met(w.interfaces(i))
+        && r.attributes_met(w, i)
+    ok != r.invert
+}
+
+/// The order an answer is in: as read, or backwards. None for the orders by Tab, which say nothing.
+fn backwards(sort: u32) -> Option<bool> fails { No } {
+    match sort {
+        1 | 2 => .Some(false)
+        4 | 5 => .Some(true)
+        0 | 3 | 6 => .None
+        _ => fail No.Arguments("invalid AT-SPI2 SortOrder: $sort")
+    }
+}
+
+/// The siblings before or after `i` on each level up to `top`, or only on its own.
+fn Window.beside(w: Window, i: u32, top: u32, after: bool, levels: bool) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let at = i
+    while at != top && at != NONE {
+        let p = w.tree.nodes[at.to_u64()].parent
+        if after {
+            let c = w.after(at)
+            while c != NONE { out.push(c); c = w.after(c) }
+        }
+        at = if levels { p } else { top }
+    }
+    out
+}
+
+fn upto(from: u32, to: u32) -> Vec<u32> { [i for i in from..std.num.max(from, to)] }
+
+/// The first `most` (0 for all) that match, from the front or the back.
+fn Window.pick(w: Window, r: Rule, from: Vec<u32>, back: bool, most: i32) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let n = from.len()
+    for j in 0..n {
+        let i = if back { from[n - 1 - j] } else { from[j] }
+        if r.matches(w, i) { out.push(i) }
+        if most > 0 && out.len() >= most.to_i64().to_u64() { break }
+    }
+    out
+}
+
+fn Server.collection(s: Server, k: u64, i: u32, member: str, args: [dbus.Value]) -> Vec<dbus.Value> fails { No } {
+    let w = s.windows[k]
+    let end = w.seats[i.to_u64()].end
+    if member == "GetActiveDescendant" { return [s.maybe(k, .None)] }
+    if member == "GetMatches" {
+        let r = Rule.from_value(args[0])?
+        let .Some(back) = backwards(u32_at(args, 1))? else { return [s.objects(k, [])] }
+        let most = i32_at(args, 2)
+        if most < 0 { return [s.objects(k, [])] }
+        let from = if bool_at(args, 3) { upto(i + 1, end) } else { w.children(i) }
+        return [s.objects(k, w.pick(r, from, back, most))]
+    }
+    // The other two start at an object.
+    let path = args[0].as_str() ?? ""
+    let r = Rule.from_value(args[1])?
+    let sort = backwards(u32_at(args, 2))?
+    let tree = u32_at(args, 3)
+    if tree > 2 { fail No.Arguments("invalid AT-SPI2 TreeTraversalType: $tree") }
+    let to = member == "GetMatchesTo"
+    let scoped = to && bool_at(args, 4)
+    let most = i32_at(args, if to { 5 } else { 4 })
+    let deep = bool_at(args, if to { 6 } else { 5 })
+    let at: u32 = match s.place(path) {
+        .Some(.Object(j, n)) if j == k => n
+        _ => fail No.Arguments("No object at $path")
+    }
+    let .Some(back) = sort else { return [s.objects(k, [])] }
+    if most < 0 || !w.within(at, i) { return [s.objects(k, [])] }
+    if !to {
+        let last = w.seats[at.to_u64()].end
+        let from: Vec<u32> = match tree {
+            0 => if deep { upto(at + 1, last) } else { w.children(at) }
+            1 => if at == i { [] } else if deep { upto(at + 1, w.seats[w.tree.nodes[at.to_u64()].parent.to_u64()].end) } else { w.beside(at, i, true, false) }
+            _ => if deep { upto(at + 1, end) } else if at == i { w.children(i) } else { w.beside(at, i, true, true) }
+        }
+        return [s.objects(k, w.pick(r, from, back, most))]
+    }
+    if at == i { return [s.objects(k, [])] }
+    let scope = if scoped { w.tree.nodes[at.to_u64()].parent } else { i }
+    let from = if deep { upto(scope + 1, at) } else { w.children(scope).filter { c => c < at } }
+    // Backwards from the object it takes the nearest, forwards to it the first.
+    let near = tree == 2
+    let found = w.pick(r, from, near, most)
+    if back == near { found.reverse() }
+    [s.objects(k, found)]
+}

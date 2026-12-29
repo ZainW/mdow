@@ -1,0 +1,376 @@
+namespace doc.html
+
+pub fn decode_entities(text: str) -> str {
+    text.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">")
+        .replace("&quot;", "\"").replace("&#39;", "'").replace("&nbsp;", " ")
+}
+
+pub fn html_title(html: str) -> Option<str> {
+    let lower = std.text.ascii_lower_str(html)
+    let start = (try lower.find("<title")).ok()?
+    let end = (try lower.find_from(">", start)).ok()? + 1
+    let close = (try lower.find_from("</title>", end)).ok()?
+    let raw: str = html[end..close]
+    let title = decode_entities(doc.trim(raw).to_owned())
+    if title.is_empty() { .None } else { .Some(title) }
+}
+
+pub fn name_of(tag: str) -> str {
+    let i: u64 = 0
+    while i < tag.len() && tag.byte(i) is '<' | '/' { i += 1 }
+    let start = i
+    while i < tag.len() && tag.byte(i) > 32 && !(tag.byte(i) is '>' | '/') { i += 1 }
+    let name: view str = tag[start..i]
+    std.text.ascii_lower_str(name.to_owned())
+}
+
+pub fn attr(tag: str, name: str) -> Option<str> {
+    let lower = std.text.ascii_lower_str(tag)
+    let i: u64 = 0
+    while (try lower.find_from(name, i)).ok() is .Some(pos) {
+        i = pos + name.len()
+        if pos > 0 && tag.byte(pos - 1) > 32 { continue }
+        while i < tag.len() && tag.byte(i) <= 32 { i += 1 }
+        if i == tag.len() || tag.byte(i) != '=' { continue }
+        i += 1
+        while i < tag.len() && tag.byte(i) <= 32 { i += 1 }
+        let quote: u8 = if i < tag.len() && tag.byte(i) is '"' | '\'' { tag.byte(i) } else { 0 }
+        if quote != 0 { i += 1 }
+        let start = i
+        while i < tag.len() {
+            let b = tag.byte(i)
+            if b == quote || (quote == 0 && (b <= 32 || b == '>')) { break }
+            i += 1
+        }
+        let value: view str = tag[start..i]
+        return .Some(decode_entities(value.to_owned()))
+    }
+    .None
+}
+
+pub fn tag_end(s: str, start: u64) -> Option<u64> {
+    let tail: view str = s[start..]
+    if tail.starts_with("<!--") { return .Some((try s.find_from("-->", start + 4)).ok()? + 3) }
+    let quote: u8 = 0
+    let equals = false
+    for i in start..s.len() {
+        let b = s.byte(i)
+        if quote != 0 {
+            if b == quote { quote = 0 }
+        } else if equals && b is '"' | '\'' { quote = b }
+        else if b == '>' { return .Some(i + 1) }
+        if b > 32 { equals = quote == 0 && b == '=' }
+    }
+    .None
+}
+
+priv struct Element {
+    priv tag: str = ""
+    priv content: str = ""
+    priv target: str = ""
+    priv number: u64 = 1
+    priv header: bool = false
+    priv code: bool = false
+    priv link: bool = false
+}
+
+priv fn newline(mut out: str, double: bool) {
+    if out.is_empty() { return }
+    if !out.ends_with("\n") { out.push("\n") }
+    if double && !out.ends_with("\n\n") { out.push("\n") }
+}
+
+priv fn backticks(s: str, minimum: u64) -> str {
+    let width = minimum
+    let run: u64 = 0
+    for i in 0..s.len() {
+        if s.byte(i) == '`' {
+            run += 1
+            width = std.num.max(width, run + 1)
+        } else { run = 0 }
+    }
+    "`".repeat(width)
+}
+
+/// A Markdown link or picture destination, in angle brackets, with its own punctuation escaped.
+priv fn destination(target: str) -> str {
+    target.replace("\\", "\\\\").replace("<", "\\<").replace(">", "\\>")
+}
+
+/// An image's alt text, with what Markdown would read as formatting escaped.
+priv fn escape_alt(raw: str) -> str {
+    let out = ""
+    for c in raw.chars() {
+        if c is '\\' | '*' | '_' | '`' | '[' | ']' | '<' | '>' | '~' | '$' | '|' | '&' | '!' { out.push("\\") }
+        out.push_char(c)
+    }
+    out
+}
+
+/// The language in a `class` attribute: the first token that says `language-…`.
+priv fn language(class: str) -> Option<str> {
+    for token in class.split_whitespace() {
+        if token.starts_with("language-") { return .Some(token[9..].clone()) }
+    }
+    .None
+}
+
+priv fn adjacent_marker(tag: str, rest: str) -> u64 {
+    match tag {
+        "strong" | "b" => if rest.starts_with("<b>") { 3 } else if rest.starts_with("<strong>") { 8 } else { 0 }
+        "em" | "i" => if rest.starts_with("<i>") { 3 } else if rest.starts_with("<em>") { 4 } else { 0 }
+        "code" if rest.starts_with("<code>") => 6
+        _ => 0
+    }
+}
+
+priv fn close(mut stack: Vec<Element>) {
+    let el = stack.pop() ?? Element {}
+    let i = stack.len() - 1
+    let s = el.content.trim()
+    if s.is_empty() && el.tag != "td" && el.tag != "th" && el.tag != "a" { return }
+    let marker = match el.tag {
+        "strong" | "b" => "**"
+        "i" | "em" => "*"
+        "code" if stack[i].tag != "pre" => backticks(s, 1)
+        _ => ""
+    }
+    if !marker.is_empty() {
+        if el.content.starts_with(" ") && !stack[i].content.ends_with(" ") { stack[i].content.push(" ") }
+        let pad = if el.tag == "code" && (s.starts_with("`") || s.ends_with("`")) { " " } else { "" }
+        stack[i].content.push("$marker$pad$s$pad$marker")
+        if el.content.ends_with(" ") { stack[i].content.push(" ") }
+        return
+    }
+    match el.tag {
+        "a" if el.link => {
+            stack[i].content.push("[${el.content}](<${destination(el.target)}>)")
+        }
+        "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
+            newline(mut stack[i].content, true)
+            for _ in 0..(el.tag.byte(1) - '0').to_u64() { stack[i].content.push("#") }
+            stack[i].content.push(" $s\n\n")
+        }
+        "pre" if el.code => {
+            let fence = backticks(el.content, 3)
+            newline(mut stack[i].content, true)
+            stack[i].content.push("$fence${el.target}\n${el.content}")
+            newline(mut stack[i].content, false)
+            stack[i].content.push("$fence\n\n")
+        }
+        "blockquote" => {
+            newline(mut stack[i].content, true)
+            stack[i].content.push("> ${s.replace("\n", "\n> ")}\n\n")
+        }
+        "li" => {
+            newline(mut stack[i].content, false)
+            let lead = if stack[i].tag == "ol" { "${stack[i].number}. " } else { "- " }
+            if stack[i].number < std.u64.MAX { stack[i].number += 1 }
+            stack[i].content.push("$lead${s.replace("\n", "\n    ")}\n")
+            if el.content.ends_with("\n\n") { stack[i].content.push("\n") }
+        }
+        "td" | "th" if stack[i].tag == "tr" && (el.tag == "th" || stack[i].header) => {
+            stack[i].header = true
+            stack[i].number += 1
+            let cell = s.replace("\r", "").replace("\n", " ")
+            stack[i].content.push("| ${cell.replace("|", "\\|")} ")
+        }
+        "tr" if el.header => {
+            stack[i].header = true
+            let first = stack[i].content.trim_view().is_empty()
+            stack[i].content.push("$s|\n")
+            if first {
+                for _ in 1..el.number { stack[i].content.push("| --- ") }
+                stack[i].content.push("|\n")
+            }
+        }
+        "ul" | "ol" if stack[i].tag == "li" => {
+            newline(mut stack[i].content, false)
+            stack[i].content.push(s)
+        }
+        "p" | "div" | "section" | "article" | "main" | "aside" | "header" | "footer"
+        | "nav" | "ul" | "ol" | "table" | "tr" | "td" | "th" | "figure" | "figcaption" | "address" | "dl" | "dt" | "dd" | "details" | "summary" => {
+            newline(mut stack[i].content, true)
+            stack[i].content.push(s)
+            stack[i].content.push("\n\n")
+        }
+        _ => stack[i].content.push(el.content)
+    }
+}
+
+priv fn add_text(mut out: str, text: str, literal: bool, anchor: bool) {
+    let s = md.unescape(text.replace("\\", "\\\\"))
+    if literal { out.push(s); return }
+    for c in s.chars() {
+        if c == ' ' || (c >= 9 && c <= 13) {
+            if (anchor || !out.is_empty()) && !out.ends_with(" ") && !out.ends_with("\n") { out.push(" ") }
+        } else {
+            if c is '\\' | '*' | '_' | '`' | '[' | ']' | '<' | '>' | '~' | '$' | '|' | '&' ||
+                (c is '#' | '-' | '+' && (out.is_empty() || out.ends_with("\n"))) ||
+                (c is '.' | ')' && out.len() <= 9 && (std.num.parse_u64(out) ?? std.u64.MAX) != std.u64.MAX) {
+                out.push("\\")
+            }
+            out.push_char(c)
+        }
+    }
+}
+
+pub fn html_to_markdown(html: str) -> str {
+    let lower = std.text.ascii_lower_str(html)
+    let stack: Vec<Element> = [Element {}]
+    let i: u64 = 0
+    let ignored: u64 = 0
+    while i < html.len() {
+        let start = html.find_from("<", i) ?? html.len()
+        let top = stack.len() - 1
+        if i < start {
+            let literal = stack[top].tag == "code" || stack[top].tag == "pre"
+            let anchor = stack[top].tag == "a"
+            add_text(mut stack[top].content, html[i..start], literal, anchor)
+        }
+        if start == html.len() { break }
+        i = start + 1
+        if i == html.len() || !(std.text.is_ascii_alpha(html.byte(i)) || html.byte(i) is '/' | '!' | '?') {
+            stack[top].content.push("\\<")
+            continue
+        }
+        let .Some(end) = tag_end(html, start) else { break }
+        let tag: view str = html[start..end]
+        let name = name_of(tag)
+        i = end
+        if tag.starts_with("<!") || tag.starts_with("<?") { continue }
+        if tag.starts_with("</") {
+            if ignored > 0 { ignored -= 1; continue }
+            if stack[top].tag == name {
+                let n = adjacent_marker(name, lower[i..])
+                if n > 0 {
+                    stack[top].tag = name_of(lower[i..i + n])
+                    i += n
+                    continue
+                }
+            }
+            let pos = top
+            while pos > 0 && stack[pos].tag != name { pos -= 1 }
+            if pos > 0 { while stack.len() > pos { close(mut stack) } }
+            continue
+        }
+        match name {
+            "xmp" => {
+                let end_text = lower.find_from("</xmp>", i) ?? html.len()
+                add_text(mut stack[top].content, html[i..end_text], false, false)
+                i = end_text + 6
+            }
+            "script" | "style" | "noscript" | "template" | "head" | "iframe" | "svg" | "title" => {
+                if !tag.ends_with("/>") {
+                    let close = "</$name>"
+                    if name == "head" {
+                        let end = lower.find_from(close, i) ?? lower.len()
+                        let body = lower.find_from("<body", i) ?? lower.len()
+                        if body < end { i = body } else { i = std.num.min(lower.len(), end + close.len()) }
+                    } else {
+                        i = (lower.find_from(close, i) ?? lower.len()) + close.len()
+                    }
+                }
+            }
+            "br" => stack[top].content.push("  \n")
+            "hr" => stack[top].content.push("\n\n---\n\n")
+            "img" => {
+                let alt = escape_alt(attr(tag, "alt") ?? "")
+                let src = attr(tag, "src") ?? ""
+                stack[top].content.push("![$alt](<${destination(src)}>)")
+            }
+            "meta" | "base" | "input" | "link" | "area" | "wbr" | "source" | "col" | "embed"
+            | "param" | "track" | "thead" | "tbody" | "tfoot" => ()
+            _ => {
+                if tag.ends_with("/>") { continue }
+                if name == "li" && stack[top].tag == "li" {
+                    close(mut stack)
+                    top -= 1
+                }
+                if stack.len() > 128 { ignored += 1; continue }
+                if name == "code" && stack[top].tag == "pre" {
+                    stack[top].code = true
+                    if language(attr(tag, "class") ?? "") is .Some(lang) { stack[top].target = lang }
+                }
+                let href = if name == "a" { attr(tag, "href") } else { Option<str>.None }
+                let target = if name == "a" { md.unescape(href ?? "") } else if name == "pre" { language(attr(tag, "class") ?? "") ?? "" } else { "" }
+                let start = std.num.parse_i64(attr(tag, "start") ?? "") ?? 1
+                let number: u64 = if name == "ol" && start >= 1 && start <= 2_147_483_647 { start.to_u64() } else { 1 }
+                let header = name == "tr" && stack[top].header
+                stack.push(Element { tag: name, target, number, header, link: href is .Some(_) })
+            }
+        }
+    }
+    while stack.len() > 1 { close(mut stack) }
+    stack[0].content.trim()
+}
+
+namespace doc
+
+priv fn html_blocks(html: str, mut ctx: Ctx, nesting: u64) -> Vec<Block> {
+    if trim(html).is_empty() || ctx.html_depth >= 2 { return [] }
+    let md = doc.html.html_to_markdown(html)
+    if trim(md).is_empty() { return [] }
+    ctx.html_depth += 1
+    let blocks = parse_blocks(md, mut ctx, nesting + 1)
+    ctx.html_depth -= 1
+    blocks
+}
+
+priv fn html_inlines(html: str, mut ctx: Ctx, nesting: u64) -> Vec<Inline> {
+    let out: Vec<Inline> = []
+    let blocks = html_blocks(html, mut ctx, nesting)
+    for b in move blocks {
+        match move b {
+            .Paragraph(xs) | .Heading { inlines: xs, .. } => {
+                if !out.is_empty() { out.push(.Text(" ")) }
+                out.append_move(move xs)
+            }
+            _ => ()
+        }
+    }
+    out
+}
+
+priv fn disclosures(mut r: Reader, html: str, mut ctx: Ctx) {
+    let lower = std.text.ascii_lower_str(html)
+    let at: u64 = 0
+    let pos: u64 = 0
+    if lower.contains("<details") || lower.contains("</details") {
+        while (try lower.find_from("<", pos)).ok() is .Some(start) {
+            let tail: view str = lower[start..]
+            pos = start + 1
+            if pos == html.len() || !(std.text.is_ascii_alpha(lower.byte(pos)) || lower.byte(pos) is '/' | '!') { continue }
+            let .Some(end) = doc.html.tag_end(lower, start) else { break }
+            pos = end
+            if !tail.starts_with("<details") && !tail.starts_with("</details") && !tail.starts_with("<summary") { continue }
+            r.current.blocks.append_move(html_blocks(html[at..start], mut ctx, r.nesting))
+            at = end
+            if tail.starts_with("<details") {
+                if r.nesting >= MAX_NESTING { r.current.ignored += 1; continue }
+                ctx.details += 1
+                r.nesting += 1
+                let open = false
+                let tag: view str = lower[start..end]
+                for w in tag.to_owned().replace(">", " ").replace("/", " ").split_whitespace() {
+                    if w == "open" || w.starts_with("open=") { open = true }
+                }
+                let parent = std.mem.take(mut r.current.blocks)
+                r.current.disclosures.push(Disclosure { id: ctx.details, open, parent })
+            } else if tail.starts_with("</details") {
+                if r.current.ignored > 0 { r.current.ignored -= 1 }
+                else { close_details(mut r) }
+            } else {
+                let close = lower.find_from("</summary", end) ?? html.len()
+                let summary = html_inlines(html[end..close], mut ctx, r.nesting)
+                let n = r.current.disclosures.len()
+                if n > 0 && r.current.disclosures[n - 1].summary.is_empty() {
+                    r.current.disclosures[n - 1].summary = summary
+                } else { r.current.blocks.push(.Paragraph(summary)) }
+                at = std.num.min(html.len(), (lower.find_from(">", close) ?? html.len()) + 1)
+                pos = at
+            }
+        }
+    }
+    r.current.blocks.append_move(html_blocks(html[at..], mut ctx, r.nesting))
+}

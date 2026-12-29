@@ -1,0 +1,243 @@
+/// The companion's data model.
+namespace companion.types
+
+/// Why something couldn't be done, in words for the person.
+@derive(Eq, Show)
+pub struct Failed { pub message: str }
+
+pub fn Failed.new(message: str) -> Failed { Failed { message: message.clone() } }
+
+@derive(Copy, Eq, Show)
+pub enum Availability { Available, Missing, Outdated, Failed }
+
+@derive(Eq, Show)
+pub struct RuntimeStatus {
+    pub availability: Availability
+    /// `opencode --version`, when the binary was found.
+    pub version: Option<str> = .None
+    pub detail: Option<str> = .None
+}
+
+pub fn RuntimeStatus.new(availability: Availability, move version: Option<str>, move detail: Option<str>) -> RuntimeStatus {
+    RuntimeStatus { availability, version, detail }
+}
+
+@derive(Eq, Show)
+pub struct ModelOption {
+    /// `providerID/modelID`, the form OpenCode uses everywhere.
+    pub value: str
+    pub name: str
+    pub provider_id: str
+    pub provider_name: str
+}
+
+@derive(Eq, Show)
+pub struct ModelState {
+    pub options: Vec<ModelOption> = []
+    pub current: Option<str> = .None
+    pub stale: bool = true
+    pub unavailable_reason: Option<str> = .None
+    /// The current model's effort levels, for agents that offer them (empty otherwise).
+    pub efforts: Vec<EffortOption> = []
+    /// The effort the current model runs at.
+    pub effort: Option<str> = .None
+}
+
+/// One of a model's effort levels, as an ACP agent offers it: "low", "high"…
+@derive(Eq, Show)
+pub struct EffortOption {
+    pub value: str
+    pub name: str
+}
+
+pub fn ModelState.loading() -> ModelState {
+    ModelState { unavailable_reason: .Some("Loading models…") }
+}
+
+pub fn ModelState.unavailable(move reason: Option<str>) -> ModelState {
+    ModelState { unavailable_reason: reason }
+}
+
+pub fn ModelState.current_option(m: ModelState) -> Option<view ModelOption> {
+    let .Some(value) = m.current else { return .None }
+    for i in 0..m.options.len() {
+        if m.options[i].value == value { return m.options.get_view(i) }
+    }
+    .None
+}
+
+/// Whether `value` is one of the models listed.
+pub fn ModelState.has(m: ModelState, value: str) -> bool {
+    m.options.any { o => o.value == value }
+}
+
+/// Providers in the order their models are listed.
+pub fn ModelState.providers(m: ModelState) -> Vec<str> {
+    let seen: Vec<str> = []
+    for o in m.options {
+        if !seen.contains(o.provider_name) { seen.push(o.provider_name.clone()) }
+    }
+    seen
+}
+
+/// A document attached to the message with @.
+@derive(Eq, Show)
+pub struct ContextTag {
+    pub path: str
+    pub source_id: str
+}
+
+pub fn ContextTag.new(path: str) -> ContextTag {
+    ContextTag { path: path.clone(), source_id: "tag:$path" }
+}
+
+@derive(Eq, Show)
+pub struct Citation {
+    pub source_id: str
+    pub path: str
+    pub label: str
+}
+
+@derive(Copy, Eq, Show)
+pub enum ToolState { Pending, Running, Completed, Error, Cancelled }
+
+@derive(Copy, Eq, Show)
+pub enum FileStatus { Added, Modified, Deleted }
+
+@derive(Eq, Show)
+pub struct FileChange {
+    /// Absolute path of the changed document.
+    pub path: str
+    /// Path relative to the session folder, for display.
+    pub display_path: str
+    /// Unified diff of the change.
+    pub patch: str = ""
+    pub additions: i64 = 0
+    pub deletions: i64 = 0
+    pub status: FileStatus
+}
+
+@derive(Copy, Eq, Show)
+pub enum ChangeStatus { Pending, Applied, Rejected, Failed }
+
+@derive(Eq, Show)
+pub struct ToolPart {
+    pub tool_call_id: str
+    pub name: str
+    pub state: ToolState
+    pub input: Option<str> = .None
+    pub output: Option<str> = .None
+    pub error: Option<str> = .None
+    /// ACP's kind ("read", "search", "execute"…), when the agent says.
+    pub kind: Option<str> = .None
+}
+
+pub fn ToolPart.new(tool_call_id: str, name: str, state: ToolState) -> ToolPart {
+    ToolPart { tool_call_id: tool_call_id.clone(), name: name.clone(), state }
+}
+
+@derive(Eq, Show)
+pub struct ChangePart {
+    pub tool_call_id: str
+    /// Set while OpenCode waits for the user's decision.
+    pub permission_id: Option<str> = .None
+    pub status: ChangeStatus
+    pub files: Vec<FileChange> = []
+    pub error: Option<str> = .None
+}
+
+/// OpenCode is waiting for the user to accept or decline.
+pub fn ChangePart.awaiting_review(c: ChangePart) -> bool {
+    c.status == .Pending && c.permission_id.is_some()
+}
+
+/// Accepted, and OpenCode has not confirmed the write yet.
+pub fn ChangePart.applying(c: ChangePart) -> bool {
+    c.status == .Pending && c.permission_id.is_none()
+}
+
+@derive(Eq, Show)
+pub enum Part {
+    Text(str)
+    Thinking { text: str, done: bool }
+    Tool(ToolPart)
+    Change(ChangePart)
+    Status(str)
+}
+
+@derive(Copy, Eq, Show)
+pub enum Role { User, Assistant }
+
+@derive(Copy, Eq, Show)
+pub enum MessageStatus { Streaming, Complete, Error, Cancelled }
+
+/// When a reasoning part started and last grew, in ms since 1970.
+@derive(Copy, Eq, Show)
+pub struct Span {
+    pub from: u64
+    pub to: u64
+}
+
+pub struct Message {
+    pub id: str
+    pub role: Role
+    pub content: str = ""
+    pub parts: Vec<Part> = []
+    pub citations: Vec<Citation> = []
+    pub status: Option<MessageStatus> = .None
+    /// What a question carried: the document being viewed and the ones attached with @.
+    pub context: Option<str> = .None
+    /// When each reasoning part (by index) started and last grew.
+    pub thinking: Map<u64, Span> = Map.new<u64, Span>()
+}
+
+/// Hands out ids for messages and turns. Each owner keeps one for as long as it lives, so an id
+/// is never used twice in the same chat or by the same agent.
+@derive(Copy)
+pub struct Ids { priv next: u64 }
+
+pub fn Ids.new() -> Ids { Ids { next: 1 } }
+
+/// A fresh id for a message or a turn.
+pub fn Ids.new_id(mut ids: Ids, prefix: str) -> str {
+    let n = ids.next
+    ids.next += 1
+    "$prefix-$n"
+}
+
+pub fn Message.new(mut ids: Ids, role: Role, content: str, status: Option<MessageStatus>) -> Message {
+    let parts: Vec<Part> = []
+    if !content.is_empty() { parts.push(.Text(content.clone())) }
+    Message { id: ids.new_id("msg"), role, content: content.clone(), parts, status }
+}
+
+/// What the service tells the conversation as a turn streams in.
+@derive(Eq, Show)
+pub enum Update {
+    Delta(str)
+    Thinking(str)
+    ThinkingDone
+    Tool(ToolPart)
+    Change {
+        tool_call_id: str
+        permission_id: Option<str>
+        status: ChangeStatus
+        files: Option<Vec<FileChange>>
+        error: Option<str>
+    }
+    /// A status line in the reply; no agent sends one yet.
+    Status(str)
+    Citation(Citation)
+    Warning(str)
+    Error(str)
+    Done(str)
+    Cancelled(str)
+}
+
+/// A change update with only a status, the common case.
+pub fn Update.change(tool_call_id: str, status: ChangeStatus) -> Update {
+    .Change { tool_call_id: tool_call_id.clone(), permission_id: .None, status, files: .None, error: .None }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Decision { Approve, Reject }

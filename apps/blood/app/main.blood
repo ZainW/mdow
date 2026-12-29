@@ -1,0 +1,91 @@
+/// Mdow: a markdown reader. `mdow README.md docs/` opens a window; `--snap out.png` draws one
+/// without a screen (`--help` lists the rest).
+namespace mdow
+
+pub const APP_ID: str = "com.zain.mdow-blood"
+
+/// Where the app's fonts are: beside the program, in a Mac app's bundle, or in the source it was built from.
+struct Fonts { priv dir: str, priv icons: str }
+
+fn find_fonts() -> Fonts needs { std.sys.Fs, std.sys.Env } fails { Invalid } {
+    let exe = data.paths.program()
+    let bin = std.path.parent(exe) ?? "."
+    for assets in [std.path.join(bin, "assets"), std.path.join(bin, "../Resources/assets"), std.path.join(bin, "../kit/assets"), "kit/assets", "apps/blood/kit/assets"] {
+        let icons = std.path.join(assets, "mdow-icons.ttf")
+        if std.sys.Fs.exists(icons) ?? false { return Fonts { dir: std.path.join(assets, "fonts"), icons: move icons } }
+    }
+    fail Invalid { message: "Can’t find Mdow’s fonts. Put assets/ next to the executable." }
+}
+
+/// The folder paths on the command line are from.
+fn working_folder() -> str needs { std.sys.Fs } { std.sys.Fs.resolve(".") ?? "/" }
+
+/// Starts getting the graphics card ready while the settings and the document are read.
+fn warm_up() needs { Wake } {
+    Wake.warm_up()
+    // At its first large buffer the runtime asks the loader, once, whether there are other threads.
+    // Asked any later it would wait there until the card's drivers are loaded.
+    let first = Vec<u8>.with_capacity(262_144)
+    first.push(0)
+    assert first.len() == 1
+}
+
+fn start(args: Vec<str>) -> u8
+    needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Net
+            std.sys.Poll, std.sys.Unix, std.sys.Signals, std.tasks.Tasks, ui.WindowHost, Work, data.platform.Desktop, Wake, mdow.mac.Host, Offscreen, std.os.Libc, dbus.Dial } fails { Invalid, std.sys.IoError } {
+    if args.contains("--version") { std.sys.Stdio.write_out("mdow $VERSION\n")?; return 0 }
+    if args.contains("--help") { std.sys.Stdio.write_out("$USAGE\n")?; return 0 }
+    if args.contains("--list-scenes") {
+        std.sys.Stdio.write_out("${std.text.join(mdow.scenes.NAMES.to_vec(), "\n")}\n")?
+        return 0
+    }
+    let perf = mdow.perf.Perf.start()
+    let opt = parse(args)?
+    let headless = opt.headless()
+    let fonts = find_fonts()?
+    let door = Option<mdow.launch.Door>.None
+    if !headless && std.sys.Env.var("MDOW_ACTIONS").is_none() {
+        match mdow.launch.claim(opt.rest, working_folder()) {
+            .Handed => return 0
+            .First(d) => door = move d
+        }
+    }
+    if headless { return capture(Shared.open(true, opt.dark ?? false), opt, fonts, std.sys.Env.var("MDOW_THEME") ?? "")? }
+    // Before anything starts a thread: they all have to leave these signals to the loop.
+    let signals = std.sys.Signals.open([.Term, .Int, .Hup])?
+    defer { let _ = try signals.close() }
+    let asks = std.sync.Channel.unbounded<bool>()
+    let looks = std.sync.Channel.unbounded<Option<desktop.Look>>()
+    defer { asks.release(); looks.release() }
+    let code = scope(max_concurrency = 1) {
+        // The desktop is asked while the window opens. This thread has to be there before the card's
+        // drivers are loaded: until they are, none starts.
+        let ask = fork { if asks.recv() ?? false { let _ = looks.send(try desktop.appearance(DARK_NS)) } }
+        warm_up()
+        let g = Shared.open(false, opt.dark ?? false)
+        if opt.scene.starts_with("notion") {
+            g.notion = notion.Notion.new(true)
+        } else {
+            g.notion.start(g.prefs.get().experimental_notion)
+        }
+        let code = try run(move g, move perf, opt, fonts, move door, signals, asks, looks)
+        let _ = asks.send(false)
+        ask.join_ok()
+        code
+    }
+    code?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, Wake, mdow.mac.Host, Offscreen, http.DnsLookup, dbus.Dial.Live, dbus.Kernel, std.os.Libc, secrets.Keychain } {
+        // `getenv` isn't safe on the workers' threads, so everything reads what was set at the start.
+        provide { std.sys.Env.Snapshot, http.ClientFetch(http.ClientFetchConfig {}), secrets.Store.System } {
+            provide { notion.api.Transport.Live, notion.ntn.Program.Live, data.platform.Desktop.Live(std.sys.Env.snapshot()), Work.Real } {
+                try { start(std.os.args())? } catch {
+                    Invalid { message } => { std.sys.Stdio.eprintln(message); 2 }
+                    std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("Mdow: $path: $kind"); 1 }
+                }
+            }
+        }
+    }
+}

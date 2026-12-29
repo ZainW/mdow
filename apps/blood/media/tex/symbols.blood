@@ -1,0 +1,121 @@
+/// Symbol catalog: LaTeX command → Unicode glyph, and the class each symbol spaces as.
+/// `tables.blood` holds the rows, generated from latex-rust's `data/symbols.tsv`.
+namespace media.tex
+
+/// Layout role of a catalog entry.
+@derive(Copy, Eq)
+pub enum SymbolKind {
+    /// Ordinary symbol.
+    Symbol
+    /// Large or n-ary operator.
+    Operator
+    /// Takes braced arguments (`\frac`, `\sqrt`, ...).
+    Container
+    /// Size or style modifier.
+    Modifier
+}
+
+pub fn SymbolKind.as_str(k: SymbolKind) -> str {
+    match k {
+        .Symbol => "Symbol"
+        .Operator => "Operator"
+        .Container => "Container"
+        .Modifier => "Modifier"
+    }
+}
+
+/// One catalog row. latex-rust's `description` column isn't kept: nothing reads it.
+pub struct SymbolEntry {
+    /// Unicode glyph, or text for a multi-character operator.
+    pub glyph: str
+    /// Catalog section name.
+    pub category: str
+    /// Role in layout.
+    pub kind: SymbolKind
+    /// LaTeX spelling, including the backslash and argument placeholders.
+    pub latex: str
+}
+
+/// Command name without the leading backslash or arguments.
+pub fn SymbolEntry.command_name(e: SymbolEntry) -> view str { latex_command_name(e.latex) }
+
+priv fn latex_command_name(latex: str) -> view str {
+    let t = doc.trim(latex)
+    if t.starts_with("\\") {
+        let rest: view str = t[1..]
+        let n: u64 = 0
+        while n < rest.len() && std.text.is_ascii_alpha(rest.byte(n)) { n += 1 }
+        if n > 0 { return rest[..n] }
+        if !rest.is_empty() {
+            let b = rest.byte(0)
+            let end: u64 = if b < 0x80 { 1 } else if b < 0xe0 { 2 } else if b < 0xf0 { 3 } else { 4 }
+            return rest[..end]
+        }
+    }
+    t
+}
+
+/// All catalog entries, in file order.
+pub fn symbols() -> Vec<SymbolEntry> {
+    let out: Vec<SymbolEntry> = []
+    for e in CATALOG { out.push(e.clone()) }
+    out
+}
+
+priv fn is_bare_latex(latex: str, name: str) -> bool {
+    let t = doc.trim(latex)
+    t == name || (t.starts_with("\\") && t[1..] == name)
+}
+
+/// Find an entry by LaTeX spelling or command name. A leading backslash is optional.
+pub fn lookup(query: str) -> Option<SymbolEntry> {
+    let q = doc.trim(query)
+    let q_name = latex_command_name(q)
+    for e in CATALOG {
+        if e.latex == q { return .Some(e.clone()) }
+    }
+    for e in CATALOG {
+        if e.command_name() == q_name && is_bare_latex(e.latex, q_name) { return .Some(e.clone()) }
+    }
+    for e in CATALOG {
+        let name = e.command_name()
+        if name == q || name == q_name { return .Some(e.clone()) }
+    }
+    .None
+}
+
+/// Glyph for an entry when it is exactly one Unicode scalar.
+pub fn glyph_char(query: str) -> Option<u32> {
+    let e = lookup(query)?
+    let found: Option<u32> = .None
+    for c in e.glyph.chars() {
+        if found is .Some(_) { return .None }
+        found = .Some(c)
+    }
+    found
+}
+
+/// Number of entries in a category (exact name match).
+pub fn category_count(category: str) -> u64 {
+    let n: u64 = 0
+    for e in CATALOG {
+        if e.category == category { n += 1 }
+    }
+    n
+}
+
+/// Map a symbol name (no leading backslash) to its TeX atom class. Unknown names are `Ord`.
+pub fn symbol_atom_kind(name: str) -> AtomKind {
+    let lo: u64 = 0
+    let hi = ATOM_KINDS.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        let entry = ATOM_KINDS[mid]
+        match std.bytes.cmp(entry.0, name) {
+            .Less => lo = mid + 1
+            .Greater => hi = mid
+            .Equal => return entry.1
+        }
+    }
+    .Ord
+}

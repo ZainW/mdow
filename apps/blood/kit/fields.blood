@@ -1,0 +1,512 @@
+/// Text a person types: the single-line field (rune-kit's `TextInput`), the number field, and
+/// the box of several lines that grows with what's written in it (`TextArea` with `auto_grow`).
+namespace kit
+
+/// How a single-line field is drawn.
+pub struct Field {
+    /// What a screen reader calls it.
+    pub label: str
+    /// What it shows while empty; the label when this is empty too.
+    pub placeholder: str = ""
+    /// Its width, or 0 to fill.
+    pub width: f32 = 0.0
+    pub height: f32 = 28.0
+    pub ty: kit.Type = kit.Type { size: 13.0, weight: 400.0, lh: 16.0 }
+    /// A glyph before the words (the search field's).
+    pub icon: Option<kit.Icon> = .None
+    pub icon_size: f32 = 16.0
+    /// No box at all: the words alone, for a field that is a panel's own head (the palette's).
+    pub plain: bool = false
+    /// The room left and right inside a plain field's width. It's the field's own: a press there
+    /// reaches the words.
+    pub pad: ui.Insets = ui.Insets.zero()
+    pub invalid: bool = false
+    /// An × at its end while it holds words, which empties it.
+    pub clear: bool = false
+    /// What a screen reader is told besides its name.
+    pub says: str = ""
+}
+
+/// The box round a field: the raised colour, a hairline, and the focus colour for a border while the
+/// keyboard is in it.
+fn field_shell(p: kit.Pal, invalid: bool, radius: f32) -> ui.Style {
+    ui.Style {
+        bg: .Some(p.elevated), radius, border_w: 1.0
+        border: .Some(if invalid { p.red } else { p.strong_line })
+        hover_bg: .Some(over(p.hover, p.elevated))
+        pressed_bg: .Some(p.elevated)
+        pressed_border: .Some(if invalid { p.red } else { p.focus() })
+    }
+}
+
+/// A whole number being typed: its words as they stand, and the number they last made.
+pub struct Number {
+    pub text: str = ""
+    pub value: i64 = 0
+    /// False while the box is empty or holds no number.
+    pub has: bool = false
+}
+
+pub fn Number.of(value: i64) -> kit.Number { kit.Number { text: "${value}", value, has: true } }
+
+/// The number `text` says within `min..=max`, or none: digits with a minus before them at most.
+pub fn Number.typed(text: str, min: i64, max: i64) -> kit.Number {
+    let digits: str = ""
+    let neg = false
+    for i in 0u64..text.len() {
+        let b = text.byte(i)
+        if b == 45u8 && digits.is_empty() && !neg { neg = true } else if b >= 48u8 && b <= 57u8 && digits.len() < 15 { digits.push_byte(b) }
+    }
+    let shown = if neg { "-${digits}" } else { digits.clone() }
+    if digits.is_empty() { return kit.Number { text: shown, value: 0, has: false } }
+    let n = (std.num.parse_u64(digits) ?? 0).to_i64()
+    let value = std.num.min<i64>(std.num.max<i64>(if neg { 0 - n } else { n }, min), max)
+    kit.Number { text: shown, value, has: true }
+}
+
+priv struct EditSnap { text: str, anchor: u64, caret: u64 }
+
+/// The contents of a field and its directional selection in UTF-8 bytes.
+pub struct TextEdit {
+    pub text: str = ""
+    /// The selection runs from `anchor` to `caret`, in bytes; equal when there is none.
+    pub anchor: u64 = 0
+    pub caret: u64 = 0
+    /// What an input method is composing at the caret, not yet part of the words.
+    pub preedit: str = ""
+    pub focused: bool = false
+    /// How far its lines are scrolled, once there are more than it shows.
+    pub scroll: f32 = 0.0
+    /// The view follows the caret; the wheel lets go of it until the next key.
+    priv follow: bool = true
+    priv upstream: bool = false
+    priv pressed: bool = false
+    /// The word or line a double or triple press took, which a drag then grows from.
+    priv held: kit.Range = kit.Range {}
+    priv past: Vec<kit.EditSnap> = []
+    priv ahead: Vec<kit.EditSnap> = []
+    /// The last change was a letter typed, which the next letter joins for Undo.
+    priv typing: bool = false
+    priv secret: bool = false
+}
+
+/// What happened in an editor. Opaque to the app: hand it to `TextEdit.apply`.
+pub enum EditKind {
+    Put { from: u64, to: u64, text: str, typed: bool }
+    Select { anchor: u64, caret: u64 }
+    SelectUpstream { anchor: u64, caret: u64 }
+    Press { at: u64, clicks: u32, extend: bool }
+    Drag { at: u64 }
+    Release
+    Compose { text: str }
+    Undo
+    Redo
+    Copy
+    Cut
+    Focus { on: bool }
+    Scroll { to: f32 }
+}
+
+pub struct EditAct {
+    pub kind: kit.EditKind
+    /// How far the box was scrolled when this happened.
+    seen: f32 = 0.0
+}
+
+/// What `apply` did.
+pub struct Edited {
+    /// The words changed.
+    pub changed: bool = false
+    /// Words to put on the clipboard (the shell's `fx.push(.Copy(window, text))`), or empty.
+    pub copy: str = ""
+}
+
+pub fn TextEdit.new(text: str) -> kit.TextEdit {
+    let n = text.len()
+    kit.TextEdit { text: text.clone(), anchor: n, caret: n }
+}
+
+/// The selection, lower end first.
+pub fn TextEdit.selection(e: kit.TextEdit) -> kit.Range {
+    kit.Range { from: std.num.min<u64>(e.anchor, e.caret), to: std.num.max<u64>(e.anchor, e.caret) }
+}
+
+/// The selected words.
+pub fn TextEdit.selected(e: kit.TextEdit) -> str {
+    if e.secret { return "" }
+    let r = e.selection()
+    let piece: view str = e.text[r.from..r.to]
+    piece.to_owned()
+}
+
+/// Empties the box, as after its words are sent. Undo brings them back.
+pub fn TextEdit.clear(mut e: kit.TextEdit) {
+    let n = e.text.len()
+    let _ = e.put(0, n, "", false)
+}
+
+/// Sets its words from outside (a draft read back, a suggestion taken), caret at their end.
+pub fn TextEdit.replace_text(mut e: kit.TextEdit, text: str) {
+    let focused = e.focused
+    let secret = e.secret
+    e = TextEdit.new(text)
+    e.focused = focused
+    e.secret = secret
+}
+
+/// Changes the selection without changing the text or the undo stack.
+pub fn TextEdit.set_selection(mut e: kit.TextEdit, from: u64, to: u64) {
+    e.upstream = false
+    e.anchor = ui.doc.boundary(e.text, from, .Before)
+    e.caret = ui.doc.boundary(e.text, to, .Before)
+    e.preedit = ""
+    e.typing = false
+}
+
+priv const HISTORY: u64 = 200
+
+priv fn TextEdit.put(mut e: kit.TextEdit, from: u64, to: u64, text: str, typed: bool) -> bool {
+    let n = e.text.len()
+    let a = e.text.floor_char_boundary(std.num.min<u64>(from, n))
+    let b = e.text.floor_char_boundary(std.num.min<u64>(std.num.max<u64>(to, a), n))
+    if e.text[a..b] == text {
+        e.set_selection(b, b)
+        return false
+    }
+    // Letters typed one after another are one step for Undo.
+    let joins = typed && e.typing && a == b && a == e.caret && e.past.len() > 0
+    if !joins && !e.secret {
+        if e.past.len() >= HISTORY {
+            // Forget the older half.
+            let kept: Vec<kit.EditSnap> = []
+            for i in HISTORY / 2..e.past.len() { kept.push(kit.EditSnap { text: e.past[i].text.clone(), anchor: e.past[i].anchor, caret: e.past[i].caret }) }
+            e.past = move kept
+        }
+        e.past.push(kit.EditSnap { text: e.text.clone(), anchor: e.anchor, caret: e.caret })
+    }
+    e.ahead.clear()
+    let head: view str = e.text[0..a]
+    let tail: view str = e.text[b..n]
+    let next = "${head}${text}${tail}"
+    e.text = move next
+    e.caret = a + text.len()
+    e.upstream = false
+    e.anchor = e.caret
+    e.typing = typed
+    true
+}
+
+/// Carries out what a box sent. Says whether its words changed, and hands back anything that
+/// is for the clipboard.
+pub fn TextEdit.apply(mut e: kit.TextEdit, move act: kit.EditAct) -> kit.Edited {
+    let scrolls = act.kind is .Scroll { .. }
+    if !scrolls {
+        e.scroll = act.seen
+        e.follow = true
+    }
+    match move act.kind {
+        .Put { from, to, text, typed } => {
+            e.preedit = ""
+            kit.Edited { changed: e.put(from, to, text, typed) }
+        }
+        .SelectUpstream { anchor, caret } => {
+            e.set_selection(anchor, caret)
+            e.upstream = true
+            kit.Edited {}
+        }
+        .Select { anchor, caret } => {
+            e.set_selection(anchor, caret)
+            kit.Edited {}
+        }
+        .Press { at, clicks, extend } => {
+            e.upstream = false
+            e.pressed = true
+            e.typing = false
+            e.focused = true
+            if clicks >= 3u32 {
+                e.held = line_around(e.text, at)
+            } else if clicks == 2u32 {
+                e.held = word_at(e.text, at)
+            } else {
+                e.held = kit.Range { from: at, to: at }
+                if extend { e.held = kit.Range { from: e.anchor, to: e.anchor } }
+            }
+            if clicks >= 2u32 { e.anchor = e.held.from; e.caret = e.held.to } else {
+                if !extend { e.anchor = at }
+                e.caret = at
+            }
+            kit.Edited {}
+        }
+        .Drag { at } => {
+            if e.pressed {
+                if at < e.held.from { e.anchor = e.held.to; e.caret = at } else if at > e.held.to { e.anchor = e.held.from; e.caret = at } else {
+                    e.anchor = e.held.from
+                    e.caret = e.held.to
+                }
+            }
+            kit.Edited {}
+        }
+        .Release => { e.pressed = false; kit.Edited {} }
+        .Compose { text } => { e.preedit = move text; kit.Edited {} }
+        .Undo => {
+            let n = e.past.len()
+            if n > 0 {
+                e.ahead.push(kit.EditSnap { text: e.text.clone(), anchor: e.anchor, caret: e.caret })
+                e.text = e.past[n - 1].text.clone()
+                e.anchor = e.past[n - 1].anchor
+                e.caret = e.past[n - 1].caret
+                e.past.truncate(n - 1)
+                e.typing = false
+                kit.Edited { changed: true }
+            } else { kit.Edited {} }
+        }
+        .Redo => {
+            let n = e.ahead.len()
+            if n > 0 {
+                e.past.push(kit.EditSnap { text: e.text.clone(), anchor: e.anchor, caret: e.caret })
+                e.text = e.ahead[n - 1].text.clone()
+                e.anchor = e.ahead[n - 1].anchor
+                e.caret = e.ahead[n - 1].caret
+                e.ahead.truncate(n - 1)
+                e.typing = false
+                kit.Edited { changed: true }
+            } else { kit.Edited {} }
+        }
+        .Copy => kit.Edited { copy: e.selected() }
+        .Cut => {
+            let copy = e.selected()
+            let r = e.selection()
+            kit.Edited { changed: e.put(r.from, r.to, "", false), copy }
+        }
+        .Focus { on } => {
+            e.focused = on
+            if !on { e.preedit = ""; e.pressed = false; e.typing = false }
+            kit.Edited {}
+        }
+        .Scroll { to } => {
+            e.scroll = to
+            e.follow = false
+            kit.Edited {}
+        }
+    }
+}
+
+/// The line byte `at` is on, from the line end before it to the one after.
+fn line_around(text: str, at: u64) -> kit.Range {
+    let n = text.len()
+    let from = std.num.min<u64>(at, n)
+    while from > 0 && text.byte(from - 1) != 10u8 { from = from - 1 }
+    let to = std.num.min<u64>(at, n)
+    while to < n && text.byte(to) != 10u8 { to = to + 1 }
+    kit.Range { from, to }
+}
+
+/// The start of the word before `at`, as Ctrl+← finds it (⌥← on a Mac).
+pub fn word_before(text: str, at: u64) -> u64 {
+    let i = std.num.min<u64>(at, text.len())
+    while i > 0 && !is_wordy(text.byte(i - 1)) { i = i - 1 }
+    while i > 0 && is_wordy(text.byte(i - 1)) { i = i - 1 }
+    i
+}
+
+/// The end of the word after `at`.
+pub fn word_after(text: str, at: u64) -> u64 {
+    let n = text.len()
+    let i = std.num.min<u64>(at, n)
+    while i < n && !is_wordy(text.byte(i)) { i = i + 1 }
+    while i < n && is_wordy(text.byte(i)) { i = i + 1 }
+    i
+}
+
+/// How a box of several lines is drawn.
+pub struct EditorLook {
+    /// What a screen reader calls it.
+    pub label: str
+    pub placeholder: str = ""
+    /// Its width in points: what its lines wrap at, less its padding.
+    pub width: f32
+    /// It is this many lines tall at least, and grows to `max_rows` before its lines scroll.
+    pub min_rows: u32 = 3u32
+    pub max_rows: u32 = 12u32
+    pub ty: kit.Type = kit.Type { size: 13.0, weight: 400.0, lh: 17.5 }
+    /// No box round it: the words alone (Ask's composer, which draws its own card).
+    pub plain: bool = false
+    pub pad: f32 = 8.0
+}
+
+/// The words with what is being composed set in at the caret.
+priv fn shown_text(e: kit.TextEdit) -> str {
+    if e.preedit.is_empty() { return e.text.clone() }
+    let r = e.selection()
+    let head: view str = e.text[0..r.from]
+    let tail: view str = e.text[r.to..e.text.len()]
+    "${head}${e.preedit}${tail}"
+}
+
+/// A box of several lines: it wraps, grows from `min_rows` to `max_rows` lines and then
+/// scrolls, shows `placeholder` while empty, and edits as a text box does (the arrows with
+/// Shift and by word, Home and End, a double press for a word and a triple for a line, undo,
+/// cut, copy and paste, an input method's composing). `wrap` makes the message for an `EditAct`;
+/// hand each to `TextEdit.apply`. Keys of your own (`v.on_key(.Enter, cmd, post)`) go straight
+/// after this call and are heard first.
+pub fn editor<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, e: kit.TextEdit, look: kit.EditorLook, wrap: |move kit.EditAct| -> Msg) {
+    let ty = look.ty
+    let lh = ty.line_height()
+    let pad = look.pad
+    let inner = std.num.max<f32>(look.width - pad * 2.0, 1.0)
+    let shown = shown_text(e)
+    let composing = !e.preedit.is_empty()
+    let sel = e.selection()
+    let spans: Vec<kit.Span> = []
+    if composing { spans.push(kit.Span { from: sel.from, to: sel.from + e.preedit.len(), ty, color: p.text, underline: true }) }
+    let l = kit.lay(mut v, shown, spans, ty, kit.Wrap { width: inner, anywhere: true })
+    let rows = std.num.min<u32>(std.num.max<u32>(l.lines, look.min_rows), std.num.max<u32>(look.max_rows, look.min_rows))
+    let view_h = rows.to_f32() * lh
+    let full_h = l.lines.to_f32() * lh
+    let caret_at = if composing { sel.from + e.preedit.len() } else { e.caret }
+    let (cx, cline) = kit.place_of(mut v, shown, spans, ty, l, caret_at, e.upstream && !composing)
+    let most = std.num.max<f32>(full_h - view_h, 0.0)
+    let scroll = std.num.min<f32>(std.num.max<f32>(e.scroll, 0.0), most)
+    if e.follow {
+        let top = cline.to_f32() * lh
+        if top < scroll { scroll = top }
+        if top + lh > scroll + view_h { scroll = top + lh - view_h }
+    }
+    // What a press, a drag or ↑ and ↓ would land on, worked out while the view can still
+    // measure: the handler below runs inside the declaration.
+    let id = v.scope_id().child(key)
+    let hit: u64 = 0
+    let above: u64 = 0
+    let below: u64 = shown.len()
+    if v.input_request is .Some(r) {
+        if r.key == id.bits {
+            hit = kit.index_at(mut v, shown, spans, ty, l, r.event.x - pad, r.event.y - pad + scroll)
+            if cline > 0u32 { above = kit.index_at(mut v, shown, spans, ty, l, cx, (cline.to_f32() - 0.5) * lh) }
+            if cline + 1u32 < l.lines { below = kit.index_at(mut v, shown, spans, ty, l, cx, (cline.to_f32() + 1.5) * lh) }
+        }
+    }
+    let line_from = kit.line_start(shown, l, cline)
+    let line_to: u64 = if cline + 1u32 < l.lines {
+        let next = kit.line_start(shown, l, cline + 1u32)
+        // The end of a line that was wrapped is before the space it broke at; of one that ends, before its line end.
+        let end = l.rows[cline.to_u64()].to
+        if end == next && next > line_from { prev_boundary(shown, next) } else { end }
+    } else { shown.len() }
+    let shell = if look.plain { ui.Style { clip_children: true } } else {
+        ui.Style { clip_children: true, border: .Some(if e.focused { p.focus() } else { p.strong_line }), ..field_shell(p, false, RADIUS_MD) }
+    }
+    let st = v.style(ui.Style { hover_bg: .None, pressed_bg: .None, pressed_border: .None, ..shell })
+    v.row(key, ui.Box { w: .Fixed(look.width), h: .Fixed(view_h + pad * 2.0), style: st }) { mut v =>
+        let y = pad - scroll
+        v.edit_cursor(ui.Rect.new(pad + cx, y + cline.to_f32() * lh + 1.0, 1.5, lh - 2.0))
+        if shown.is_empty() {
+            let _ = v.paint_text(look.placeholder, ui.PaintText { at: ui.Rect.new(pad, pad + drop_of(mut v, ty), inner, lh), on_pixel: true, color: p.tertiary, font: ty.font() })
+        } else {
+            kit.paint_laid(mut v, shown, spans, ty, p.text, l, pad, y, if composing { kit.Range {} } else { sel }, p.selection())
+        }
+        if e.focused && (composing || sel.is_empty()) {
+            let _ = v.paint_caret(ui.PaintRect { at: caret_box(pad + cx, y + cline.to_f32() * lh, lh), edges: .Caret, fill: p.text })
+        }
+    }
+    let text_len = e.text.len()
+    let anchor = e.anchor
+    let caret = e.caret
+    let mac = std.os.macos()
+    v.on_input { move ev =>
+        let act: Option<kit.EditKind> = match move ev.kind {
+            .Text { text } => if composing { .Some(.Put { from: sel.from, to: sel.to, text: move text, typed: false }) } else {
+                .Some(.Put { from: sel.from, to: sel.to, text: clean_typed(text), typed: sel.is_empty() })
+            }
+            .Paste { text } => if text.is_empty() { .None } else { .Some(.Put { from: sel.from, to: sel.to, text: clean_typed(text), typed: false }) }
+            .Composing { text, caret: _ } => .Some(.Compose { text: move text })
+            .Focus => .Some(.Focus { on: true })
+            .Blur => .Some(.Focus { on: false })
+            .Down { button, clicks } => if button is .Left && !composing { .Some(.Press { at: hit, clicks, extend: ev.mods.shift }) } else { .None }
+            .Move => if e.pressed && !composing { .Some(.Drag { at: hit }) } else { .None }
+            .Up { button: _ } => .Some(.Release)
+            .Cancel => .Some(.Release)
+            .Wheel { dx: _, dy, precise: _ } => if most > 0.0 {
+                let to = std.num.min<f32>(std.num.max<f32>(scroll + dy, 0.0), most)
+                if to != scroll { .Some(.Scroll { to }) } else { .None }
+            } else { .None }
+            .Key { key: k, repeat: _ } => if composing { .None } else {
+                let m = ev.mods
+                let by_word = if mac { m.opt } else { m.cmd }
+                let to_edge = mac && m.cmd
+                match k {
+                    // The host sends the space bar as a key, and never as text.
+                    .Space => if m.cmd || m.ctrl || m.opt { .None } else { .Some(.Put { from: sel.from, to: sel.to, text: " ", typed: sel.is_empty() }) }
+                    .Enter => if m.cmd || m.ctrl || m.opt { .None } else { .Some(.Put { from: sel.from, to: sel.to, text: "\n", typed: false }) }
+                    .Backspace => if !sel.is_empty() { .Some(.Put { from: sel.from, to: sel.to, text: "", typed: false }) } else {
+                        let from = if to_edge { line_from } else if by_word { word_before(e.text, caret) } else { caret - (caret - prev_boundary(e.text, caret)) }
+                        if from < caret { .Some(.Put { from, to: caret, text: "", typed: false }) } else { .None }
+                    }
+                    .Delete => if !sel.is_empty() { .Some(.Put { from: sel.from, to: sel.to, text: "", typed: false }) } else {
+                        let to = if to_edge { line_to } else if by_word { word_after(e.text, caret) } else { next_boundary(e.text, caret) }
+                        if to > caret { .Some(.Put { from: caret, to, text: "", typed: false }) } else { .None }
+                    }
+                    .Left | .Right if !to_edge && (m.shift || sel.is_empty()) && needs_bidi(e.text) =>
+                        visual_move(e, l, k is .Right, by_word, m.shift)
+                    .Left => if to_edge { go_to(m.shift, anchor, line_from) } else if by_word { go_to(m.shift, anchor, word_before(e.text, caret)) }
+                        else if !m.shift && !sel.is_empty() { go_to(m.shift, anchor, sel.from) } else { go_to(m.shift, anchor, prev_boundary(e.text, caret)) }
+                    .Right => if to_edge { go_to(m.shift, anchor, line_to) } else if by_word { go_to(m.shift, anchor, word_after(e.text, caret)) }
+                        else if !m.shift && !sel.is_empty() { go_to(m.shift, anchor, sel.to) } else { go_to(m.shift, anchor, next_boundary(e.text, caret)) }
+                    .Up => if to_edge { go_to(m.shift, anchor, 0) } else { go_to(m.shift, anchor, above) }
+                    .Down => if to_edge { go_to(m.shift, anchor, text_len) } else { go_to(m.shift, anchor, below) }
+                    .Home => if m.cmd { go_to(m.shift, anchor, 0) } else { go_to(m.shift, anchor, line_from) }
+                    .End => if m.cmd { go_to(m.shift, anchor, text_len) } else { go_to(m.shift, anchor, line_to) }
+                    .PageUp => go_to(m.shift, anchor, 0)
+                    .PageDown => go_to(m.shift, anchor, text_len)
+                    .Char { ch } => if m.cmd && !m.opt && !m.ctrl {
+                        let c = if ch >= 65u32 && ch <= 90u32 { ch + 32u32 } else { ch }
+                        if c == 97u32 { .Some(.Select { anchor: 0, caret: text_len }) }
+                        else if c == 99u32 { if sel.is_empty() { .None } else { .Some(.Copy) } }
+                        else if c == 120u32 { if sel.is_empty() { .None } else { .Some(.Cut) } }
+                        else if c == 122u32 { if m.shift { .Some(.Redo) } else { .Some(.Undo) } }
+                        else if c == 121u32 { .Some(.Redo) }
+                        else { .None }
+                    } else { .None }
+                    _ => .None
+                }
+            }
+            _ => .None
+        }
+        match move act {
+            .Some(kind) => ui.Reply.Send(wrap(kit.EditAct { kind: move kind, seen: scroll }))
+            .None => ui.Reply.Pass
+        }
+    }
+    kit.say(mut v, look.label, 0u8, if e.text.is_empty() { look.placeholder } else { e.text })
+    tell_field(mut v, look.placeholder, e, ui.MULTILINE)
+    if v.heard() && !composing { let stops = stops_of(mut v, shown, spans, ty, l); tell_letters(mut v, shown, l, stops, pad, pad - scroll) }
+}
+
+/// Tells whoever listens what's in a field and where its caret is. A secret one has its bullets.
+fn tell_field<Msg>(mut v: ui.View<Msg>, placeholder: str, e: kit.TextEdit, traits: u16) {
+    v.part(.Textbox)
+    v.traits(traits)
+    if !v.heard() { return }
+    v.fact(.Hint, placeholder)
+    if traits & ui.SECRET != 0 {
+        v.fact(.Words, bullets(e.text))
+        return
+    }
+    v.fact(.Words, e.text)
+    v.fact_numbers(.Caret, [e.anchor.to_f32(), e.caret.to_f32()])
+}
+
+fn go_to(extend: bool, anchor: u64, to: u64) -> Option<kit.EditKind> {
+    .Some(kit.EditKind.Select { anchor: if extend { anchor } else { to }, caret: to })
+}
+
+/// What was typed or pasted, as a text box keeps it: line ends as "\n" alone, no other controls.
+fn clean_typed(text: str) -> str {
+    let out: str = ""
+    for c in text.chars() {
+        if c >= ' ' || c == '\n' || c == '\t' { out.push_char(c) }
+    }
+    move out
+}
+
+/// `kind` as if the box itself had sent it, for what comes from elsewhere (a screen reader's caret).
+pub fn EditAct.of(e: kit.TextEdit, move kind: kit.EditKind) -> kit.EditAct { kit.EditAct { kind: move kind, seen: e.scroll } }

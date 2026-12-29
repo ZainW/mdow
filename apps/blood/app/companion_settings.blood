@@ -1,0 +1,56 @@
+/// Settings › Companion: the agent, its status and the model for new chats.
+namespace mdow.companion_settings
+
+priv fn status(c: companion.Companion) -> str {
+    let .Some(st) = c.status else { return "Not started" }
+    if !c.is_available() { return st.detail.clone() ?? "Not connected" }
+    data.space.trim("Connected to ${c.agent.name()} ${st.version ?? ""}")
+}
+
+priv fn model_name(c: companion.Companion, prefs: data.prefs.Prefs) -> str {
+    let .Some(saved) = prefs.companion_model else { return "OpenCode’s default" }
+    for model in c.models.options { if model.value == saved { return model.name.clone() } }
+    saved.clone()
+}
+
+pub fn view(g: mdow.Shared, s: mdow.App, p: look.Palette, mut v: ui.View<mdow.Msg>) {
+    let width: f32 = if s.panel.is_some() { v.width() - 40.0 } else { 520.0 }
+    let c: view companion.Companion = s.companion
+    let agent = c.agent
+    let note = if agent.is_acp() {
+        "${agent.process()} runs on this computer with your own plan. Choose its model in the companion."
+    } else {
+        "OpenCode runs on this computer with the providers you’ve signed in to. You can also switch models in the companion."
+    }
+    mdow.sheets.group(mut v, p, width, "companion-settings", "Companion", note) { mut v =>
+        v.row("agent", mdow.sheets.row_box()) { mut v =>
+            mdow.sheets.under(mut v, p, width)
+            let room = width - 82.0 - kit.width_of(mut v, agent.name(), kit.sans(12.5, kit.MEDIUM))
+            mdow.sheets.setting(mut v, p, "Agent", "New chats use this agent.", room)
+            mdow.sheets.dropdown(mut v, p, "companion-settings-agent", "Agent", agent.name(), .Agent, false)
+        }
+        v.row("status", mdow.sheets.row_box()) { mut v =>
+            if !agent.is_acp() { mdow.sheets.under(mut v, p, width) }
+            mdow.sheets.setting(mut v, p, "Status", "", width)
+            let ty = kit.sans(12.5, kit.REGULAR)
+            let text = status(c)
+            let room = std.num.min(266.0, kit.width_of(mut v, text, ty))
+            v.row("state", ui.Box { w: .Fixed(room + 14.0), gap: 8.0, align: .Center }) { mut v =>
+                let dot = v.style(ui.Style { bg: .Some(if c.is_available() { p.accent } else { p.tertiary }), radius: 3.0 })
+                v.rect("dot", ui.Box { w: .Fixed(6.0), h: .Fixed(6.0), style: dot })
+                mdow.sheets.paragraph(mut v, "detail", text, ty, p.secondary, room, .Right)
+            }
+        }
+        if !agent.is_acp() {
+            v.row("model", mdow.sheets.row_box()) { mut v =>
+                let name = model_name(c, s.prefs)
+                let fixed = c.models.options.is_empty()
+                let ty = if fixed { kit.mono(11.5, kit.REGULAR) } else { kit.sans(12.5, kit.MEDIUM) }
+                let control = kit.width_of(mut v, name, ty) + (if fixed { 0.0 } else { 38.0 })
+                mdow.sheets.setting(mut v, p, "Default model", "New chats start with this model.", width - 44.0 - std.num.min(control, 280.0))
+                if fixed { kit.line(mut v, "value", name, ty, p.secondary, .Fixed(std.num.min(control, 280.0))) }
+                else { mdow.sheets.dropdown(mut v, p, "companion-default-model", "Default model", name, .Model, c.picker == .Some(.Settings)) }
+            }
+        }
+    }
+}

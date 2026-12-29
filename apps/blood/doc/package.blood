@@ -1,0 +1,6 @@
+Package {
+    name: "doc"
+    caps: []
+    deps: [Dep { name: "md" }]
+    test_deps: [Dep { name: "verify", source: .Blood }]
+}

@@ -1,0 +1,9 @@
+#!/bin/sh
+# The C compiler driver for `blood test` (tools/test.sh points BLOOD_CC here). Tests need lld, because
+# GNU ld refuses the standard library's archive in some dev test programs ("error adding symbols: bad
+# value"). The system's lld, or else the one rustup ships.
+# A test that only checks C with this doesn't link, and may take an unused flag for an error.
+. "${0%/*}/lld.sh"
+linker=
+if command -v ld.lld >/dev/null 2>&1; then linker=-fuse-ld=lld; fi
+exec clang --start-no-unused-arguments $linker --end-no-unused-arguments "$@"

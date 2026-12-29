@@ -1,0 +1,84 @@
+/// The change shown for review, over random files. Sampled, not proved.
+namespace companion.acp
+
+priv fn any_file(mut t: std.Tape) -> str {
+    let lines = ["a\n", "a\n", "b\n", "fn x() {\n", "}\n", "\n", "\n", " a\n", "é\n", "-a\n", "+a\n", "@@ -1 +1 @@\n", "\\ No\n", "a\r\n"]
+    let out = ""
+    for _ in 0..t.pick(24) { out.push(lines[t.pick(lines.len())]) }
+    if t.pick(3) == 0 { out.push(["a", "-", "é"][t.pick(3)]) }
+    out
+}
+
+/// `from` with the patch carried out, or none when the patch isn't of it. `back` undoes it instead.
+priv fn patched(from: str, patch: str, back: bool) -> Option<str> {
+    let old = source(from)
+    let out = ""
+    let at: u64 = 0
+    let bits = source(patch)
+    let (gone, came): (u8, u8) = if back { ('+', '-') } else { ('-', '+') }
+    let i: u64 = 0
+    while i < bits.len() && !bits[i].starts_with("@@") { i += 1 }
+    while i < bits.len() {
+        let line = bits[i].clone()
+        i += 1
+        if line.starts_with("@@") {
+            let words = line.split(" ")
+            let span: str = if back { words[2].clone() } else { words[1].clone() }
+            let nums = "${span[1..]}".split(",")
+            let first = nums[0].parse_u64() ?? return .None
+            let none = nums.len() > 1 && nums[1] == "0"
+            let to = if none { first } else { first - 1 }
+            if to < at || to > old.len() { return .None }
+            while at < to { out.push(old[at]); at += 1 }
+            continue
+        }
+        let text: str = "${line[1..]}"
+        if i < bits.len() && bits[i].starts_with("\\") { text = "${text[..text.len() - 1]}"; i += 1 }
+        let b = line.byte(0)
+        if b == came { out.push(text); continue }
+        if b != gone && b != ' ' { return .None }
+        if at >= old.len() || old[at] != text { return .None }
+        if b == ' ' { out.push(text) }
+        at += 1
+    }
+    while at < old.len() { out.push(old[at]); at += 1 }
+    .Some(out)
+}
+
+/// The fewest lines that have to go and come, worked out in full.
+priv fn fewest(a: [str], b: [str]) -> i64 {
+    let row: Vec<i64> = Vec.filled(b.len() + 1, 0)
+    for i in 0..a.len() {
+        let corner: i64 = 0
+        for j in 0..b.len() {
+            let up = row[j + 1]
+            row[j + 1] = if a[i] == b[j] { corner + 1 } else { std.num.max(up, row[j]) }
+            corner = up
+        }
+    }
+    a.len().to_i64() + b.len().to_i64() - 2 * row[b.len()]
+}
+
+test "a change shown is the change made, forwards and back" (seed: u64) {
+    verify.property(.{ name: "diff", seed, trials: 200 }) { mut t =>
+        let old = any_file(mut t)
+        let new = any_file(mut t)
+        // Rune's diff takes no notice of how a line ends.
+        old = old.replace("\r\n", "\n")
+        let (patch, add, del) = unified_diff("a.md", old, new)
+        new = new.replace("\r\n", "\n")
+        t.show("old", old)
+        t.show("new", new)
+        t.show("patch", patch)
+        patched(old, patch, false) == .Some(new.clone()) && patched(new, patch, true) == .Some(old.clone())
+            && add + del == fewest(source(old), source(new))
+    }
+}
+
+// The same with `--fuzz`.
+test "fuzz: a change shown is the change made" (seed: u64, mut t: std.Tape) {
+    let old = any_file(mut t).replace("\r\n", "\n")
+    let new = any_file(mut t)
+    let (patch, _, _) = unified_diff("a.md", old, new)
+    assert patched(old, patch, false) == .Some(new.replace("\r\n", "\n"))
+}

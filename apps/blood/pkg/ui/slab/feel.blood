@@ -1,0 +1,209 @@
+/// How a window answers, for an app that has to move like another toolkit's. The default is this one's own way.
+namespace ui
+
+/// What a window does differently from the toolkit's own way. `Feel {}` changes nothing.
+@derive(Eq, Show, Copy)
+pub struct Feel {
+    /// What a message sets moving leaves from the last frame shown, so the first frame that has the
+    /// message in it is already a step on its way. Without it that frame shows where it was. A node's
+    /// animated width and height always start with their frame.
+    pub leads: bool = false
+    /// What leaves inside something that leaves goes with that one's transition, unless it has its own.
+    pub together: bool = false
+    /// With `MotionPref.Reduced`, how many seconds a fade takes, eased in and out. 0 keeps its spring.
+    pub still_secs: f32 = 0.0
+    /// How many seconds a control's fill, ink and edge take to let go of the pointer. They light up at once
+    /// when it comes. 0 switches them at once, and for a press too.
+    pub lift_secs: f32 = 0.0
+    /// How long the springs are on which a press comes and goes, whatever the pointer does meanwhile.
+    pub press_secs: f32 = 0.1
+    pub release_secs: f32 = 0.25
+    /// A control that's held looks pressed only while the pointer is on it.
+    pub press_follows: bool = false
+}
+
+namespace ui.engine
+
+/// The longest a frame is taken to have been before the one a message is first shown in.
+const LEAD_NS: u64 = 16_666_667u64
+/// How many controls can be lit or letting go at a time. More of them switch at once.
+const LIT_CAP: u64 = 32u64
+priv const LIGHT: u8 = 3u8
+
+/// How far a control shows the pointer on it, and a press. `under` is the fill of its own that it's going
+/// back to, as the last frame had it.
+@derive(Copy)
+pub struct Lit {
+    id: ui.Id
+    /// The pointer is on it, or else has left at `left_ns`.
+    on: bool = true
+    left_ns: u64 = 0
+    held: ui.engine.Sprung
+    under: Option<ui.Color> = .None
+    /// It was in the last frame.
+    drawn: bool = true
+}
+
+/// Sets how the window answers, and keeps room for it.
+fn Tracks.feels(mut t: ui.engine.Tracks, feel: ui.Feel) {
+    t.feel = feel
+    if !(feel.lift_secs > 0.0) { t.lights = [] } else if t.lights.is_empty() { t.lights = Vec.with_capacity<ui.engine.Lit>(LIT_CAP) }
+}
+
+/// Eased in and out from `from` to `to` over `secs`, whatever speed it had. It's the one value with no
+/// spring (`Form.Rest`) that ends after it starts, which is how `Sprung.at` knows it.
+@budget(max_heap_allocs: 0)
+fn Sprung.eased(from: f32, to: f32, secs: f32, t_ns: u64) -> ui.engine.Sprung {
+    ui.engine.Sprung { start_ns: t_ns, end_ns: ui.sat_add_u64(t_ns, (secs * NS_PER_S).to_u64())
+        seg: motion.Segment { target: to, x0: from, v0: 0.0, form: motion.Form.Rest } }
+}
+
+/// Where an eased value is, between its start and its end.
+@budget(max_heap_allocs: 0)
+fn Sprung.eased_at(s: ui.engine.Sprung, t_ns: u64) -> motion.Pose {
+    let secs: f32 = (s.end_ns - s.start_ns).to_f32() / NS_PER_S
+    let (way, slope) = motion.ease_eval(.Bezier { x1: 0.42, y1: 0.0, x2: 0.58, y2: 1.0 }, (t_ns - s.start_ns).to_f32() / NS_PER_S / secs)
+    let far: f32 = s.seg.target - s.seg.x0
+    motion.Pose { x: s.seg.x0 + far * way, v: far * slope / secs }
+}
+
+/// When what a message sets moving leaves, for the frame presented at `t_ns`. After a rest the last
+/// frame shown is long ago, so it's a sixtieth of a second before.
+@budget(max_heap_allocs: 0)
+fn Tracks.leaves(t: ui.engine.Tracks, t_ns: u64) -> u64 {
+    if !t.feel.leads { t_ns }
+    else if t.shown_ns < t_ns && t_ns - t.shown_ns < 2u64 * LEAD_NS { t.shown_ns }
+    else { std.u64.saturating_sub(t_ns, LEAD_NS) }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn lift_ns(t: ui.engine.Tracks) -> u64 { (ui.nonneg_f32(t.feel.lift_secs) * NS_PER_S).to_u64() }
+
+/// How much of the hover `l` shows at `t_ns`: 1 while the pointer is there.
+@budget(max_heap_allocs: 0)
+priv fn hovers(t: ui.engine.Tracks, l: ui.engine.Lit, t_ns: u64) -> f32 {
+    if l.on { return 1.0 }
+    let gone = (t_ns - std.num.min<u64>(l.left_ns, t_ns)).to_f32() / NS_PER_S / t.feel.lift_secs
+    1.0 - motion.ease_at(.Bezier { x1: 0.0, y1: 0.0, x2: 0.58, y2: 1.0 }, ui.clamp01(gone))
+}
+
+@budget(max_heap_allocs: 0)
+priv fn changes(t: ui.engine.Tracks, l: ui.engine.Lit, t_ns: u64) -> bool { l.held.busy(t_ns) || !l.on && t_ns < ui.sat_add_u64(l.left_ns, lift_ns(t)) }
+
+/// Whether a control is still on its way to another look at `t_ns`.
+@budget(max_heap_allocs: 0)
+fn Tracks.lifting(t: ui.engine.Tracks, t_ns: u64) -> bool {
+    for l in t.lights { if changes(t, l, t_ns) { return true } }
+    false
+}
+
+/// Gives the times noted before the window had a clock.
+@budget(max_heap_allocs: 0)
+fn Tracks.lights_from(mut t: ui.engine.Tracks, now_ns: u64) {
+    for l in mut t.lights {
+        if !l.on && l.left_ns == 0u64 { l.left_ns = now_ns }
+        if l.held.start_ns == 0u64 && l.held.end_ns > 0u64 { l.held.start_ns = now_ns; l.held.end_ns = ui.sat_add_u64(l.held.end_ns, now_ns) }
+    }
+}
+
+/// The style a node was last shown in, with its own fill if it was still letting go of the pointer:
+/// what that adds isn't a change of colour for the node's curve to follow.
+@budget(max_heap_allocs: 0)
+fn Tracks.unlit(t: ui.engine.Tracks, id: ui.Id, shown: ui.Style) -> ui.Style {
+    for l in t.lights { if l.id == id && l.under is .Some(_) { return ui.Style { bg: l.under, ..shown } } }
+    shown
+}
+
+/// Begins the frame at `t_ns` for `lift`: forgets the controls that are as they were, or gone.
+@budget(max_heap_allocs: 0)
+fn Tracks.lift_frame(mut t: ui.engine.Tracks, t_ns: u64) {
+    let last = lift_ns(t)
+    t.lights.retain { l => l.drawn && (l.on || l.held.busy(t_ns) || t_ns < ui.sat_add_u64(l.left_ns, last)) }
+    for l in mut t.lights { l.drawn = false }
+}
+
+/// Gives a control in `state` the colours it has at `t_ns`, while the pointer or a press comes or goes.
+/// The two go by themselves: a press adds what it changes to whatever is left of the hover.
+@budget(max_heap_allocs: 0)
+fn Tracks.lift(mut t: ui.engine.Tracks, id: ui.Id, is_button: bool, state: u8, t_ns: u64, mut style: ui.Style) {
+    if !(t.feel.lift_secs > 0.0) || t.pref is .Instant { return }
+    let light = state & LIGHT
+    if light == 0u8 && t.lights.is_empty() { return }
+    // A button with no fill of its own gets the theme's as it's drawn, which isn't known here.
+    let fills = (style.hover_bg is .Some(_) || style.pressed_bg is .Some(_)) && !(is_button && style.bg is .None)
+    let inks = style.hover_color is .Some(_) || style.pressed_color is .Some(_)
+    let edges = style.hover_border is .Some(_) || style.pressed_border is .Some(_)
+    if !fills && !inks && !edges { return }
+    let at = t.lights.len()
+    for i in 0..t.lights.len() { if t.lights[i].id == id { at = i; break } }
+    if at == t.lights.len() {
+        if light == 0u8 || at >= LIT_CAP { return }
+        t.lights.push(ui.engine.Lit { id, held: ui.engine.Sprung.rest(0.0) })
+    }
+    let l = t.lights[at]
+    let leaves = t.leaves(t_ns)
+    l.drawn = true
+    if l.on && light == 0u8 { l.left_ns = leaves }
+    l.on = light != 0u8
+    let held: f32 = if light & ui.engine.PRESS != 0u8 { 1.0 } else { 0.0 }
+    if l.held.seg.target != held {
+        let secs = if held > 0.0 { t.feel.press_secs } else { t.feel.release_secs }
+        l.held = ui.engine.Sprung.from(.Some(motion.Spring { duration: secs, bounce: 0.0 }), l.held.at(leaves), held, leaves, 0.004)
+    }
+    let changing = changes(t, l, t_ns)
+    l.under = if changing && state == 0u8 && fills { style.bg } else { .None }
+    t.lights[at] = l
+    if !changing { return }
+    let (hover, press) = (hovers(t, l, t_ns), l.held.at(t_ns).x)
+    // With the pointer on it, and held.
+    let rest = state & (255u8 ^ LIGHT)
+    let over = rest | ui.engine.HOVER
+    let down = over | ui.engine.PRESS
+    if fills {
+        let fill: Option<ui.Color> = .Some(shows(ui.engine.resolve_quad_fill(style, false, rest, .Dark), ui.engine.resolve_quad_fill(style, false, over, .Dark), ui.engine.resolve_quad_fill(style, false, down, .Dark), hover, press))
+        if state == 0u8 { style.bg = fill } else { style.hover_bg = fill; style.pressed_bg = fill }
+    }
+    if inks && ui.engine.resolve_ink_color(style, rest) is .Some(a) && ui.engine.resolve_ink_color(style, over) is .Some(b) && ui.engine.resolve_ink_color(style, down) is .Some(c) {
+        let ink: Option<ui.Color> = .Some(shows(a, b, c, hover, press))
+        if state == 0u8 { style.color = ink } else { style.hover_color = ink; style.pressed_color = ink }
+    }
+    if edges && ui.engine.resolve_quad_border(style, rest) is .Some(a) && ui.engine.resolve_quad_border(style, over) is .Some(b) && ui.engine.resolve_quad_border(style, down) is .Some(c) {
+        let edge: Option<ui.Color> = .Some(shows(a, b, c, hover, press))
+        if state == 0u8 { style.border = edge } else { style.hover_border = edge; style.pressed_border = edge }
+    }
+}
+
+/// `rest` with `hover` of the way to `over`, and `press` of what `down` is from there.
+@budget(max_heap_allocs: 0)
+priv fn shows(rest: ui.Color, over: ui.Color, down: ui.Color, hover: f32, press: f32) -> ui.Color {
+    if rest.a <= 0.0 && down.a <= over.a { return washed(over, down, hover, press) }
+    // Each counts for what it covers of what's behind.
+    let (a, b, c) = (rest.a * (1.0 - hover), over.a * (hover - press), down.a * press)
+    let all = a + b + c
+    if all <= 0.0 { return rest.with_alpha(0.0) }
+    ui.Color {
+        r: weighed(rest.r, over.r, down.r, a / all, b / all, c / all), g: weighed(rest.g, over.g, down.g, a / all, b / all, c / all)
+        b: weighed(rest.b, over.b, down.b, a / all, b / all, c / all), a: ui.clamp01(all)
+    }
+}
+
+/// The same with nothing at rest, whose colour isn't known here: the press is a wash of black or white, as
+/// strong as makes `down` of `over`, and stays when the hover has gone from under it.
+@budget(max_heap_allocs: 0)
+priv fn washed(over: ui.Color, down: ui.Color, hover: f32, press: f32) -> ui.Color {
+    let (from, to) = (ui.linear_to_srgb_u8(over.g).to_f32(), ui.linear_to_srgb_u8(down.g).to_f32())
+    let wash = press * (if to < from { (from - to) / from } else if to > from { (to - from) / (255.0 - from) } else { 0.0 })
+    let under = over.a * hover * (1.0 - wash)
+    let all = under + wash
+    if all <= 0.0 { return over.with_alpha(0.0) }
+    let tone: f32 = if to < from { 0.0 } else { 1.0 }
+    ui.Color { r: weighed(over.r, tone, 0.0, under / all, wash / all, 0.0), g: weighed(over.g, tone, 0.0, under / all, wash / all, 0.0), b: weighed(over.b, tone, 0.0, under / all, wash / all, 0.0), a: all }
+}
+
+/// The sum in sRGB, where a weight may be below 0.
+@inline
+@budget(max_heap_allocs: 0)
+priv fn weighed(x: f32, y: f32, z: f32, a: f32, b: f32, c: f32) -> f32 {
+    let sum = ui.linear_to_srgb_u8(x).to_f32() * a + ui.linear_to_srgb_u8(y).to_f32() * b + ui.linear_to_srgb_u8(z).to_f32() * c
+    color.from_srgb_u8((std.num.max<f32>(std.num.min<f32>(sum, 255.0), 0.0) + 0.5).to_u8())
+}

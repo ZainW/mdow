@@ -1,0 +1,365 @@
+/// A laid-out Mermaid diagram as a static, self-contained SVG: rune-mermaid's `canvas/svg.rs`
+/// (MIT; see `PATCHES.md`), over the scene Blood's `diagrams` makes.
+///
+/// Emits plain SVG 1.1 geometry (`<rect>`, `<path>`, `<text>`/`<tspan>`) with no scripts,
+/// embedded images, external fonts, or `url()` references so the output is safe for
+/// HTML and PDF export.
+namespace media.export
+
+/// One line of a label: the bytes of its text it holds, and its baseline below the label's top,
+/// in points. Rune's `text::measure_lines` gives these; here the caller does, from its window.
+@derive(Copy)
+pub struct Line { pub start: u64, pub end: u64, pub baseline: f32 }
+
+/// Words as a window sets them.
+pub struct Set { pub size: diagrams.Size, pub lines: Vec<Line> }
+
+/// The padding of the card a framed diagram sits on.
+priv const CARD_PAD: f32 = 16.0
+
+/// Points between a diagram's title and its drawing.
+priv const TITLE_GAP: f32 = 12.0
+
+/// What code inside a label is set in.
+priv const MONO: str = "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"
+
+/// Serializes `scene` into a self-contained static SVG document.
+///
+/// When `framed` is true, wraps the title and fitted diagram inside the rounded surface card
+/// with padding and border. When false, emits only the title and fitted diagram with a tight
+/// `viewBox`.
+priv fn render(scene: diagrams.Scene, framed: bool, lines: diagrams.Run -> Vec<Line>) -> str {
+    let paint = scene.palette
+    let size_w = scene.full.width * scene.scale
+    let size_h = scene.full.height * scene.scale
+    let title_h: f32 = if scene.title is .Some(t) { t.size.height + TITLE_GAP } else { 0.0 }
+    let content_w: f32 = if scene.title is .Some(t) { size_w.max(t.size.width) } else { size_w }
+    let content_h = size_h + title_h
+    let pad: f32 = if framed { CARD_PAD } else { 0.0 }
+    let total_w = (content_w + 2.0 * pad).max(1.0)
+    let total_h = (content_h + 2.0 * pad).max(1.0)
+
+    let out = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\""
+    fmt_num(mut out, total_w)
+    out.push("\" height=\"")
+    fmt_num(mut out, total_h)
+    out.push("\" viewBox=\"0 0 ")
+    fmt_num(mut out, total_w)
+    out.push(" ")
+    fmt_num(mut out, total_h)
+    out.push("\">\n")
+
+    if framed {
+        let bw: f32 = 0.5
+        out.push("  <rect x=\"0.25\" y=\"0.25\" width=\"")
+        fmt_num(mut out, (total_w - bw).max(0.0))
+        out.push("\" height=\"")
+        fmt_num(mut out, (total_h - bw).max(0.0))
+        out.push("\" rx=\"6\" ry=\"6\"")
+        push_paint_attr(mut out, "fill", paint.surface)
+        if paint.surface_border.a > 1.0e-4 {
+            push_paint_attr(mut out, "stroke", paint.surface_border)
+            out.push(" stroke-width=\"0.5\"")
+        }
+        out.push("/>\n")
+    }
+
+    if scene.title is .Some(t) {
+        let lbl = diagrams.Label {
+            text: t.text.clone()
+            code: t.code.clone()
+            at: diagrams.Point { x: (total_w - t.size.width) * 0.5, y: pad }
+            size: t.size
+            font: t.font
+            color: paint.text
+            wrap: t.wrap
+            whole_code: t.whole_code
+            anchor: .Center
+        }
+        emit_label(mut out, "  ", lbl, lines)
+    }
+
+    let dx = (total_w - size_w) * 0.5
+    let dy = pad + title_h
+    let scaled = (scene.scale - 1.0).abs() > 1.0e-4
+    let shifted = dx.abs() > 1.0e-3 || dy.abs() > 1.0e-3
+    out.push("  <g")
+    if shifted || scaled {
+        out.push(" transform=\"")
+        if shifted {
+            out.push("translate(")
+            fmt_num(mut out, dx)
+            out.push(" ")
+            fmt_num(mut out, dy)
+            out.push(")")
+        }
+        if scaled {
+            if shifted { out.push(" ") }
+            out.push("scale(")
+            fmt_num(mut out, scene.scale)
+            out.push(")")
+        }
+        out.push("\"")
+    }
+    out.push(">\n")
+
+    // The scene's paths are already where Rune's offset moves them.
+    for op in scene.paths { emit_op(mut out, op) }
+    for l in scene.labels { emit_label(mut out, "    ", l, lines) }
+
+    out.push("  </g>\n</svg>\n")
+    out
+}
+
+priv fn emit_op(mut out: str, op: diagrams.Path) {
+    if op.fill {
+        if op.points.len() < 3 || op.color.a <= 1.0e-4 { return }
+        out.push("    <path d=\"")
+        push_points(mut out, op.points, true)
+        out.push("\"")
+        push_paint_attr(mut out, "fill", op.color)
+        out.push("/>\n")
+    } else {
+        if op.points.len() < 2 || !op.width.is_finite() || op.width <= 0.0 || op.color.a <= 1.0e-4 { return }
+        out.push("    <path d=\"")
+        push_points(mut out, op.points, op.closed)
+        out.push("\" fill=\"none\"")
+        push_paint_attr(mut out, "stroke", op.color)
+        out.push(" stroke-width=\"")
+        fmt_num(mut out, op.width)
+        out.push("\" stroke-linecap=\"")
+        out.push(if op.cap == .Butt { "butt" } else { "round" })
+        out.push("\" stroke-linejoin=\"round\"/>")
+        out.push("\n")
+    }
+}
+
+priv fn push_points(mut out: str, points: [diagrams.Point], closed: bool) {
+    for i in 0..points.len() {
+        out.push(if i == 0 { "M" } else { "L" })
+        fmt_num(mut out, points[i].x)
+        out.push(" ")
+        fmt_num(mut out, points[i].y)
+        if i + 1 < points.len() { out.push(" ") }
+    }
+    if closed { out.push(" Z") }
+}
+
+priv fn emit_label(mut out: str, indent: str, l: diagrams.Label, lines: diagrams.Run -> Vec<Line>) {
+    if l.text.is_empty() || l.color.a <= 1.0e-4 { return }
+    let run = diagrams.Run { text: l.text.clone(), font: l.font, max_width: if l.wrap { .Some(l.size.width + 2.0) } else { .None } }
+    let rows = lines(run)
+    if rows.is_empty() { return }
+    let anchor_x: f32 = match l.anchor {
+        .Center => l.at.x + l.size.width * 0.5
+        .End => l.at.x + l.size.width
+        .Start => l.at.x
+    }
+    let anchor = match l.anchor {
+        .Center => "middle"
+        .End => "end"
+        .Start => "start"
+    }
+    let family = svg_font_family(look.UI_FAMILY)
+
+    if rows.len() == 1 {
+        let row = rows[0]
+        if !within(l.text, row) { return }
+        out.push(indent)
+        out.push("<text x=\"")
+        fmt_num(mut out, anchor_x)
+        out.push("\" y=\"")
+        fmt_num(mut out, l.at.y + row.baseline)
+        out.push("\"")
+        push_text_attrs(mut out, l.color, l.font, family, anchor)
+        out.push(">")
+        push_runs(mut out, l, row)
+        out.push("</text>\n")
+        return
+    }
+
+    out.push(indent)
+    out.push("<text x=\"")
+    fmt_num(mut out, anchor_x)
+    out.push("\"")
+    push_text_attrs(mut out, l.color, l.font, family, anchor)
+    out.push(">")
+    for row in rows {
+        if !within(l.text, row) { continue }
+        out.push("<tspan x=\"")
+        fmt_num(mut out, anchor_x)
+        out.push("\" y=\"")
+        fmt_num(mut out, l.at.y + row.baseline)
+        out.push("\">")
+        push_runs(mut out, l, row)
+        out.push("</tspan>")
+    }
+    out.push("</text>\n")
+}
+
+/// Whether `row` holds some of `text`: Rust's `text.get(range)` giving something that isn't empty.
+priv fn within(text: str, row: Line) -> bool {
+    row.start < row.end && row.end <= text.len() && text.is_char_boundary(row.start) && text.is_char_boundary(row.end)
+}
+
+/// `text` from `from` to `to`, or nothing where Rust's `text.get(from..to)` gives none.
+priv fn part(text: str, from: u64, to: u64) -> view str {
+    if from <= to && to <= text.len() && text.is_char_boundary(from) && text.is_char_boundary(to) { text[from..to] } else { text[0..0] }
+}
+
+/// `l`'s text in `row`, its code in nested monospace `<tspan>`s.
+priv fn push_runs(mut out: str, l: diagrams.Label, row: Line) {
+    let at = row.start
+    for r in l.code {
+        if !(r.end > row.start && r.start < row.end) { continue }
+        let s = std.num.max(r.start, row.start)
+        let e = std.num.min(r.end, row.end)
+        push_xml_escaped(mut out, part(l.text, at, s))
+        out.push("<tspan font-family=\"")
+        push_xml_escaped(mut out, MONO)
+        out.push("\" font-size=\"")
+        fmt_num(mut out, r.mono_size)
+        out.push("\">")
+        push_xml_escaped(mut out, part(l.text, s, e))
+        out.push("</tspan>")
+        at = e
+    }
+    push_xml_escaped(mut out, part(l.text, at, row.end))
+}
+
+priv fn push_text_attrs(mut out: str, color: diagrams.Color, font: diagrams.Font, family: str, anchor: str) {
+    push_paint_attr(mut out, "fill", color)
+    out.push(" font-family=\"")
+    push_xml_escaped(mut out, family)
+    out.push("\" font-size=\"")
+    fmt_num(mut out, font.size)
+    out.push("\"")
+    if (font.weight - 400.0).abs() >= 0.5 {
+        out.push(" font-weight=\"")
+        fmt_num(mut out, font.weight.round())
+        out.push("\"")
+    }
+    if font.italic { out.push(" font-style=\"italic\"") }
+    if anchor != "start" {
+        out.push(" text-anchor=\"")
+        out.push(anchor)
+        out.push("\"")
+    }
+}
+
+/// A named family as CSS takes it, with nothing that could reach outside the document. Rune's
+/// `Family::Named` arm: a diagram's labels are in the app's UI family.
+priv fn svg_font_family(list: str) -> str {
+    let out = ""
+    for raw in list.split(",") {
+        let clean = ""
+        for c in unquoted(doc.trim(raw)).chars() {
+            let control = c < 0x20 || (c >= 0x7f && c < 0xa0)
+            if !control && !(c == '"' || c == '\'' || c == ';' || c == '(' || c == ')' || c == '<' || c == '>') { clean.push_scalar(c) }
+        }
+        let trimmed = doc.trim(clean)
+        if trimmed.is_empty() || names_url(trimmed) { continue }
+        if !out.is_empty() { out.push(", ") }
+        let spaced = false
+        for c in trimmed.chars() { if std.text.is_whitespace(c) { spaced = true } }
+        if spaced {
+            out.push("'")
+            out.push(trimmed)
+            out.push("'")
+        } else {
+            out.push(trimmed)
+        }
+    }
+    if out.is_empty() { return "system-ui, sans-serif" }
+    out.push(", sans-serif")
+    out
+}
+
+/// `s` without the quotes at its ends: Rust's `trim_matches(['\'', '"'])`.
+priv fn unquoted(s: str) -> view str {
+    let lo: u64 = 0
+    let hi = s.len()
+    while lo < hi && (s.byte(lo) == '\'' || s.byte(lo) == '"') { lo += 1 }
+    while hi > lo && (s.byte(hi - 1) == '\'' || s.byte(hi - 1) == '"') { hi -= 1 }
+    s[lo..hi]
+}
+
+/// Whether `s` spells `url` in any case.
+priv fn names_url(s: str) -> bool {
+    let i: u64 = 0
+    while i + 3 <= s.len() {
+        if (s.byte(i) | 0x20) == 'u' && (s.byte(i + 1) | 0x20) == 'r' && (s.byte(i + 2) | 0x20) == 'l' { return true }
+        i += 1
+    }
+    false
+}
+
+priv fn push_paint_attr(mut out: str, attr: str, c: diagrams.Color) {
+    if c.a <= 1.0e-4 {
+        out.push(" ")
+        out.push(attr)
+        out.push("=\"none\"")
+        return
+    }
+    out.push(" ${attr}=\"#")
+    for v in [c.r, c.g, c.b] {
+        let s = look.srgb_encode(v.max(0.0).min(1.0))
+        let byte = (s * 255.0).round().max(0.0).min(255.0).to_u64()
+        out.push(std.text.fmt_hex_u64(byte, 2))
+    }
+    out.push("\"")
+    let a = c.a.max(0.0).min(1.0)
+    if a < 0.999 {
+        out.push(" ")
+        out.push(attr)
+        out.push("-opacity=\"")
+        fmt_alpha(mut out, a)
+        out.push("\"")
+    }
+}
+
+priv fn fmt_num(mut out: str, v: f32) {
+    if !v.is_finite() {
+        out.push("0")
+        return
+    }
+    let r = (v * 100.0).round() / 100.0
+    if r == 0.0 { r = 0.0 }
+    if (r - r.round()).abs() < 1.0e-4 {
+        std.text.push_i64(mut out, r.round().to_i64())
+    } else {
+        push_trimmed(mut out, std.text.fmt_f32_fixed_ties_even(r, 2))
+    }
+}
+
+priv fn fmt_alpha(mut out: str, a: f32) {
+    let r = (a * 1000.0).round() / 1000.0
+    push_trimmed(mut out, std.text.fmt_f32_fixed_ties_even(r, 3))
+}
+
+/// Writes a fixed-precision number into `out` without its trailing zeros or a bare decimal point.
+priv fn push_trimmed(mut out: str, num: str) {
+    let kept = num.len()
+    while kept > 0 && num.byte(kept - 1) == '0' { kept -= 1 }
+    while kept > 0 && num.byte(kept - 1) == '.' { kept -= 1 }
+    out.push(num[..kept])
+}
+
+priv fn push_xml_escaped(mut out: str, text: str) {
+    for c in text.chars() {
+        if c == '&' {
+            out.push("&amp;")
+        } else if c == '<' {
+            out.push("&lt;")
+        } else if c == '>' {
+            out.push("&gt;")
+        } else if c == '"' {
+            out.push("&quot;")
+        } else if c == '\'' {
+            out.push("&#39;")
+        } else if c < 0x20 && !(c == '\t' || c == '\n' || c == '\r') {
+        } else {
+            out.push_scalar(c)
+        }
+    }
+}

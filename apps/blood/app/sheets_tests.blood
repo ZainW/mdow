@@ -1,0 +1,431 @@
+namespace mdow
+
+pub layer SettingsWork: Work needs { media.Works } {
+    fn run(move job: Job, mut out: Vec<Landed>) {
+        if move job is .Media(id, j) {
+            let made: Vec<media.Landed> = []
+            media.run(move j, mut made)
+            for l in move made { out.push(.Media(id, move l)) }
+        }
+    }
+}
+
+pub fn settings_rig(dark: bool, width: f32, height: f32, scale: ui.BackingScale, paths: [str]) -> Rig
+    needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, ui.WindowHost } fails { Invalid } {
+    let d = Desk { shared: Shared.open(true, dark) }
+    d.open(mdow.windows.MAIN, paths)
+    let fonts = Fonts { dir: "kit/assets/fonts", icons: "kit/assets/mdow-icons.ttf" }
+    Rig.open(move d, mdow.windows.MAIN, width, height, dark, scale, fonts)?
+}
+
+priv fn settings() -> Rig needs { std.sys.Env, std.sys.Process, std.sys.Fs, ui.WindowHost, Work, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Invalid } {
+    let r = settings_rig(false, 1100.0, 1400.0, .Retina2x, [])?
+    r.update { mut _, mut s, mut _ => s.sheet = .Some(.Settings) }
+    r.frame(0.0)
+    r.frame(1.0)
+    r
+}
+
+/// Whether a box sent to the graphics card, x, y, width and height, is the one laid out at `at`: it's
+/// drawn with its edges on whole pixels, so up to half of one away.
+pub fn stands_at(b: [f32; 4], at: ui.Rect) -> bool {
+    (b[0] - at.x).abs() < 0.51 && (b[1] - at.y).abs() < 0.51 && (b[0] + b[2] - at.x - at.w).abs() < 0.51 && (b[1] + b[3] - at.y - at.h).abs() < 0.51
+}
+
+pub fn Rig.settings_rect(r: Rig, key: str) -> ui.Rect {
+    let .Some(rect) = r.presented(key) else { assert false; return ui.Rect.new(0.0, 0.0, 0.0, 0.0) }
+    rect
+}
+
+pub fn Rig.settings_key(mut r: Rig, key: ui.KeyIn) needs { std.sys.Fs, ui.WindowHost, Work } {
+    r.key(key, ui.Mods {})
+    r.frame(1.0 / 60.0)
+}
+
+/// The theme's colours.
+pub fn Rig.settings_palette(r: Rig) -> look.Palette { r.state().palette(r.desk.shared) }
+
+test "a switch flips once from anywhere in its row" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = settings()?
+        defer r.close()
+        r.wheel(550.0, 700.0, 0.0, 400.0)
+        r.frame(2.0)
+        assert r.click("open-in-tabs")
+        r.frame(1.0 / 60.0)
+        assert !r.state().prefs.open_in_tabs
+        let row = r.settings_rect("open-in-tabs-row")
+        r.pointer_down(row.x + 20.0, row.y + row.h / 2.0)
+        r.pointer_up(row.x + 20.0, row.y + row.h / 2.0)
+        r.frame(1.0 / 60.0)
+        assert r.state().prefs.open_in_tabs
+    }
+}
+
+test "a switch lights under the pointer" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = settings()?
+        defer r.close()
+        r.wheel(550.0, 700.0, 0.0, 400.0)
+        r.frame(2.0)
+        let at = r.settings_rect("open-in-tabs")
+        let greens: Vec<f32> = []
+        for x in [at.x - 100.0, at.x + at.w / 2.0] {
+            r.pointer_move(x, at.y + at.h / 2.0)
+            r.frame(1.0)
+            for q in r.sh.core.fb.quads {
+                if stands_at(std.simd.f32x4.to_array(q.rect), at) { greens.push(std.simd.f16x4.to_array(q.fill)[1].to_f32()) }
+            }
+        }
+        assert greens.len() == 2 && greens[0] != greens[1]
+    }
+}
+
+test "a stepper steps once a press and again while held" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = settings()?
+        defer r.close()
+        assert r.click("text-larger")
+        r.frame(1.0)
+        assert r.state().prefs.text_size == 17.0
+        r.update { mut _, mut _, mut tx => tx.focus("text-larger", true) }
+        r.frame(0.0)
+        r.settings_key(.Enter)
+        assert r.state().prefs.text_size == 18.0
+        let at = r.settings_rect("text-larger")
+        let x = at.x + at.w * 0.5
+        let y = at.y + at.h * 0.5
+        r.pointer_down(x, y)
+        r.frame(0.3)
+        assert r.state().prefs.text_size == 19.0
+        for _ in 0..240 { r.frame(1.0 / 60.0) }
+        assert r.state().prefs.text_size == data.prefs.TEXT_SIZES.1
+        r.pointer_up(x, y)
+        r.frame(1.0)
+        assert r.state().prefs.text_size == data.prefs.TEXT_SIZES.1
+    }
+}
+
+test "the arrows walk the themes and the window wears each" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = settings()?
+        defer r.close()
+        assert r.presented("theme-mdow-light").is_none()
+        assert r.click("light-theme")
+        r.frame(1.0)
+        assert r.click("theme-mdow-light")
+        r.frame(1.0 / 60.0)
+        assert r.settings_palette() == look.Palette.get(false)
+        r.settings_key(.Right)
+        let id = look.options(false)[1].id.clone()
+        assert r.state().prefs.light_theme == id
+        assert r.settings_palette() == look.named(false, id)
+        assert r.state().prefs.appearance == .System
+        assert r.click("dark-theme")
+        r.frame(1.0)
+        assert r.presented("theme-mdow-light").is_none()
+        r.update { mut g, mut s, mut _ => s.prefs = g.prefs.update { mut p => p.appearance = .Light } }
+        assert r.click("theme-ink-meridian-dark")
+        r.frame(1.0 / 60.0)
+        assert r.state().prefs.appearance == .Dark
+        assert r.settings_palette() == look.named(true, "ink-meridian")
+        assert r.state().prefs.light_theme == id
+    }
+}
+
+test "reset waits for something to reset" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = settings()?
+        defer r.close()
+        r.wheel(550.0, 700.0, 0.0, 300.0)
+        r.frame(2.0)
+        assert r.click("reset-reading")
+        assert r.state().sheet == .Some(.Settings)
+        assert r.state().prefs.reading_is_default()
+        r.update { mut g, mut s, mut _ => s.prefs = g.prefs.update { mut p => p.line_spacing = .Relaxed } }
+        r.frame(1.0 / 60.0)
+        assert !r.state().prefs.reading_is_default()
+        assert r.click("reset-reading")
+        assert r.state().prefs.reading_is_default()
+    }
+}
+
+test "each shortcut has one row and one name" {
+    let seen = Set.new<str>()
+    for (_, items) in mdow.menu.shortcuts() {
+        for (label, _) in items { assert seen.insert(label.clone()) }
+    }
+}
+
+test "a font menu keeps its highlight until Return" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = settings()?
+        defer r.close()
+        assert r.click("body-font")
+        r.frame(0.1)
+        assert r.state().popup.is_some()
+        r.settings_key(.Down)
+        r.settings_key(.Down)
+        r.settings_key(.Enter)
+        assert r.state().popup.is_none()
+        assert r.desk.shared.prefs.get().body_font == .Inter
+        // The window is drawn with it at once.
+        assert r.state().faces.body == .Inter
+        assert r.state().sheet == .Some(.Settings)
+    }
+}
+
+priv fn Rig.settings_frames(mut r: Rig, count: u64) needs { ui.WindowHost, Work, std.sys.Fs } {
+    for _ in 0..count { r.frame(0.01) }
+}
+
+test "settings steppers step once a press and repeat while held" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = settings_rig(false, 1100.0, 800.0, .Retina2x, [])?
+        defer r.close()
+        r.frame(0.0)
+        r.update { mut g, mut s, mut _ =>
+            s.prefs = g.prefs.update { mut p => p.text_size = 16.0 }
+            s.sheet = .Some(.Settings)
+        }
+        r.settings_frames(100)
+        let at = r.settings_rect("text-larger")
+        let x = at.x + at.w * 0.5
+        let y = at.y + at.h * 0.5
+        r.pointer_down(x, y)
+        r.settings_frames(10)
+        assert r.state().prefs.text_size == 17.0
+        r.pointer_up(x, y)
+        r.settings_frames(100)
+        assert r.state().prefs.text_size == 17.0
+        r.pointer_down(x, y)
+        r.settings_frames(35)
+        assert r.state().prefs.text_size == 18.0
+        r.settings_frames(35)
+        let held = r.state().prefs.text_size
+        assert held >= 21.0 && held <= 24.0
+        r.pointer_up(x, y)
+        r.settings_frames(100)
+        assert r.state().prefs.text_size == held
+        for key in [ui.KeyIn.Space, ui.KeyIn.Enter] {
+            let before = r.state().prefs.text_size
+            r.update { mut _, mut _, mut tx => tx.focus("text-smaller", true) }
+            r.settings_frames(5)
+            assert r.has_focus("text-smaller")
+            r.key(key, ui.Mods {})
+            r.settings_frames(100)
+            assert r.state().prefs.text_size == before - 1.0
+        }
+        let largest = data.prefs.TEXT_SIZES.1
+        r.update { mut g, mut s, mut _ => s.prefs = g.prefs.update { mut p => p.text_size = largest - 1.0 } }
+        r.settings_frames(10)
+        r.pointer_down(x, y)
+        r.settings_frames(100)
+        r.pointer_up(x, y)
+        assert r.state().prefs.text_size == largest
+        r.settings_frames(10)
+        assert r.asked.any({ e => e is .Announce("28 pt") })
+        r.asked.clear()
+        r.pointer_down(x, y)
+        r.settings_frames(100)
+        r.pointer_up(x, y)
+        r.update { mut _, mut _, mut tx => tx.focus("text-larger", true) }
+        r.frame(0.0)
+        r.key(.Enter, ui.Mods {})
+        r.settings_frames(10)
+        assert !r.asked.any({ e => e is .Announce(_) })
+    }
+}
+
+test "a layer over the window takes the shortcuts" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let dir = temp.path()
+        std.sys.Fs.make_dir_all("$dir/guide")?
+        std.sys.write_text("$dir/README.md", "# Readme\n\nSee [the guide](guide/intro.md#setup) and [below](#usage).\n\n## Usage\n\nUse the thing. The thing works.\n")?
+        std.sys.write_text("$dir/guide/intro.md", "# Intro\n\ntext\n\n## Setup\n\nsteps\n")?
+        let r = settings_rig(false, 1100.0, 800.0, .Retina2x, ["$dir/README.md", "$dir/guide/intro.md"])?
+        defer r.close()
+        r.frame(0.0)
+        let sidebar = r.state().prefs.sidebar_open
+        let zoom = r.state().prefs.zoom
+        r.update { mut g, mut s, mut tx =>
+            s.run(mut g, .QuickOpen, mut tx)
+            s.sheet = .Some(.Settings)
+        }
+        r.frame(1.0 / 60.0)
+        r.update { mut g, mut s, mut tx =>
+            s.run(mut g, .ToggleSidebar, mut tx)
+            s.run(mut g, .ZoomIn, mut tx)
+            s.run(mut g, .ToggleSplit, mut tx)
+        }
+        assert r.state().prefs.sidebar_open == sidebar && r.state().prefs.zoom == zoom
+        assert r.state().tab().panes.len() == 1
+        r.update { mut g, mut s, mut tx => s.run(mut g, .CloseTab, mut tx) }
+        assert r.state().sheet.is_none() && r.state().quick_open.is_some()
+        r.update { mut g, mut s, mut tx => s.run(mut g, .CloseTab, mut tx) }
+        assert r.state().quick_open.is_none()
+        assert r.state().tabs.len() == 2
+        r.update { mut g, mut s, mut tx =>
+            s.zoomed = .Some(reader.Zoomed { pane: s.here().id, row: 0, index: 0 })
+            s.run(mut g, .QuickOpen, mut tx)
+        }
+        assert r.state().zoomed.is_none() && r.state().quick_open.is_some()
+        r.update { mut g, mut s, mut tx => s.run(mut g, .CloseTab, mut tx) }
+        r.update { mut g, mut s, mut tx => s.run(mut g, .CloseTab, mut tx) }
+        assert r.state().tabs.len() == 1
+    }
+}
+
+test "a window of its own answers the shortcuts, and passes the rest to the document" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        for kind in [mdow.Sheet.Settings, .Shortcuts] {
+            let r = settings_rig(false, 560.0, 680.0, .Scale1x, [])?
+            defer r.close()
+            r.update { mut _, mut s, mut _ => s.panel = .Some(kind) }
+            r.frame(0.0)
+            r.frame(0.1)
+            r.key(.Char { ch: 'l' }, ui.Mods { cmd: true, shift: true })
+            assert r.desk.shared.windows.take_front() == [mdow.windows.MAIN]
+            assert r.desk.shared.windows.take(mdow.windows.MAIN) == [mdow.Cmd.Themes]
+            r.key(.Char { ch: ',' }, ui.Mods { cmd: true })
+            assert r.desk.shared.windows.take_panels() == [mdow.Sheet.Settings]
+            r.key(.Char { ch: '/' }, ui.Mods { cmd: true })
+            assert r.desk.shared.windows.take_panels() == [mdow.Sheet.Shortcuts]
+        }
+    }
+}
+
+test "Tab stops once at each control of Settings" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = settings()?
+        defer r.close()
+        let (rows, switches) = (0u64, 0u64)
+        for _ in 0..60 {
+            r.key(.Tab, ui.Mods {})
+            r.frame(1.0 / 60.0)
+            if r.has_focus("open-in-tabs-row") { rows += 1 }
+            if r.has_focus("open-in-tabs") { switches += 1 }
+        }
+        assert rows == 0
+        assert switches >= 1
+    }
+}
+
+test "a capture says what each control is" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = settings()?
+        defer r.close()
+        let of = tree(r, 2.0)
+        let (radios, switches, combos) = (0u64, 0u64, 0u64)
+        for e in of.elements {
+            if e.role == "radio" { radios += 1; assert !e.label.is_empty() }
+            if e.role == "switch" { switches += 1; assert e.focusable }
+            if e.role == "combobox" { combos += 1 }
+        }
+        // Mode, line spacing and text width.
+        assert radios == 10
+        assert switches >= 1
+        assert combos >= 2
+    }
+}
+
+test "the keyboard's place in Settings always shows" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = settings()?
+        defer r.close()
+        for _ in 0..40 {
+            r.key(.Tab, ui.Mods {})
+            r.frame(1.0 / 60.0)
+            let shown = r.scene.slab.shown
+            assert shown.focus_anchor != ui.NO_NODE
+            let at = shown.presented[shown.focus_anchor.to_u64()]
+            let sheet = r.settings_rect("sheet")
+            assert at.y >= sheet.y
+            assert at.y + at.h <= sheet.y + sheet.h
+        }
+    }
+}
+
+test "a long status of the companion keeps to the right" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = settings_rig(false, 1100.0, 1400.0, .Scale1x, [])?
+        defer r.close()
+        let why = "Mdow found the companion but it closed again before it could answer. Try again, or reinstall it."
+        r.update { mut _, mut s, mut _ =>
+            s.sheet = .Some(.Settings)
+            s.companion.status = .Some(companion.types.RuntimeStatus.new(.Failed, .None, .Some(why.clone())))
+        }
+        r.frame(0.0)
+        r.frame(1.0)
+        r.wheel(550.0, 700.0, 0.0, 4000.0)
+        r.frame(2.0)
+        let last = 0u64
+        for i in 0..6 { if r.presented("state/detail/line-$i").is_some() { last = i } }
+        assert last >= 1
+        for i in 0..=last {
+            let at = r.settings_rect("state/detail/line-$i")
+            let runs = 0u64
+            for t in r.sh.core.fb.runs {
+                let b = std.simd.f32x4.to_array(t.rect)
+                if (b[0] - at.x).abs() < 0.1 && (b[1] - at.y).abs() < 6.0 && (b[2] - at.w).abs() < 0.1 {
+                    runs += 1
+                    // Left, middle and right are 0, 1 and 2.
+                    assert t.align & 3 == 2
+                }
+            }
+            assert runs == 1
+        }
+    }
+}
+
+test "a switch that is on has no edge" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = settings_rig(false, 1100.0, 1400.0, .Scale1x, [])?
+        defer r.close()
+        r.update { mut g, mut s, mut _ =>
+            s.prefs = g.prefs.update { mut p => p.light_theme = "coastal-linen"; p.appearance = .Light; p.open_in_tabs = true }
+            s.sheet = .Some(.Settings)
+        }
+        assert r.settings_palette().controls().switch_border.is_some()
+        r.frame(0.0)
+        r.frame(1.0)
+        r.wheel(550.0, 700.0, 0.0, 400.0)
+        r.frame(2.0)
+        for on in [true, false] {
+            assert r.state().prefs.open_in_tabs == on
+            let at = r.settings_rect("open-in-tabs")
+            let edges: Vec<f32> = []
+            for q in r.sh.core.fb.quads {
+                let b = std.simd.f32x4.to_array(q.rect)
+                if stands_at(b, at) {
+                    edges.push(std.simd.f16x4.to_array(q.border)[0].to_f32())
+                }
+            }
+            assert !edges.is_empty() && edges.all({ w => (w > 0.0) != on })
+            assert r.click("open-in-tabs")
+            r.frame(1.0)
+        }
+    }
+}
+
+test "a shortcut's key is a cap of its own" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = settings_rig(false, 1100.0, 1400.0, .Scale1x, [])?
+        defer r.close()
+        r.update { mut _, mut s, mut _ => s.sheet = .Some(.Shortcuts) }
+        r.frame(0.0)
+        r.frame(1.0)
+        let cap = r.settings_rect("key0")
+        assert cap.h == 19.0 && cap.w >= 19.0
+        let edges: Vec<f32> = []
+        for q in r.sh.core.fb.quads {
+            let b = std.simd.f32x4.to_array(q.rect)
+            if stands_at(b, cap) {
+                edges.push(std.simd.f16x4.to_array(q.border)[0].to_f32())
+            }
+        }
+        assert edges == [1.0]
+    }
+}

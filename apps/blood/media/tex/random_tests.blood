@@ -1,0 +1,36 @@
+/// Formulas nobody would write: TeX's commands and marks in any order. Each is drawn or refused.
+/// Sampled, not proved.
+namespace media.tex
+
+priv const MARKS: [str; 64] = [
+    "a", "x", "1", "+", "=", "(", ")", "{", "}", "{", "}", "^", "_", "'", "&", "\\\\", " ", "\\", "~", "$", "%", "é", "日", "😺", "\\frac", "\\sqrt", "\\sqrt[", "]", "[", "\\left", "\\right", "\\left(",
+    "\\right)", "\\sum", "\\int", "\\alpha", "\\text{", "\\mathbb{R}", "\\begin{matrix}", "\\end{matrix}", "\\begin{align}", "\\end{align}", "\\begin{cases}", "\\end{cases}", "\\begin{array}{c|c}",
+    "\\end{array}", "\\hat", "\\overline", "\\underbrace", "\\over", "\\color{red}", "\\textcolor", "\\hspace{", "1e9em", "-1pt", "\\tag{", "\\label", "\\big", "\\binom", "\\limits", "\\not", "\\phantom", "\\substack", "\\operatorname",
+]
+
+/// A whole picture with nothing in it that isn't a number, or a reason.
+fn drawn_or_refused(got: Result<(str, f32), str>) -> bool {
+    match got {
+        .Ok((drawn, depth)) => drawn.starts_with("<?xml") && drawn.ends_with("</svg>\n") && !drawn.contains("NaN") && !drawn.contains("inf") && depth.is_finite()
+        .Err(why) => !why.is_empty()
+    }
+}
+
+test "any formula is drawn or refused" (seed: u64) {
+    provide { std.sys.Host } {
+        let .Some(font) = media.math_font() else { assert false; return }
+        verify.property(.{ name: "tex", seed, trials: 60 }) { mut t =>
+            let tex = ""
+            for _ in 0..t.pick(30) { tex.push(MARKS[t.pick(MARKS.len())]) }
+            t.show("tex", tex)
+            drawn_or_refused(media.math_svg(font, tex, "#112233", 16.0, t.bool()))
+        }
+    }
+}
+
+test "a mark a thousand times over is drawn or refused" {
+    provide { std.sys.Host } {
+        let .Some(font) = media.math_font() else { assert false; return }
+        for m in MARKS { assert drawn_or_refused(media.math_svg(font, m.repeat(1000), "#112233", 16.0, true)) }
+    }
+}

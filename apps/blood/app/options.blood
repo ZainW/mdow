@@ -1,0 +1,109 @@
+/// The command line.
+namespace mdow
+
+const USAGE: str = """
+    usage: mdow [FILE or FOLDER]...
+      --list-scenes       print the scene names and exit
+      --scene NAME        start in a named state
+      --theme dark|light  the system's appearance
+      --size WxH          the window's size in points
+      --snap OUT.png      render offscreen to a PNG
+      --tree OUT.json     write the laid-out elements in points
+      --script FILE       replay timed JSON input offscreen
+      --scale N           pixels per point (default 2)
+      --at SECONDS        virtual capture time (default 0)
+      --out DIR           save frame_0000.png and on: --frames N of them from --start SECONDS, --fps 60 a second
+      --tree-at T1,T2,... also write the elements at each time, to OUT.0.json and on
+      --prefer LIST       what the system asks for: reduce-motion
+      --settle            wait for pictures and formulas before capture
+      --version           print the version and exit
+      --help              show this usage
+    """
+
+pub const VERSION: str = "2.2.0"
+
+pub struct Options {
+    pub scene: str = ""
+    pub dark: Option<bool> = .None
+    pub size: Option<(f32, f32)> = .None
+    pub scale: f64 = 2.0
+    pub snap: str = ""
+    pub tree: str = ""
+    pub script: str = ""
+    pub settle: bool = false
+    pub at: Option<f64> = .None
+    pub out: str = ""
+    pub start: f64 = 0.0
+    pub frames: u64 = 1
+    pub fps: f64 = 60.0
+    pub tree_at: Vec<f64> = []
+    pub still: bool = false
+    /// What isn't a flag: files and folders to open.
+    pub rest: Vec<str> = []
+}
+
+pub fn Options.headless(o: Options) -> bool { !o.snap.is_empty() || !o.tree.is_empty() || !o.script.is_empty() || !o.out.is_empty() }
+
+pub struct Invalid { pub message: str }
+
+priv fn moment(arg: str) -> f64 fails { Invalid } {
+    let at = std.num.parse_f64(arg) ?? -1.0
+    if !(at >= 0.0 && at <= 1.0e6) { fail Invalid { message: "Invalid capture time: $arg" } }
+    at
+}
+
+pub fn parse(args: [str]) -> Options fails { Invalid } {
+    let opt = Options {}
+    let i: u64 = 0
+    while i < args.len() {
+        let flag = args[i]
+        i += 1
+        if flag == "--settle" { opt.settle = true; continue }
+        if !flag.starts_with("--") { opt.rest.push(flag.clone()); continue }
+        if ["--scene", "--theme", "--size", "--scale", "--snap", "--tree", "--script", "--at", "--out", "--start", "--frames", "--fps", "--tree-at", "--prefer"].find_index({ f => f == flag }).is_none() {
+            fail Invalid { message: "Unknown option: $flag" }
+        }
+        if i == args.len() || args[i].starts_with("--") { fail Invalid { message: "$flag needs a value" } }
+        let arg = args[i]
+        i += 1
+        match flag {
+            "--scene" => opt.scene = arg.clone()
+            "--theme" => opt.dark = match arg {
+                "dark" => .Some(true)
+                "light" => .Some(false)
+                _ => fail Invalid { message: "--theme takes dark or light" }
+            }
+            "--snap" => opt.snap = arg.clone()
+            "--tree" => opt.tree = arg.clone()
+            "--script" => opt.script = arg.clone()
+            "--at" => opt.at = .Some(moment(arg)?)
+            "--out" => opt.out = arg.clone()
+            "--start" => opt.start = moment(arg)?
+            "--frames" => {
+                opt.frames = std.num.parse_u64(arg) ?? 0
+                if opt.frames == 0 || opt.frames > 10_000 { fail Invalid { message: "Invalid number of frames: $arg" } }
+            }
+            "--fps" => {
+                opt.fps = std.num.parse_f64(arg) ?? 0.0
+                if !(opt.fps >= 1.0 && opt.fps <= 1000.0) { fail Invalid { message: "Invalid frame rate: $arg" } }
+            }
+            "--tree-at" => for part in arg.split(",") { opt.tree_at.push(moment(part)?) }
+            "--prefer" => {
+                if arg != "reduce-motion" { fail Invalid { message: "--prefer takes reduce-motion" } }
+                opt.still = true
+            }
+            "--scale" => {
+                opt.scale = std.num.parse_f64(arg) ?? 0.0
+                if !(opt.scale >= 0.25 && opt.scale <= 16.0) { fail Invalid { message: "Invalid scale: $arg" } }
+            }
+            _ => {
+                let parts = arg.split("x")
+                let w = std.num.parse_u64(parts[0]) ?? 0
+                let h = if parts.len() == 2 { std.num.parse_u64(parts[1]) ?? 0 } else { 0 }
+                if w == 0 || h == 0 || w > 16384 || h > 16384 { fail Invalid { message: "Invalid size: $arg" } }
+                opt.size = .Some((w.to_f32(), h.to_f32()))
+            }
+        }
+    }
+    opt
+}

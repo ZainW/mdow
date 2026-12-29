@@ -1,0 +1,63 @@
+/// Whether a draw declared again exactly what is on screen.
+namespace ui.engine
+
+@inline(always)
+@budget(max_heap_allocs: 0)
+priv fn same<T: std.Eq>(a: Vec<T>, b: Vec<T>) -> bool {
+    let n = a.len()
+    if b.len() != n { return false }
+    for i in 0..n { if !(a[i] == b[i]) { return false } }
+    true
+}
+
+/// Whether `a` and `b` lay out, look and read alike. What seldom stays as it is comes first. A
+/// declaration that draws strokes, triangles or native views is never the same as another. Who owns
+/// each control (`owner_gen`) is for routing, which every draw does anew.
+@budget(max_heap_allocs: 0)
+fn same_decl(a: Decl, b: Decl) -> bool {
+    a.len() > 0u64
+        && a.canvases.is_empty() && a.strokes.is_empty() && a.tris.is_empty() && a.surfaces.is_empty()
+        && b.canvases.is_empty() && b.strokes.is_empty() && b.tris.is_empty() && b.surfaces.is_empty()
+        && a.slides.is_empty() && b.slides.is_empty()
+        && a.window_key == b.window_key && a.custom_edit == b.custom_edit
+        && a.has_routes == b.has_routes && a.has_overlay == b.has_overlay
+        && same(a.lists, b.lists) && same(a.id, b.id)
+        && std.bytes.eq(a.bytes.view_of(), b.bytes.view_of())
+        && same(a.styles, b.styles) && same(a.style, b.style)
+        && same(a.w, b.w) && same(a.h, b.h) && same(a.pad, b.pad)
+        && same(a.paint_texts, b.paint_texts) && same(a.paints, b.paints)
+        && same(a.kind, b.kind) && same(a.gap, b.gap) && same(a.parent, b.parent) && same(a.end, b.end)
+        && same(a.justify, b.justify) && same(a.min_w, b.min_w) && same(a.max_w, b.max_w)
+        && same(a.min_h, b.min_h) && same(a.max_h, b.max_h) && same(a.snap, b.snap)
+        && same(a.msg, b.msg) && same(a.text_at, b.text_at) && same(a.text_len, b.text_len) && same(a.font, b.font)
+        && same(a.tracks, b.tracks) && same(a.shares, b.shares) && same(a.marks, b.marks)
+        && same(a.live_boxes, b.live_boxes) && same(a.images, b.images) && same(a.icons, b.icons)
+        && same(a.keys, b.keys) && same(a.sprung, b.sprung)
+}
+
+/// Whether `a` shows what `b` did, where both showed the same declaration and no track moved either,
+/// so that each has the declared styles. What is seldom there (a
+/// ghost, a field, a drawing) is never the same.
+@budget(max_heap_allocs: 0)
+fn same_shown(a: Shown, b: Shown) -> bool {
+    let n = a.id.len()
+    n > 0u64 && a.exiting_from.to_u64() == n && b.exiting_from.to_u64() == n
+        && a.ghost_payload.is_empty() && b.ghost_payload.is_empty()
+        && a.live.is_empty() && a.lives.is_empty() && a.tris.is_empty() && a.surfaces.is_empty()
+        && b.live.is_empty() && b.lives.is_empty() && b.tris.is_empty() && b.surfaces.is_empty()
+        && a.field_slides.is_empty() && a.field_paints.is_empty() && a.field_text.is_empty()
+        && b.field_slides.is_empty() && b.field_paints.is_empty() && b.field_text.is_empty()
+        && a.field_preedit_node == b.field_preedit_node && a.ime_cursor == b.ime_cursor
+        && a.focus_anchor == b.focus_anchor && a.focus_visible == b.focus_visible
+        && a.ring_set == b.ring_set && a.ring_color == b.ring_color && a.ring_w == b.ring_w && a.ring_out == b.ring_out
+        && a.cell_medium == b.cell_medium && a.caret_out == b.caret_out
+        && !a.moving && !b.moving && !a.scrolling && !b.scrolling && !a.cancel_ime && !b.cancel_ime
+        && same(a.state, b.state) && same(a.presented, b.presented) && same(a.alpha, b.alpha)
+        && same(a.clip, b.clip) && same(a.id, b.id) && same(a.laid, b.laid) && same(a.kind, b.kind)
+        && same(a.clip_radii, b.clip_radii) && same(a.clips, b.clips) && same(a.clip_slot_radii, b.clip_slot_radii)
+}
+
+/// What a layout was made for, besides its declaration: the window's size, and the text it was
+/// measured with, where the caller of the step said.
+@derive(Copy, Eq)
+struct LaidFor { w: f32 = -1.0, h: f32 = -1.0, text: Option<HostText> = .None }

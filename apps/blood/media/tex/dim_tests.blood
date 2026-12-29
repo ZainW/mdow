@@ -1,0 +1,39 @@
+namespace media.tex
+
+test "half and font units" {
+    let h = Dim.ratio(1, 2)
+    assert h.add(h).eq_dim(Dim.one())
+    assert Dim.from_font_units(500, 1000).eq_dim(h)
+}
+
+test "ieee32 one" {
+    assert Dim.one().to_ieee32_bits() == 0x3f80_0000
+    assert dim_from_ieee32_bits(0x3f80_0000).eq_dim(Dim.one())
+    assert Dim.ratio(1, 3).to_ieee32_bits() == 0x3eaa_aaab
+    assert Dim.ratio(-7, 4).to_ieee32_bits() == 0xbfe0_0000
+    assert dim_from_ieee32_bits(0x4049_0fdb).to_dec_string() == "3.1415927410125732421875"
+}
+
+test "decimals are cut at 24 places and keep one" {
+    assert Dim.ratio(1, 3).to_dec_string() == "0.333333333333333333333333"
+    assert Dim.ratio(-5, 2).to_dec_string() == "-2.5"
+    assert Dim.from_i64(12).to_dec_string() == "12.0"
+    assert Dim.zero().to_dec_string() == "0.0"
+    assert Dim.ratio(1, 0).to_dec_string() == "NaN"
+}
+
+test "a decimal reads back" {
+    assert Dim.parse("1.25").eq_dim(Dim.ratio(5, 4))
+    assert Dim.parse("-.5e1").eq_dim(Dim.from_i64(-5))
+    assert Dim.parse("3e-2").eq_dim(Dim.ratio(3, 100))
+    assert Dim.parse("x").is_nan()
+    assert Dim.parse("2").in_em("mu") is .Some(d) && d.eq_dim(Dim.ratio(1, 9))
+    assert Dim.parse("2").in_em("cm") is .None
+}
+
+test "a product past 127 bits is not a number" {
+    let big = Dim.parse("100000000000000000000000000000")
+    assert !big.is_nan()
+    assert big.mul(big).is_nan()
+    assert big.add(big).gt(big)
+}

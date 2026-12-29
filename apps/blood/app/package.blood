@@ -1,0 +1,27 @@
+/// Mdow: the app itself, its windows and their views. See ../README.md.
+Package {
+    name: "mdow"
+    entry: "mdow.main"
+    ffi: .Some { value: Ffi { symbols: ["blood_ui_post_event", "blood_ui_set_app_id", "blood_ui_app_takes_quit_key", "blood_ui_cardless", "blood_ui_paint_apart", "blood_ui_warm_up", "blood_ui_interface_setting", "blood_ui_trim_memory", "blood_ui_begin_move", "blood_ui_toggle_fullscreen", "blood_mac_*"] } }
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    test_caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "atspi", allow_ffi: true, caps: [.Clock, .Env, .Net] }
+        Dep { name: "companion", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "data", allow_ffi: true, caps: [.Clock, .Env, .Fs, .Net, .Process] }
+        Dep { name: "dbus", allow_ffi: true, caps: [.Clock, .Env, .Net] }
+        Dep { name: "desktop", allow_ffi: true, caps: [.Clock, .Env, .Fs, .Net, .Process] }
+        Dep { name: "doc" }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "kit", allow_ffi: true }
+        Dep { name: "look", allow_ffi: true, caps: [.Clock, .Env, .Fs, .Net, .Process] }
+        Dep { name: "motion", source: .Blood }
+        Dep { name: "media", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "notion", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "secrets", allow_ffi: true, caps: [.Clock, .Env, .Net] }
+        Dep { name: "reader", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "ui", allow_ffi: true }
+        Dep { name: "ui.app", allow_ffi: true }
+    ]
+    test_deps: [Dep { name: "verify", source: .Blood }]
+}

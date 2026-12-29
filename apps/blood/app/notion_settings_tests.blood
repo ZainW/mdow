@@ -1,0 +1,121 @@
+namespace mdow
+
+test "pages are counted in words" {
+    assert mdow.notion_settings.count(1) == "1 page"
+    assert mdow.notion_settings.count(999) == "999 pages"
+    assert mdow.notion_settings.count(1204) == "1,204 pages"
+}
+
+priv layer TestNotionSettings: notion.api.Transport, notion.ntn.Program {
+    fn find() -> Option<notion.ntn.Ntn> { .None }
+    fn run(_program: notion.ntn.Ntn, _args: Vec<str>, _body: Option<str>, _timeout: u64) -> notion.ntn.Output fails { notion.api.Error } {
+        fail .Offline
+    }
+    fn picture(_url: str) -> Option<Vec<u8>> { .None }
+    fn pause(_seconds: u64) { assert false }
+    fn send(token: str, path: str, body: Option<str>) -> notion.api.Reply fails { notion.api.Error } {
+        if token != "fixture-token" || (body is .Some(q) && q.contains("expire")) {
+            return notion.api.Reply { status: 401 }
+        }
+        let json = match path {
+            "/v1/users/me" => r#"{"id":"u","bot":{"workspace_id":"workspace","workspace_name":"Acme"}}"#
+            "/v1/search" => r#"{"results":[]}"#
+            _ => fail .Offline
+        }
+        notion.api.Reply { status: 200, json: std.json.Value.parse(json) ?? (fail .Offline) }
+    }
+}
+
+priv fn Rig.section(mut r: Rig) needs { std.sys.Fs, ui.WindowHost, Work } {
+    r.update { mut _, mut _, mut tx => tx.scroll_into_view(mdow.notion_settings.KEY) }
+    r.frame(1.0)
+}
+
+priv fn Rig.accessible(r: Rig) -> str {
+    std.text.from_utf8_lossy(r.scene.a11y.curr.bytes())
+}
+
+test "a pasted token connects and disconnecting asks for one again" {
+    provide { std.sys.Host, ui.WindowHost, TestNotionSettings, Work.Real, secrets.Store.Memory } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let env = std.sys.EnvMap.from([("TMPDIR", temp.path().clone())])?
+        let r = provide { std.sys.Env.Fixed(env) } { settings_rig(false, 1100.0, 1600.0, .Retina2x, [])? }
+        defer r.close()
+        assert data.paths.starts_with(r.desk.shared.notion.root(), temp.path())
+        let original = r.desk.shared.notion.account()
+        r.update { mut g, mut s, mut _ =>
+            s.prefs = g.prefs.update { mut p => p.experimental_notion = true }
+            g.notion.tick(0.0, 1_797_897_600)
+            g.notion.turn_on()
+            s.sheet = .Some(.Settings)
+        }
+        r.frame(0.0)
+        r.frame(1.0)
+        r.section()
+        assert r.click("notion-token")
+        r.write("nonsense")
+        r.frame(1.0)
+        assert !r.accessible().contains("nonsense")
+        r.key(.Enter, ui.Mods {})
+        r.frame(1.0)
+        assert r.desk.shared.notion.account().problem.is_some()
+        r.frame(1.0)
+        assert r.presented("notion-problem").is_some()
+        assert r.state().notion_token.is_empty()
+        r.write("fixture-token")
+        r.frame(1.0)
+        assert !r.accessible().contains("fixture-token")
+        assert r.click("notion-connect")
+        r.frame(1.0)
+        assert r.desk.shared.notion.account().listed
+        r.frame(1.0)
+        assert r.accessible().contains("Connected to Acme")
+        assert r.presented("notion-token").is_none()
+        r.section()
+        assert r.presented("notion-delete").is_none()
+        r.update { mut g, mut _, mut _ => g.notion.search("expire") }
+        r.frame(1.0)
+        assert r.desk.shared.notion.status() == .Expired
+        r.section()
+        assert r.presented("notion-token").is_some()
+        assert r.click("notion-delete")
+        r.frame(1.0)
+        assert r.desk.shared.notion.account() == original
+        assert r.desk.shared.notion.is_on()
+        assert r.presented("notion-delete").is_none()
+        assert r.presented("notion-token").is_some()
+    }
+}
+
+test "a token the keychain cannot keep lasts for the run and says so" {
+    provide { std.sys.Host, ui.WindowHost, TestNotionSettings, Work.Real, secrets.Store.Memory } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let env = std.sys.EnvMap.from([("TMPDIR", temp.path().clone())])?
+        let r = provide { std.sys.Env.Fixed(env) } { settings_rig(false, 1100.0, 1600.0, .Retina2x, [])? }
+        defer r.close()
+        r.update { mut g, mut s, mut _ =>
+            s.prefs = g.prefs.update { mut p => p.experimental_notion = true }
+            g.notion.tick(0.0, 1_797_897_600)
+            g.notion.turn_on()
+            s.sheet = .Some(.Settings)
+        }
+        r.frame(0.0)
+        r.frame(1.0)
+        r.section()
+        assert r.click("notion-token")
+        r.write("fixture-token")
+        r.frame(0.1)
+        secrets.MemoryControl.fail_next(.Write, .Failed("no keychain"))
+        assert r.click("notion-connect")
+        r.frame(1.0)
+        r.frame(1.0)
+        r.section()
+        let account = r.desk.shared.notion.account()
+        assert account.status == .On && !account.kept && account.listed
+        assert r.accessible().contains("This computer has no keychain Mdow can use, so you’ll need the token again next time.")
+        r.desk.shared.notion.disconnect()
+        r.frame(1.0)
+    }
+}

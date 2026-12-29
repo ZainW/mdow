@@ -1,0 +1,651 @@
+/// Glyph outlines from a `CFF ` table, in font units: Type 2 charstrings run as skrifa 0.39 runs
+/// them unhinted and unscaled, so a path here is the path latex-rust writes.
+namespace media.tex
+
+/// One step of an outline, y up.
+@derive(Copy, Eq)
+pub enum PathCmd {
+    Move { x: i32, y: i32 }
+    Line { x: i32, y: i32 }
+    Quad { cx: i32, cy: i32, x: i32, y: i32 }
+    Curve { ax: i32, ay: i32, bx: i32, by: i32, x: i32, y: i32 }
+    Close
+}
+
+/// An INDEX: where its offsets start, how wide they are and how many things it holds.
+@derive(Copy)
+priv struct Index {
+    at: u64 = 0
+    count: u64 = 0
+    off_size: u64 = 1
+    /// What an offset of 1 points at.
+    base: u64 = 0
+}
+
+/// Where the outlines of a `CFF ` table are.
+pub struct Cff {
+    /// The table's place in the file.
+    priv start: u64
+    priv end: u64
+    priv charstrings: Index
+    priv global_subrs: Index
+    /// The font's own subroutines, or each font dict's when it's CID-keyed.
+    priv subrs: Vec<Option<Index>>
+    /// Which font dict a glyph belongs to. None when there's one.
+    priv fd_select: Option<u64>
+}
+
+priv const NESTING_DEPTH_LIMIT: u64 = 10
+priv const MAX_STACK: u64 = 513
+
+priv fn byte_at(data: [u8], at: u64) -> Option<u64> {
+    if at < data.len() { .Some(data[at].to_u64()) } else { .None }
+}
+
+priv fn be(data: [u8], at: u64, size: u64) -> Option<u64> {
+    if at + size > data.len() { return .None }
+    let v: u64 = 0
+    for i in 0..size { v = (v << 8) | data[at + i].to_u64() }
+    .Some(v)
+}
+
+priv fn index_at(data: [u8], at: u64) -> Option<Index> {
+    let count = be(data, at, 2)?
+    if count == 0 { return .Some(Index { at: at + 2, count: 0, off_size: 1, base: at + 2 }) }
+    let off_size = byte_at(data, at + 2)?
+    if off_size < 1 || off_size > 4 { return .None }
+    let offsets = at + 3
+    .Some(Index { at: offsets, count, off_size, base: offsets + (count + 1) * off_size - 1 })
+}
+
+/// Where the INDEX ends.
+priv fn Index.end(ix: Index, data: [u8]) -> Option<u64> {
+    if ix.count == 0 { return .Some(ix.at) }
+    .Some(ix.base + be(data, ix.at + ix.count * ix.off_size, ix.off_size)?)
+}
+
+/// The bounds of item `i`.
+priv fn Index.get(ix: Index, data: [u8], i: u64) -> Option<(u64, u64)> {
+    if i >= ix.count { return .None }
+    let from = ix.base + be(data, ix.at + i * ix.off_size, ix.off_size)?
+    let to = ix.base + be(data, ix.at + (i + 1) * ix.off_size, ix.off_size)?
+    if from > to || to > data.len() { return .None }
+    .Some((from, to))
+}
+
+priv fn Index.subr_bias(ix: Index) -> i64 {
+    if ix.count < 1240 { 107 } else if ix.count < 33900 { 1131 } else { 32768 }
+}
+
+/// What a DICT says, of the operators outlines need.
+priv struct Dict {
+    charstrings: Option<u64> = .None
+    private_size: u64 = 0
+    private_at: Option<u64> = .None
+    fd_array: Option<u64> = .None
+    fd_select: Option<u64> = .None
+    subrs: Option<u64> = .None
+}
+
+priv fn dict_read(data: [u8], from: u64, to: u64) -> Dict {
+    let d = Dict {}
+    let operands: Vec<i64> = []
+    let at = from
+    while at < to {
+        let b0 = data[at].to_u64()
+        at += 1
+        if b0 == 28 {
+            let .Some(v) = be(data, at, 2) else { break }
+            operands.push(v.to_i16().to_i64())
+            at += 2
+        } else if b0 == 29 {
+            let .Some(v) = be(data, at, 4) else { break }
+            operands.push(v.to_i32().to_i64())
+            at += 4
+        } else if b0 == 30 {
+            // A real number: nibbles to an end marker. None of the operators read here takes one.
+            while at < to {
+                let b = data[at]
+                at += 1
+                if (b & 0x0f) == 0x0f || (b >> 4) == 0x0f { break }
+            }
+            operands.push(0)
+        } else if b0 >= 32 && b0 <= 246 {
+            operands.push(b0.to_i64() - 139)
+        } else if b0 >= 247 && b0 <= 250 {
+            let .Some(b1) = byte_at(data, at) else { break }
+            operands.push((b0.to_i64() - 247) * 256 + b1.to_i64() + 108)
+            at += 1
+        } else if b0 >= 251 && b0 <= 254 {
+            let .Some(b1) = byte_at(data, at) else { break }
+            operands.push(0 - (b0.to_i64() - 251) * 256 - b1.to_i64() - 108)
+            at += 1
+        } else {
+            let op = if b0 == 12 {
+                let .Some(b1) = byte_at(data, at) else { break }
+                at += 1
+                1200 + b1
+            } else { b0 }
+            let n = operands.len()
+            if op == 17 && n >= 1 {
+                d.charstrings = .Some(operands[n - 1].to_u64())
+            } else if op == 18 && n >= 2 {
+                d.private_size = operands[n - 2].to_u64()
+                d.private_at = .Some(operands[n - 1].to_u64())
+            } else if op == 19 && n >= 1 {
+                d.subrs = .Some(operands[n - 1].to_u64())
+            } else if op == 1236 && n >= 1 {
+                d.fd_array = .Some(operands[n - 1].to_u64())
+            } else if op == 1237 && n >= 1 {
+                d.fd_select = .Some(operands[n - 1].to_u64())
+            }
+            operands.clear()
+        }
+    }
+    d
+}
+
+/// The subroutines a private DICT names, if it names any.
+priv fn private_subrs(table: [u8], dict: Dict) -> Option<Index> {
+    let at = dict.private_at?
+    if at + dict.private_size > table.len() { return .None }
+    let private = dict_read(table, at, at + dict.private_size)
+    index_at(table, at + private.subrs?)
+}
+
+/// Reads the `CFF ` table at `start..end` of `file`.
+pub fn Cff.parse(file: [u8], start: u64, end: u64) -> Option<Cff> {
+    if end > file.len() || start + 4 > end { return .None }
+    let table = file[start..end]
+    let header = byte_at(table, 2)?
+    let names = index_at(table, header)?
+    let tops = index_at(table, names.end(table)?)?
+    let strings = index_at(table, tops.end(table)?)?
+    let global_subrs = index_at(table, strings.end(table)?)?
+    let top_at = tops.get(table, 0)?
+    let top = dict_read(table, top_at.0, top_at.1)
+    let charstrings = index_at(table, top.charstrings?)?
+    let subrs: Vec<Option<Index>> = []
+    if top.fd_array is .Some(at) {
+        let dicts = index_at(table, at)?
+        for i in 0..dicts.count {
+            let span = dicts.get(table, i)?
+            subrs.push(private_subrs(table, dict_read(table, span.0, span.1)))
+        }
+    } else {
+        subrs.push(private_subrs(table, top))
+    }
+    .Some(Cff { start, end, charstrings, global_subrs, subrs, fd_select: top.fd_select })
+}
+
+pub fn Cff.glyph_count(c: Cff) -> u64 { c.charstrings.count }
+
+/// The font dict `gid` is drawn with.
+priv fn font_index(c: Cff, table: [u8], gid: u64) -> u64 {
+    let .Some(at) = c.fd_select else { return 0 }
+    let .Some(format) = byte_at(table, at) else { return 0 }
+    if format == 0 { return byte_at(table, at + 1 + gid) ?? 0 }
+    if format != 3 { return 0 }
+    let .Some(ranges) = be(table, at + 1, 2) else { return 0 }
+    let found: u64 = 0
+    for i in 0..ranges {
+        let .Some(first) = be(table, at + 3 + i * 3, 2) else { return 0 }
+        if first > gid { break }
+        found = byte_at(table, at + 5 + i * 3) ?? 0
+    }
+    found
+}
+
+/// What skrifa's filter is holding back: a line that goes nowhere is never drawn.
+@derive(Copy)
+priv enum Pending {
+    None
+    Move(i32, i32)
+    Line(i32, i32)
+    Curve(i32, i32, i32, i32, i32, i32)
+}
+
+priv struct Run {
+    values: Vec<i64>
+    fixed: Vec<bool>
+    top: u64 = 0
+    stack_ix: u64 = 0
+    /// The pen, in 16.16.
+    x: i64 = 0
+    y: i64 = 0
+    is_open: bool = false
+    have_read_width: bool = false
+    stem_count: u64 = 0
+    local: Option<Index> = .None
+    // The filter between the charstring and the path.
+    path_open: bool = false
+    start: Option<(i32, i32)> = .None
+    pending: Pending = .None
+    out: Vec<PathCmd> = []
+}
+
+/// 16.16 arithmetic wraps as an `i32` does.
+priv fn wrap(v: i64) -> i64 { v.to_i32().to_i64() }
+
+/// 16.16 to whole font units, as skrifa's unscaled sink does it.
+@inline(never)
+priv fn units(coord: i64) -> i32 {
+    let ab = coord * 0x400
+    let a = wrap((ab + 0x8000 - (if ab < 0 { 1 } else { 0 })) >> 16)
+    (a >> 10).to_i32()
+}
+
+@inline(never)
+priv fn Run.get_fixed(r: Run, i: u64) -> i64 {
+    if i >= MAX_STACK { return 0 }
+    if r.fixed[i] { r.values[i] } else { wrap(r.values[i] << 16) }
+}
+
+priv fn Run.push(mut r: Run, v: i64, fixed: bool) -> bool {
+    if r.top >= MAX_STACK { return false }
+    r.values[r.top] = v
+    r.fixed[r.top] = fixed
+    r.top += 1
+    true
+}
+
+priv fn Run.reset(mut r: Run) {
+    r.top = 0
+    r.stack_ix = 0
+}
+
+priv fn Run.flush(mut r: Run, for_close: bool) {
+    let pending = r.pending
+    r.pending = .None
+    match pending {
+        .None => {}
+        .Move(x, y) => {
+            if !for_close {
+                r.path_open = true
+                r.out.push(.Move { x, y })
+                r.start = .Some((x, y))
+            }
+        }
+        .Line(x, y) => {
+            let home = r.start is .Some(s) && s.0 == x && s.1 == y
+            if !for_close || !home { r.out.push(.Line { x, y }) }
+        }
+        .Curve(ax, ay, bx, by, x, y) => r.out.push(.Curve { ax, ay, bx, by, x, y })
+    }
+}
+
+priv fn Run.move_to(mut r: Run) { r.pending = .Move(units(r.x), units(r.y)) }
+
+priv fn Run.line_to(mut r: Run) {
+    let x = units(r.x)
+    let y = units(r.y)
+    let same = match r.pending {
+        .None => false
+        .Move(px, py) | .Line(px, py) => px == x && py == y
+        .Curve(_, _, _, _, px, py) => px == x && py == y
+    }
+    if same { return }
+    r.flush(false)
+    r.pending = .Line(x, y)
+}
+
+priv fn Run.curve_to(mut r: Run, ax: i64, ay: i64, bx: i64, by: i64) {
+    r.flush(false)
+    r.pending = .Curve(units(ax), units(ay), units(bx), units(by), units(r.x), units(r.y))
+}
+
+priv fn Run.close(mut r: Run) {
+    r.flush(true)
+    if r.path_open {
+        r.out.push(.Close)
+        r.path_open = false
+    }
+}
+
+@derive(Copy, Eq)
+priv enum Mode { DxDy, XDy, DxY, DxInitialY, DLargerCoordDist, DxMaybeDy(bool), MaybeDxDy(bool) }
+
+priv fn Run.emit_curves(mut r: Run, modes: [Mode]) {
+    let initial_x = r.x
+    let initial_y = r.y
+    let count: u64 = 0
+    let ax: i64 = 0
+    let ay: i64 = 0
+    let bx: i64 = 0
+    let by: i64 = 0
+    for mode in modes {
+        let used: u64 = match mode {
+            .DxDy => {
+                r.x = wrap(r.x + r.get_fixed(r.stack_ix))
+                r.y = wrap(r.y + r.get_fixed(r.stack_ix + 1))
+                2
+            }
+            .XDy => {
+                r.y = wrap(r.y + r.get_fixed(r.stack_ix))
+                1
+            }
+            .DxY => {
+                r.x = wrap(r.x + r.get_fixed(r.stack_ix))
+                1
+            }
+            .DxInitialY => {
+                r.x = wrap(r.x + r.get_fixed(r.stack_ix))
+                r.y = initial_y
+                1
+            }
+            .DLargerCoordDist => {
+                let delta = r.get_fixed(r.stack_ix)
+                let dx = r.x - initial_x
+                let dy = r.y - initial_y
+                if (if dx < 0 { 0 - dx } else { dx }) > (if dy < 0 { 0 - dy } else { dy }) {
+                    r.x = wrap(r.x + delta)
+                    r.y = initial_y
+                } else {
+                    r.y = wrap(r.y + delta)
+                    r.x = initial_x
+                }
+                1
+            }
+            .DxMaybeDy(do_dy) => {
+                r.x = wrap(r.x + r.get_fixed(r.stack_ix))
+                if do_dy {
+                    r.y = wrap(r.y + r.get_fixed(r.stack_ix + 1))
+                    2
+                } else { 1 }
+            }
+            .MaybeDxDy(do_dx) => {
+                r.y = wrap(r.y + r.get_fixed(r.stack_ix))
+                if do_dx {
+                    r.x = wrap(r.x + r.get_fixed(r.stack_ix + 1))
+                    2
+                } else { 1 }
+            }
+        }
+        r.stack_ix += used
+        if count == 2 {
+            r.curve_to(ax, ay, bx, by)
+            count = 0
+        } else if count == 0 {
+            ax = r.x
+            ay = r.y
+            count = 1
+        } else {
+            bx = r.x
+            by = r.y
+            count = 2
+        }
+    }
+}
+
+priv fn Run.remaining(r: Run) -> u64 { if r.top > r.stack_ix { r.top - r.stack_ix } else { 0 } }
+
+/// The stems an operator declares, and the width before them if this is where it's read.
+priv fn Run.stems(mut r: Run) {
+    let len = r.top
+    if (r.top & 1) != 0 && !r.have_read_width {
+        r.have_read_width = true
+        len = r.top - 1
+    }
+    r.stem_count += len / 2
+}
+
+/// Runs the charstring at `from..to`. False when the font is broken.
+priv fn Run.evaluate(mut r: Run, c: Cff, table: [u8], from: u64, to: u64, depth: u64) -> bool {
+    if depth > NESTING_DEPTH_LIMIT { return false }
+    let at = from
+    while at < to {
+        let b0 = table[at].to_u64()
+        at += 1
+        if b0 == 28 {
+            if at + 2 > to { return false }
+            let v = ((table[at].to_u64() << 8) | table[at + 1].to_u64()).to_i16().to_i64()
+            at += 2
+            if !r.push(v, false) { return false }
+            continue
+        }
+        if b0 >= 32 && b0 <= 246 {
+            if !r.push(b0.to_i64() - 139, false) { return false }
+            continue
+        }
+        if b0 >= 247 && b0 <= 254 {
+            if at >= to { return false }
+            let b1 = table[at].to_i64()
+            at += 1
+            let v = if b0 <= 250 { (b0.to_i64() - 247) * 256 + b1 + 108 } else { 0 - (b0.to_i64() - 251) * 256 - b1 - 108 }
+            if !r.push(v, false) { return false }
+            continue
+        }
+        if b0 == 255 {
+            if at + 4 > to { return false }
+            let .Some(bits) = be(table, at, 4) else { return false }
+            at += 4
+            if !r.push(bits.to_i32().to_i64(), true) { return false }
+            continue
+        }
+        let op = if b0 == 12 {
+            if at >= to { return false }
+            let b1 = table[at].to_u64()
+            at += 1
+            1200 + b1
+        } else { b0 }
+        if op == 1235 {
+            // flex
+            r.emit_curves([.DxDy, .DxDy, .DxDy, .DxDy, .DxDy, .DxDy])
+            r.reset()
+        } else if op == 1234 {
+            // hflex
+            r.emit_curves([.DxY, .DxDy, .DxY, .DxY, .DxInitialY, .DxY])
+            r.reset()
+        } else if op == 1236 {
+            // hflex1
+            r.emit_curves([.DxDy, .DxDy, .DxY, .DxY, .DxDy, .DxInitialY])
+            r.reset()
+        } else if op == 1237 {
+            // flex1
+            r.emit_curves([.DxDy, .DxDy, .DxDy, .DxDy, .DxDy, .DLargerCoordDist])
+            r.reset()
+        } else if op == 15 || op == 16 {
+            // A variable font's operators, in a font that isn't one.
+            return false
+        } else if op == 11 {
+            // return
+            return true
+        } else if op == 14 {
+            // endchar. A `seac` accent isn't composed: no OpenType math face has one.
+            if r.top != 0 && !r.have_read_width {
+                r.have_read_width = true
+                r.top = 0
+            }
+            if r.is_open {
+                r.is_open = false
+                r.close()
+            }
+            return true
+        } else if op == 1 || op == 3 || op == 18 || op == 23 {
+            r.stems()
+            r.reset()
+        } else if op == 19 || op == 20 {
+            r.stems()
+            let count = (r.stem_count + 7) / 8
+            if at + count > to { return false }
+            at += count
+            r.reset()
+        } else if op == 21 {
+            // rmoveto
+            let i: u64 = 0
+            if r.top == 3 && !r.have_read_width {
+                r.have_read_width = true
+                i = 1
+            }
+            if !r.is_open { r.is_open = true } else { r.close() }
+            r.x = wrap(r.x + (if i < r.top { r.get_fixed(i) } else { 0 }))
+            r.y = wrap(r.y + (if i + 1 < r.top { r.get_fixed(i + 1) } else { 0 }))
+            r.move_to()
+            r.reset()
+        } else if op == 22 || op == 4 {
+            // hmoveto, vmoveto
+            let i: u64 = 0
+            if r.top == 2 && !r.have_read_width {
+                r.have_read_width = true
+                i = 1
+            }
+            if !r.is_open { r.is_open = true } else { r.close() }
+            let delta = r.get_fixed(i)
+            if op == 22 { r.x = wrap(r.x + delta) } else { r.y = wrap(r.y + delta) }
+            r.move_to()
+            r.reset()
+        } else if op == 5 {
+            // rlineto
+            let i: u64 = 0
+            while i < r.top {
+                r.x = wrap(r.x + r.get_fixed(i))
+                r.y = wrap(r.y + (if i + 1 < r.top { r.get_fixed(i + 1) } else { 0 }))
+                r.line_to()
+                i += 2
+            }
+            r.reset()
+        } else if op == 6 || op == 7 {
+            // hlineto, vlineto
+            let is_x = op == 6
+            for i in 0..r.top {
+                let delta = r.get_fixed(i)
+                if is_x { r.x = wrap(r.x + delta) } else { r.y = wrap(r.y + delta) }
+                is_x = !is_x
+                r.line_to()
+            }
+            r.reset()
+        } else if op == 27 {
+            // hhcurveto
+            if (r.top & 1) != 0 {
+                r.y = wrap(r.y + r.get_fixed(0))
+                r.stack_ix = 1
+            }
+            while r.remaining() >= 4 { r.emit_curves([.DxY, .DxDy, .DxY]) }
+            r.reset()
+        } else if op == 31 || op == 30 {
+            // hvcurveto, vhcurveto
+            let count1 = r.top
+            let count = count1 & 0xffff_ffff_ffff_fffd
+            let is_horizontal = op == 31
+            r.stack_ix = count1 - count
+            while r.stack_ix < count {
+                let do_last_delta = count - r.stack_ix == 5
+                if is_horizontal {
+                    r.emit_curves([.DxY, .DxDy, .MaybeDxDy(do_last_delta)])
+                } else {
+                    r.emit_curves([.XDy, .DxDy, .DxMaybeDy(do_last_delta)])
+                }
+                is_horizontal = !is_horizontal
+            }
+            r.reset()
+        } else if op == 8 || op == 24 {
+            // rrcurveto, rcurveline
+            while r.remaining() >= 6 { r.emit_curves([.DxDy, .DxDy, .DxDy]) }
+            if op == 24 {
+                r.x = wrap(r.x + (if r.stack_ix < r.top { r.get_fixed(r.stack_ix) } else { 0 }))
+                r.y = wrap(r.y + (if r.stack_ix + 1 < r.top { r.get_fixed(r.stack_ix + 1) } else { 0 }))
+                r.line_to()
+            }
+            r.reset()
+        } else if op == 25 {
+            // rlinecurve
+            while r.remaining() > 6 {
+                r.x = wrap(r.x + r.get_fixed(r.stack_ix))
+                r.y = wrap(r.y + r.get_fixed(r.stack_ix + 1))
+                r.line_to()
+                r.stack_ix += 2
+            }
+            r.emit_curves([.DxDy, .DxDy, .DxDy])
+            r.reset()
+        } else if op == 26 {
+            // vvcurveto
+            if (r.top & 1) != 0 {
+                r.x = wrap(r.x + r.get_fixed(0))
+                r.stack_ix = 1
+            }
+            while r.remaining() > 0 { r.emit_curves([.XDy, .DxDy, .XDy]) }
+            r.reset()
+        } else if op == 10 || op == 29 {
+            // callsubr, callgsubr
+            let subrs = if op == 10 {
+                let .Some(local) = r.local else { return false }
+                local
+            } else { c.global_subrs }
+            if r.top == 0 { return false }
+            r.top -= 1
+            if r.fixed[r.top] { return false }
+            let biased = r.values[r.top] + subrs.subr_bias()
+            if biased < 0 { return false }
+            let .Some(span) = subrs.get(table, biased.to_u64()) else { return false }
+            if !r.evaluate(c, table, span.0, span.1, depth + 1) { return false }
+        }
+        // Anything else is passed over.
+    }
+    true
+}
+
+/// Glyph `gid`'s outline, and whether all of it could be read.
+pub fn Cff.outline(c: Cff, file: [u8], gid: u64) -> (Vec<PathCmd>, bool) {
+    let table = file[c.start..c.end]
+    let .Some(span) = c.charstrings.get(table, gid) else { return ([], false) }
+    let fd = font_index(c, table, gid)
+    let local: Option<Index> = if fd < c.subrs.len() { c.subrs[fd] } else { .None }
+    let run = Run { values: Vec.filled(MAX_STACK, 0), fixed: Vec.filled(MAX_STACK, false), local }
+    let whole = run.evaluate(c, table, span.0, span.1, 0)
+    if whole { run.close() }
+    (std.mem.take(mut run.out), whole)
+}
+
+@inline(never)
+priv fn push_coord(mut d: str, v: i32) {
+    d.push_i64(v.to_i64())
+    d.push(".0")
+}
+
+/// The outline as SVG path data in font units, y up: every number as latex-rust writes it.
+pub fn path_d(path: Vec<PathCmd>) -> str {
+    let d = ""
+    for cmd in path {
+        if !d.is_empty() { d.push(" ") }
+        match cmd {
+            .Move { x, y } => {
+                d.push("M ")
+                push_coord(mut d, x)
+                d.push(" ")
+                push_coord(mut d, y)
+            }
+            .Line { x, y } => {
+                d.push("L ")
+                push_coord(mut d, x)
+                d.push(" ")
+                push_coord(mut d, y)
+            }
+            .Quad { cx, cy, x, y } => {
+                d.push("Q ")
+                push_coord(mut d, cx)
+                d.push(" ")
+                push_coord(mut d, cy)
+                d.push(" ")
+                push_coord(mut d, x)
+                d.push(" ")
+                push_coord(mut d, y)
+            }
+            .Curve { ax, ay, bx, by, x, y } => {
+                d.push("C ")
+                push_coord(mut d, ax)
+                d.push(" ")
+                push_coord(mut d, ay)
+                d.push(" ")
+                push_coord(mut d, bx)
+                d.push(" ")
+                push_coord(mut d, by)
+                d.push(" ")
+                push_coord(mut d, x)
+                d.push(" ")
+                push_coord(mut d, y)
+            }
+            .Close => d.push("Z")
+        }
+    }
+    d
+}

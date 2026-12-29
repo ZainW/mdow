@@ -1,0 +1,698 @@
+/// OpenType math font metrics. Integer font units → `Dim`.
+///
+/// latex-rust reads outlines and horizontal metrics through skrifa and the MATH table itself. Here
+/// all of it is read from the file's bytes: `cff.blood` has the outlines.
+namespace media.tex
+
+/// Face name as shipped.
+pub const STIX_TWO_MATH_NAME: str = "STIX Two Math"
+
+/// The file `MathFont.stix_two_math` wants: STIX Two Math Regular 2.13 (SIL OFL 1.1), kept in
+/// `media/assets`.
+pub const STIX_TWO_MATH_FILE: str = "STIXTwoMath-Regular.otf"
+
+/// Horizontal glyph metrics in font units and em.
+pub struct GlyphMetrics {
+    /// Character requested.
+    pub ch: u32
+    /// OpenType glyph id.
+    pub glyph_id: u16
+    /// Horizontal advance, font units.
+    pub advance_fu: u16
+    /// Advance in em.
+    pub advance: Dim
+    /// Height above baseline in em (`max(y_max, 0)`).
+    pub height: Dim
+    /// Depth below baseline in em (`max(-y_min, 0)`).
+    pub depth: Dim
+}
+
+@derive(Copy)
+priv struct ScriptAlternateEntry {
+    glyph_id: u16
+    first: Option<u16>
+    second: Option<u16>
+}
+
+/// One step of a stretched glyph.
+@derive(Copy)
+pub struct Part {
+    pub glyph_id: u16
+    pub start_connector: u16
+    pub end_connector: u16
+    pub full_advance: u16
+    pub extender: bool
+}
+
+priv struct Construction {
+    variants: Vec<u16> = []
+    parts: Vec<Part> = []
+}
+
+/// The font's MATH constants, in font units.
+pub struct MathConstants {
+    pub script_percent_scale_down: i16
+    pub script_script_percent_scale_down: i16
+    pub display_operator_min_height: u16
+    pub axis_height: i16
+    pub accent_base_height: i16
+    pub flattened_accent_base_height: i16
+    pub subscript_shift_down: i16
+    pub subscript_top_max: i16
+    pub subscript_baseline_drop_min: i16
+    pub superscript_shift_up: i16
+    pub superscript_shift_up_cramped: i16
+    pub superscript_bottom_min: i16
+    pub superscript_baseline_drop_max: i16
+    pub sub_superscript_gap_min: i16
+    pub superscript_bottom_max_with_subscript: i16
+    pub space_after_script: i16
+    pub upper_limit_gap_min: i16
+    pub upper_limit_baseline_rise_min: i16
+    pub lower_limit_gap_min: i16
+    pub lower_limit_baseline_drop_min: i16
+    pub stack_top_shift_up: i16
+    pub stack_bottom_shift_down: i16
+    pub stack_gap_min: i16
+    pub fraction_numerator_shift_up: i16
+    pub fraction_numerator_display_style_shift_up: i16
+    pub fraction_denominator_shift_down: i16
+    pub fraction_denominator_display_style_shift_down: i16
+    pub fraction_numerator_gap_min: i16
+    pub fraction_num_display_style_gap_min: i16
+    pub fraction_rule_thickness: i16
+    pub fraction_denominator_gap_min: i16
+    pub fraction_denom_display_style_gap_min: i16
+    pub overbar_vertical_gap: i16
+    pub overbar_rule_thickness: i16
+    pub overbar_extra_ascender: i16
+    pub underbar_vertical_gap: i16
+    pub underbar_rule_thickness: i16
+    pub underbar_extra_descender: i16
+    pub radical_vertical_gap: i16
+    pub radical_display_style_vertical_gap: i16
+    pub radical_rule_thickness: i16
+    pub radical_extra_ascender: i16
+    pub radical_kern_before_degree: i16
+    pub radical_kern_after_degree: i16
+    pub radical_degree_bottom_raise_percent: i16
+}
+
+/// Where the MATH table's parts are, from the start of the file.
+@derive(Copy)
+priv struct MathTable {
+    at: u64
+    end: u64
+    constants: Option<u64>
+    glyph_info: Option<u64>
+    variants: Option<u64>
+}
+
+/// A cmap subtable that maps characters to glyphs.
+@derive(Copy)
+priv enum Charmap {
+    None
+    /// Format 4, at this offset of the file.
+    Segments(u64)
+    /// Format 12.
+    Groups(u64)
+}
+
+/// Loaded math face.
+pub struct MathFont {
+    priv raw: Vec<u8>
+    priv units_per_em: u16
+    priv ascender_fu: i16
+    priv descender_fu: i16
+    priv x_height_fu: Option<i16>
+    priv glyph_count: u16
+    priv charmap: Charmap
+    priv hmtx: u64
+    priv hmtx_end: u64
+    priv h_metrics: u64
+    priv cff: Option<Cff>
+    priv math: Option<MathTable>
+    priv script_alternates: Vec<ScriptAlternateEntry>
+}
+
+priv fn ru16(data: [u8], off: u64) -> Option<u16> {
+    if off + 2 > data.len() { return .None }
+    .Some((data[off].to_u16() << 8) | data[off + 1].to_u16())
+}
+
+priv fn ri16(data: [u8], off: u64) -> Option<i16> { .Some(ru16(data, off)?.to_i16()) }
+
+priv fn ru32(data: [u8], off: u64) -> Option<u64> {
+    if off + 4 > data.len() { return .None }
+    .Some((data[off].to_u64() << 24) | (data[off + 1].to_u64() << 16) | (data[off + 2].to_u64() << 8) | data[off + 3].to_u64())
+}
+
+priv fn nz_off(data: [u8], off: u64) -> Option<u64> {
+    let v = ru16(data, off)?
+    if v == 0 { .None } else { .Some(v.to_u64()) }
+}
+
+/// Where `glyph` is in the coverage table at `at`.
+priv fn coverage_index(data: [u8], at: u64, glyph: u16) -> Option<u16> {
+    let format = ru16(data, at)?
+    let count = ru16(data, at + 2)?
+    if format == 1 {
+        let lo: u16 = 0
+        let hi = count
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2
+            let g = ru16(data, at + 4 + mid.to_u64() * 2)?
+            if g < glyph { lo = mid + 1 } else if g > glyph { hi = mid } else { return .Some(mid) }
+        }
+        .None
+    } else if format == 2 {
+        let lo: u16 = 0
+        let hi = count
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2
+            let base = at + 4 + mid.to_u64() * 6
+            let start = ru16(data, base)?
+            let end = ru16(data, base + 2)?
+            if glyph < start {
+                hi = mid
+            } else if glyph > end {
+                lo = mid + 1
+            } else {
+                let cov = ru16(data, base + 4)?.to_u64() + (glyph - start).to_u64()
+                return if cov > 65535 { .None } else { .Some(cov.to_u16()) }
+            }
+        }
+        .None
+    } else {
+        .None
+    }
+}
+
+/// Every glyph the coverage table at `at` holds, in its order.
+priv fn coverage_glyphs(data: [u8], at: u64) -> Vec<u16> {
+    let out: Vec<u16> = []
+    let format = ru16(data, at) ?? 0
+    let count = (ru16(data, at + 2) ?? 0).to_u64()
+    if format == 1 {
+        for i in 0..count {
+            if ru16(data, at + 4 + i * 2) is .Some(g) { out.push(g) }
+        }
+    } else if format == 2 {
+        for i in 0..count {
+            let base = at + 4 + i * 6
+            let .Some(start) = ru16(data, base) else { break }
+            let .Some(end) = ru16(data, base + 2) else { break }
+            let g = start.to_u64()
+            while g <= end.to_u64() {
+                out.push(g.to_u16())
+                g += 1
+            }
+        }
+    }
+    out
+}
+
+priv fn math_parse(data: [u8], at: u64, end: u64) -> Option<MathTable> {
+    if ru16(data, at)? != 1 { return .None }
+    .Some(MathTable {
+        at
+        end
+        constants: nz_off(data, at + 4)
+        glyph_info: nz_off(data, at + 6)
+        variants: nz_off(data, at + 8)
+    })
+}
+
+priv fn MathTable.constants(m: MathTable, file: [u8]) -> Option<MathConstants> {
+    let data = file[m.at..m.end]
+    let base = m.constants?
+    .Some(MathConstants {
+        script_percent_scale_down: ri16(data, base) ?? 0
+        script_script_percent_scale_down: ri16(data, base + 2) ?? 0
+        display_operator_min_height: ru16(data, base + 6) ?? 0
+        axis_height: ri16(data, base + 12) ?? 0
+        accent_base_height: ri16(data, base + 16) ?? 0
+        flattened_accent_base_height: ri16(data, base + 20) ?? 0
+        subscript_shift_down: ri16(data, base + 24) ?? 0
+        subscript_top_max: ri16(data, base + 28) ?? 0
+        subscript_baseline_drop_min: ri16(data, base + 32) ?? 0
+        superscript_shift_up: ri16(data, base + 36) ?? 0
+        superscript_shift_up_cramped: ri16(data, base + 40) ?? 0
+        superscript_bottom_min: ri16(data, base + 44) ?? 0
+        superscript_baseline_drop_max: ri16(data, base + 48) ?? 0
+        sub_superscript_gap_min: ri16(data, base + 52) ?? 0
+        superscript_bottom_max_with_subscript: ri16(data, base + 56) ?? 0
+        space_after_script: ri16(data, base + 60) ?? 0
+        upper_limit_gap_min: ri16(data, base + 64) ?? 0
+        upper_limit_baseline_rise_min: ri16(data, base + 68) ?? 0
+        lower_limit_gap_min: ri16(data, base + 72) ?? 0
+        lower_limit_baseline_drop_min: ri16(data, base + 76) ?? 0
+        stack_top_shift_up: ri16(data, base + 80) ?? 0
+        stack_bottom_shift_down: ri16(data, base + 88) ?? 0
+        stack_gap_min: ri16(data, base + 96) ?? 0
+        fraction_numerator_shift_up: ri16(data, base + 120) ?? 0
+        fraction_numerator_display_style_shift_up: ri16(data, base + 124) ?? 0
+        fraction_denominator_shift_down: ri16(data, base + 128) ?? 0
+        fraction_denominator_display_style_shift_down: ri16(data, base + 132) ?? 0
+        fraction_numerator_gap_min: ri16(data, base + 136) ?? 0
+        fraction_num_display_style_gap_min: ri16(data, base + 140) ?? 0
+        fraction_rule_thickness: ri16(data, base + 144) ?? 0
+        fraction_denominator_gap_min: ri16(data, base + 148) ?? 0
+        fraction_denom_display_style_gap_min: ri16(data, base + 152) ?? 0
+        overbar_vertical_gap: ri16(data, base + 164) ?? 0
+        overbar_rule_thickness: ri16(data, base + 168) ?? 0
+        overbar_extra_ascender: ri16(data, base + 172) ?? 0
+        underbar_vertical_gap: ri16(data, base + 176) ?? 0
+        underbar_rule_thickness: ri16(data, base + 180) ?? 0
+        underbar_extra_descender: ri16(data, base + 184) ?? 0
+        radical_vertical_gap: ri16(data, base + 188) ?? 0
+        radical_display_style_vertical_gap: ri16(data, base + 192) ?? 0
+        radical_rule_thickness: ri16(data, base + 196) ?? 0
+        radical_extra_ascender: ri16(data, base + 200) ?? 0
+        radical_kern_before_degree: ri16(data, base + 204) ?? 0
+        radical_kern_after_degree: ri16(data, base + 208) ?? 0
+        radical_degree_bottom_raise_percent: ri16(data, base + 212) ?? 0
+    })
+}
+
+priv fn MathTable.glyph_value(m: MathTable, file: [u8], field: u64, glyph: u16) -> Option<i16> {
+    let data = file[m.at..m.end]
+    let info = m.glyph_info?
+    let rel = nz_off(data, info + field)?
+    let table = info + rel
+    let cov_rel = nz_off(data, table)?
+    let index = coverage_index(data, table + cov_rel, glyph)?
+    let count = ru16(data, table + 2)?
+    if index >= count { return .None }
+    ri16(data, table + 4 + index.to_u64() * 4)
+}
+
+priv fn MathTable.construction(m: MathTable, file: [u8], glyph: u16, horizontal: bool) -> Option<Construction> {
+    let data = file[m.at..m.end]
+    let base = m.variants?
+    let cov_rel = if horizontal { nz_off(data, base + 4)? } else { nz_off(data, base + 2)? }
+    let vert_count = ru16(data, base + 6)?
+    let horiz_count = ru16(data, base + 8)?
+    let count = if horizontal { horiz_count } else { vert_count }
+    let array_at = if horizontal { base + 10 + vert_count.to_u64() * 2 } else { base + 10 }
+    let index = coverage_index(data, base + cov_rel, glyph)?
+    if index >= count { return .None }
+    let cons_rel = nz_off(data, array_at + index.to_u64() * 2)?
+    let cons = base + cons_rel
+    let variant_count = ru16(data, cons + 2)?.to_u64()
+    let found = Construction {}
+    for i in 0..variant_count { found.variants.push(ru16(data, cons + 4 + i * 4)?) }
+    if nz_off(data, cons) is .Some(rel) {
+        let asm = cons + rel
+        let part_count = ru16(data, asm + 4)?.to_u64()
+        for i in 0..part_count {
+            let p = asm + 6 + i * 10
+            let flags = ru16(data, p + 8)?
+            found.parts.push(Part {
+                glyph_id: ru16(data, p)?
+                start_connector: ru16(data, p + 2)?
+                end_connector: ru16(data, p + 4)?
+                full_advance: ru16(data, p + 6)?
+                extender: (flags & 1) != 0
+            })
+        }
+    }
+    .Some(found)
+}
+
+/// A table's bounds in the file.
+priv fn table(data: [u8], tag: [u8]) -> Option<(u64, u64)> {
+    let count = ru16(data, 4)?.to_u64()
+    for i in 0..count {
+        let rec = 12 + i * 16
+        if rec + 16 > data.len() { return .None }
+        if data[rec] == tag[0] && data[rec + 1] == tag[1] && data[rec + 2] == tag[2] && data[rec + 3] == tag[3] {
+            let at = ru32(data, rec + 8)?
+            let len = ru32(data, rec + 12)?
+            if at + len > data.len() { return .None }
+            return .Some((at, at + len))
+        }
+    }
+    .None
+}
+
+/// The subtable skrifa would map characters with: all of Unicode if the font has it, else the
+/// basic plane.
+priv fn charmap_of(data: [u8]) -> Charmap {
+    let .Some(span) = table(data, b"cmap") else { return .None }
+    let count = (ru16(data, span.0 + 2) ?? 0).to_u64()
+    let found: Charmap = .None
+    for i in 0..count {
+        let rec = span.0 + 4 + i * 8
+        let .Some(platform) = ru16(data, rec) else { break }
+        let .Some(encoding) = ru16(data, rec + 2) else { break }
+        let .Some(offset) = ru32(data, rec + 4) else { break }
+        let at = span.0 + offset
+        let .Some(format) = ru16(data, at) else { continue }
+        let full = (platform == 3 && encoding == 10) || (platform == 0 && (encoding == 4 || encoding == 6))
+        let basic = (platform == 3 && encoding == 1) || (platform == 0 && encoding <= 3)
+        if format == 12 && full { return .Groups(at) }
+        if format == 4 && basic && found is .None { found = .Segments(at) }
+    }
+    found
+}
+
+priv fn map_char(data: [u8], charmap: Charmap, ch: u32) -> Option<u16> {
+    match charmap {
+        .None => .None
+        .Groups(at) => {
+            let count = ru32(data, at + 12)?
+            let lo: u64 = 0
+            let hi = count
+            while lo < hi {
+                let mid = lo + (hi - lo) / 2
+                let rec = at + 16 + mid * 12
+                let start = ru32(data, rec)?
+                let end = ru32(data, rec + 4)?
+                if ch.to_u64() < start {
+                    hi = mid
+                } else if ch.to_u64() > end {
+                    lo = mid + 1
+                } else {
+                    let gid = ru32(data, rec + 8)? + (ch.to_u64() - start)
+                    return if gid == 0 || gid > 65535 { .None } else { .Some(gid.to_u16()) }
+                }
+            }
+            .None
+        }
+        .Segments(at) => {
+            if ch > 0xffff { return .None }
+            let code = ch.to_u64()
+            let segs = ru16(data, at + 6)?.to_u64() / 2
+            let ends = at + 14
+            let starts = ends + segs * 2 + 2
+            let deltas = starts + segs * 2
+            let ranges = deltas + segs * 2
+            let lo: u64 = 0
+            let hi = segs
+            while lo < hi {
+                let mid = lo + (hi - lo) / 2
+                let end = ru16(data, ends + mid * 2)?.to_u64()
+                if end < code { lo = mid + 1 } else { hi = mid }
+            }
+            if lo >= segs { return .None }
+            let start = ru16(data, starts + lo * 2)?.to_u64()
+            if code < start { return .None }
+            let delta = ru16(data, deltas + lo * 2)?.to_u64()
+            let range = ru16(data, ranges + lo * 2)?.to_u64()
+            let gid = if range == 0 {
+                (code + delta) & 0xffff
+            } else {
+                let g = ru16(data, ranges + lo * 2 + range + (code - start) * 2)?.to_u64()
+                if g == 0 { 0 } else { (g + delta) & 0xffff }
+            }
+            if gid == 0 { .None } else { .Some(gid.to_u16()) }
+        }
+    }
+}
+
+/// The `ssty` feature's alternates: a glyph's forms for a script and a script of a script.
+priv fn load_script_alternates(data: [u8]) -> Vec<ScriptAlternateEntry> {
+    let entries: Vec<ScriptAlternateEntry> = []
+    let .Some(span) = table(data, b"GSUB") else { return entries }
+    let gsub = span.0
+    let .Some(features_rel) = ru16(data, gsub + 6) else { return entries }
+    let .Some(lookups_rel) = ru16(data, gsub + 8) else { return entries }
+    let features = gsub + features_rel.to_u64()
+    let lookups = gsub + lookups_rel.to_u64()
+    let feature_count = (ru16(data, features) ?? 0).to_u64()
+    let lookup_count = (ru16(data, lookups) ?? 0).to_u64()
+    for f in 0..feature_count {
+        let rec = features + 2 + f * 6
+        if rec + 6 > data.len() { break }
+        if !(data[rec] == 's' && data[rec + 1] == 's' && data[rec + 2] == 't' && data[rec + 3] == 'y') { continue }
+        let .Some(feature_rel) = ru16(data, rec + 4) else { continue }
+        let feature = features + feature_rel.to_u64()
+        let index_count = (ru16(data, feature + 2) ?? 0).to_u64()
+        for i in 0..index_count {
+            let .Some(idx) = ru16(data, feature + 4 + i * 2) else { continue }
+            if idx.to_u64() >= lookup_count { continue }
+            let .Some(lookup_rel) = ru16(data, lookups + 2 + idx.to_u64() * 2) else { continue }
+            let lookup = lookups + lookup_rel.to_u64()
+            let .Some(kind) = ru16(data, lookup) else { continue }
+            let subtables = (ru16(data, lookup + 4) ?? 0).to_u64()
+            for s in 0..subtables {
+                let .Some(sub_rel) = ru16(data, lookup + 6 + s * 2) else { continue }
+                let sub = lookup + sub_rel.to_u64()
+                let own = kind
+                // An extension lookup holds the real one further off.
+                if kind == 7 {
+                    let .Some(inner) = ru16(data, sub + 2) else { continue }
+                    let .Some(far) = ru32(data, sub + 4) else { continue }
+                    own = inner
+                    sub = sub + far
+                }
+                if own != 3 { continue }
+                alternates_of(data, sub, mut entries)
+            }
+        }
+    }
+    entries
+}
+
+priv fn alternates_of(data: [u8], sub: u64, mut entries: Vec<ScriptAlternateEntry>) {
+    let .Some(cov_rel) = ru16(data, sub + 2) else { return }
+    let set_count = (ru16(data, sub + 4) ?? 0).to_u64()
+    let glyphs = coverage_glyphs(data, sub + cov_rel.to_u64())
+    for glyph in glyphs {
+        let .Some(index) = coverage_index(data, sub + cov_rel.to_u64(), glyph) else { continue }
+        if index.to_u64() >= set_count { continue }
+        let .Some(set_rel) = ru16(data, sub + 6 + index.to_u64() * 2) else { continue }
+        let set = sub + set_rel.to_u64()
+        let ids = (ru16(data, set) ?? 0).to_u64()
+        let first: Option<u16> = if ids > 0 { ru16(data, set + 2) } else { .None }
+        let second: Option<u16> = if ids > 1 { ru16(data, set + 4) } else { .None }
+        if first is .None && second is .None { continue }
+        insert_alternate(mut entries, ScriptAlternateEntry { glyph_id: glyph, first, second })
+    }
+}
+
+/// Where `glyph_id` is among `entries`, or where it would go.
+priv fn alternate_slot(entries: Vec<ScriptAlternateEntry>, glyph_id: u16) -> (u64, bool) {
+    let lo: u64 = 0
+    let hi = entries.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        let g = entries[mid].glyph_id
+        if g < glyph_id { lo = mid + 1 } else if g > glyph_id { hi = mid } else { return (mid, true) }
+    }
+    (lo, false)
+}
+
+priv fn insert_alternate(mut entries: Vec<ScriptAlternateEntry>, entry: ScriptAlternateEntry) {
+    let slot = alternate_slot(entries, entry.glyph_id)
+    if slot.1 { return }
+    if slot.0 == entries.len() || (try entries.insert_copy(slot.0, entry)) is .Err(_) { entries.push(entry) }
+}
+
+/// Parse OpenType bytes.
+pub fn MathFont.from_bytes(move raw: Vec<u8>) -> MathFont fails { Error } {
+    let data = raw.view_of()
+    let invalid: Error = .Font(.InvalidFace)
+    let .Some(head) = table(data, b"head") else { fail invalid }
+    let .Some(units_per_em) = ru16(data, head.0 + 18) else { fail invalid }
+    if units_per_em == 0 { fail invalid }
+    let .Some(hhea) = table(data, b"hhea") else { fail invalid }
+    let .Some(ascender_fu) = ri16(data, hhea.0 + 4) else { fail invalid }
+    let .Some(descender_fu) = ri16(data, hhea.0 + 6) else { fail invalid }
+    let .Some(h_metrics) = ru16(data, hhea.0 + 34) else { fail invalid }
+    let x_height_fu: Option<i16> = if table(data, b"OS/2") is .Some(os2) && (ru16(data, os2.0) ?? 0) >= 2 { ri16(data, os2.0 + 86) } else { .None }
+    let .Some(maxp) = table(data, b"maxp") else { fail invalid }
+    let .Some(glyph_count) = ru16(data, maxp.0 + 4) else { fail invalid }
+    let hmtx = table(data, b"hmtx") ?? (0, 0)
+    let cff: Option<Cff> = if table(data, b"CFF ") is .Some(span) { Cff.parse(data, span.0, span.1) } else { .None }
+    let math: Option<MathTable> = if table(data, b"MATH") is .Some(span) { math_parse(data, span.0, span.1) } else { .None }
+    let charmap = charmap_of(data)
+    let script_alternates = load_script_alternates(data)
+    MathFont {
+        raw
+        units_per_em
+        ascender_fu
+        descender_fu
+        x_height_fu
+        glyph_count
+        charmap
+        hmtx: hmtx.0
+        hmtx_end: hmtx.1
+        h_metrics: h_metrics.to_u64()
+        cff
+        math
+        script_alternates
+    }
+}
+
+/// Load STIX Two Math Regular from the folder the app keeps it in.
+pub fn MathFont.stix_two_math(assets: str) -> MathFont needs { std.sys.Fs } fails { Error } {
+    let read = (try std.sys.Fs.read(std.path.join(assets, STIX_TWO_MATH_FILE)))
+    match read {
+        .Ok(bytes) => MathFont.from_bytes(move bytes)?
+        .Err(_) => fail Error.Font(.InvalidFace)
+    }
+}
+
+pub fn MathFont.math_constants(f: MathFont) -> Option<MathConstants> { f.math?.constants(f.raw) }
+
+/// The glyph a script (level 1) or a script's script (level 2) draws `glyph_id` with.
+pub fn MathFont.script_alternate_glyph_id(f: MathFont, glyph_id: u16, script_level: u8) -> Option<u16> {
+    if script_level != 1 && script_level != 2 { return .None }
+    let slot = alternate_slot(f.script_alternates, glyph_id)
+    if !slot.1 { return .None }
+    if script_level == 1 { f.script_alternates[slot.0].first } else { f.script_alternates[slot.0].second }
+}
+
+/// Raw font file bytes.
+pub fn MathFont.bytes(f: MathFont) -> [u8] { f.raw.view_of() }
+
+/// Design units per em.
+pub fn MathFont.units_per_em(f: MathFont) -> u16 { f.units_per_em }
+
+/// `hhea` ascender, font units.
+pub fn MathFont.ascender_fu(f: MathFont) -> i16 { f.ascender_fu }
+
+/// `hhea` descender, font units (usually negative).
+pub fn MathFont.descender_fu(f: MathFont) -> i16 { f.descender_fu }
+
+/// Ascender in em.
+pub fn MathFont.ascender(f: MathFont) -> Dim { Dim.from_font_units(f.ascender_fu.to_i64(), f.units_per_em) }
+
+/// Descender magnitude in em (non-negative).
+pub fn MathFont.descender(f: MathFont) -> Dim { Dim.from_font_units(0 - f.descender_fu.to_i64(), f.units_per_em) }
+
+/// Number of glyphs in the face.
+pub fn MathFont.glyph_count(f: MathFont) -> u16 { f.glyph_count }
+
+/// OS/2 `sxHeight` when the table provides it.
+pub fn MathFont.x_height_fu(f: MathFont) -> Option<i16> { f.x_height_fu }
+
+/// The glyph a character is drawn with, if the font has one.
+pub fn MathFont.glyph_index(f: MathFont, ch: u32) -> Option<u16> { map_char(f.raw, f.charmap, ch) }
+
+/// Metrics for a Unicode scalar.
+pub fn MathFont.glyph(f: MathFont, ch: u32) -> GlyphMetrics fails { Error } {
+    let .Some(gid) = f.glyph_index(ch) else { fail Error.Font(.MissingGlyph(ch)) }
+    f.metrics_for(ch, gid)?
+}
+
+/// Metrics for an explicit glyph id.
+pub fn MathFont.glyph_id(f: MathFont, ch: u32, gid: u16) -> GlyphMetrics fails { Error } { f.metrics_for(ch, gid)? }
+
+/// The glyph's outline in font units, and whether all of it could be read.
+pub fn MathFont.outline(f: MathFont, glyph_id: u16) -> (Vec<PathCmd>, bool) {
+    let .Some(cff) = f.cff else { return ([], false) }
+    cff.outline(f.raw, glyph_id.to_u64())
+}
+
+/// The box round an outline's points, control points too: left, bottom, right, top.
+pub fn control_bounds(path: Vec<PathCmd>) -> Option<(i32, i32, i32, i32)> {
+    let found = false
+    let b: (i32, i32, i32, i32) = (0, 0, 0, 0)
+    for cmd in path {
+        let points: [(i32, i32); 3] = [(0, 0), (0, 0), (0, 0)]
+        let n: u64 = match cmd {
+            .Move { x, y } | .Line { x, y } => {
+                points[0] = (x, y)
+                1
+            }
+            .Quad { cx, cy, x, y } => {
+                points[0] = (cx, cy)
+                points[1] = (x, y)
+                2
+            }
+            .Curve { ax, ay, bx, by, x, y } => {
+                points[0] = (ax, ay)
+                points[1] = (bx, by)
+                points[2] = (x, y)
+                3
+            }
+            .Close => 0
+        }
+        for i in 0..n {
+            let p = points[i]
+            if !found {
+                b = (p.0, p.1, p.0, p.1)
+                found = true
+            } else {
+                b = (std.num.min(b.0, p.0), std.num.min(b.1, p.1), std.num.max(b.2, p.0), std.num.max(b.3, p.1))
+            }
+        }
+    }
+    if found { .Some(b) } else { .None }
+}
+
+/// Outline bounds in font units, including horizontal side bearings.
+pub fn MathFont.outline_bounds(f: MathFont, gid: u16) -> Option<(i32, i32, i32, i32)> {
+    let drawn = f.outline(gid)
+    if !drawn.1 { return .None }
+    control_bounds(drawn.0)
+}
+
+/// Math italic correction for a glyph (em).
+pub fn MathFont.italic_correction(f: MathFont, glyph_id: u16) -> Dim {
+    let .Some(math) = f.math else { return Dim.zero() }
+    let .Some(value) = math.glyph_value(f.raw, 0, glyph_id) else { return Dim.zero() }
+    Dim.from_font_units(value.to_i64(), f.units_per_em)
+}
+
+/// OpenType MATH top-accent attachment for a glyph.
+pub fn MathFont.top_accent_attachment(f: MathFont, glyph_id: u16) -> Option<Dim> {
+    let value = f.math?.glyph_value(f.raw, 2, glyph_id)?
+    .Some(Dim.from_font_units(value.to_i64(), f.units_per_em))
+}
+
+/// OpenType horizontal glyph assembly parts.
+pub fn MathFont.horizontal_assembly_parts(f: MathFont, glyph_id: u16) -> Vec<Part> {
+    let .Some(math) = f.math else { return [] }
+    let .Some(found) = math.construction(f.raw, glyph_id, true) else { return [] }
+    found.parts
+}
+
+/// OpenType horizontal size variants, starting with the base glyph.
+pub fn MathFont.horizontal_variants(f: MathFont, glyph_id: u16) -> Vec<u16> { f.variants(glyph_id, true) }
+
+/// OpenType vertical size variants, starting with the base glyph.
+pub fn MathFont.vertical_variants(f: MathFont, glyph_id: u16) -> Vec<u16> { f.variants(glyph_id, false) }
+
+priv fn MathFont.variants(f: MathFont, glyph_id: u16, horizontal: bool) -> Vec<u16> {
+    let out: Vec<u16> = [glyph_id]
+    if f.math is .Some(math) && math.construction(f.raw, glyph_id, horizontal) is .Some(found) {
+        for v in found.variants { out.push(v) }
+    }
+    out
+}
+
+priv fn MathFont.metrics_for(f: MathFont, ch: u32, gid: u16) -> GlyphMetrics fails { Error } {
+    if gid >= f.glyph_count { fail Error.Font(.MissingGlyph(ch)) }
+    let .Some(advance_fu) = f.advance_fu(gid) else { fail Error.Font(.MissingGlyph(ch)) }
+    let extents = f.ink_extents(gid)
+    let upem = f.units_per_em
+    GlyphMetrics {
+        ch
+        glyph_id: gid
+        advance_fu
+        advance: Dim.from_font_units(advance_fu.to_i64(), upem)
+        height: Dim.from_font_units(extents.0, upem)
+        depth: Dim.from_font_units(extents.1, upem)
+    }
+}
+
+priv fn MathFont.advance_fu(f: MathFont, gid: u16) -> Option<u16> {
+    if f.h_metrics == 0 || f.hmtx + f.h_metrics * 4 > f.hmtx_end { return .None }
+    if gid.to_u64() < f.h_metrics {
+        ru16(f.raw, f.hmtx + gid.to_u64() * 4)
+    } else if gid < f.glyph_count {
+        ru16(f.raw, f.hmtx + (f.h_metrics - 1) * 4)
+    } else {
+        .None
+    }
+}
+
+/// How far the glyph's ink reaches above and below the baseline, in font units.
+priv fn MathFont.ink_extents(f: MathFont, gid: u16) -> (i64, i64) {
+    let .Some(b) = f.outline_bounds(gid) else { return (0, 0) }
+    (std.num.max(b.3.to_i64(), 0), std.num.max(0 - b.1.to_i64(), 0))
+}

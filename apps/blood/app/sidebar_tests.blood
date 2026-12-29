@@ -1,0 +1,894 @@
+namespace mdow
+
+layer SidebarWork: Work needs { std.sys.Fs, std.sys.Clock } {
+    fn run(move job: Job, mut out: Vec<Landed>) {
+        if move job is .Search(id, j) {
+            if j is .Pause(generation) { out.push(.Search(id, .Paused(generation))); return }
+            let found: Vec<data.search.Landed> = []
+            data.search.run(move j, mut found)
+            for l in move found { out.push(.Search(id, move l)) }
+        }
+    }
+}
+
+fn sidebar_fixture(dir: str, needles: bool = false) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("$dir/guide")?
+    let readme = if needles { "# Readme\n\n## Usage\n\nA needle.\n" }
+        else { "# Readme\n\nSee [the guide](guide/intro.md#setup) and [below](#usage).\n\n## Usage\n\nUse the thing. The thing works.\n" }
+    std.sys.write_text("$dir/README.md", readme)?
+    std.sys.write_text("$dir/guide/intro.md", if needles { "# Intro\n\nA needle.\n" } else { "# Intro\n\ntext\n\n## Setup\n\nsteps\n" })?
+}
+
+fn sidebar_rig(paths: [str], w: f32 = 1100.0, h: f32 = 800.0) -> Rig
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, ui.WindowHost, Work } fails { Invalid } {
+    let d = Desk { shared: Shared.open(true, false) }
+    d.open(7, paths)
+    let r = Rig.open(move d, 7, w, h, false, .Retina2x, find_fonts()?)?
+    r.frame(0.0)
+    r
+}
+
+fn Rig.side_msg(mut r: Rig, move msg: Msg) needs { std.sys.Fs } {
+    let tx = r.tx()
+    handle(mut r.desk.shared, mut r.desk.windows[0], move msg, mut tx)
+    r.settle(move tx)
+}
+
+fn Rig.side_folder(mut r: Rig, dir: str) needs { std.sys.Fs } {
+    r.desk.windows[0].set_folder(mut r.desk.shared, dir)
+}
+
+fn Rig.side_mode(mut r: Rig, mode: data.prefs.SidebarMode) needs { ui.WindowHost, std.sys.Fs, Work } {
+    r.update { mut g, mut s, mut _ =>
+        s.prefs = g.prefs.update { mut p => p.sidebar_open = true; p.sidebar_mode = mode }
+    }
+    r.frame(0.0)
+}
+
+fn Rig.side_press(mut r: Rig, key: ui.KeyIn, cmd: bool = false) needs { ui.WindowHost, std.sys.Fs, Work } {
+    r.key(key, ui.Mods { cmd })
+    r.frame(1.0 / 60.0)
+}
+
+fn Rig.side_focus(mut r: Rig, key: str) needs { ui.WindowHost, std.sys.Fs, Work } {
+    r.update { mut _, mut _, mut tx => tx.focus(key, true) }
+    r.frame(1.0 / 60.0)
+    assert r.has_focus(key)
+}
+
+fn Rig.side_rect(r: Rig, key: str) -> ui.Rect {
+    assert r.presented(key).is_some()
+    r.presented(key) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+}
+
+fn Rig.side_shown(r: Rig) -> Vec<(u64, str, f32)> {
+    let out: Vec<(u64, str, f32)> = []
+    let sem = r.scene.a11y.curr
+    for i in 0..r.scene.slab.v.decl.id.len() {
+        let id = r.scene.slab.v.decl.id[i]
+        let label = ""
+        if sem.find(id) is .Some(j) {
+            let node = sem.nodes()[j]
+            let at = node.label_at.to_u64()
+            label = std.text.from_utf8_lossy(sem.bytes()[at..at + node.label_len.to_u64()])
+            let value = node.value_at.to_u64()
+            label.push(std.text.from_utf8_lossy(sem.bytes()[value..value + node.value_len.to_u64()]))
+        }
+        out.push((id.bits, move label, r.scene.slab.shown.alpha[i]))
+    }
+    out
+}
+
+test "typing_in_the_outline_finds_a_heading_that_is_not_drawn" {
+    provide { std.sys.Host, ui.WindowHost, SidebarWork } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let path = temp.join("long.md")?
+        let text = ""
+        for i in 0..300 { text.push("# Part $i\n\n") }
+        std.sys.write_text(path, "${text}# Zebra\n")?
+        let r = sidebar_rig([path])?
+        defer r.close()
+        r.side_mode(.Outline)
+        r.frame(1.0)
+        assert r.presented("outline-300").is_none()
+        r.side_focus("outline-0")
+        r.key(.Char { ch: 122 }, ui.Mods {})
+        r.frame(1.0)
+        r.frame(1.0)
+        assert r.presented("outline-300").is_some()
+        assert r.has_focus("outline-300")
+        assert r.side_rect("outline-300").y < 756.0
+    }
+}
+
+test "the_tabs_share_the_width_and_stay_put" {
+    provide { std.sys.Host, ui.WindowHost, SidebarWork } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        sidebar_fixture(temp.path(), true)?
+        let r = sidebar_rig([temp.path().clone()])?
+        defer r.close()
+        r.side_mode(.Outline)
+        let tabs = ["sidebar-outline", "sidebar-files", "sidebar-recents", "sidebar-search"]
+        for width in [240.0f32, 180.0f32] {
+            r.update { mut g, mut s, mut _ => s.prefs = g.prefs.update { mut p => p.sidebar_width = width } }
+            r.frame(1.0)
+            let before: Vec<ui.Rect> = []
+            for t in tabs { before.push(r.side_rect(t)) }
+            for b in before { assert std.f32.abs(b.w - before[0].w) < 0.6 }
+            assert before[3].x + before[3].w <= width - 7.5
+            for t in tabs {
+                assert r.click(t)
+                r.frame(1.0)
+                for i in 0..4 { assert r.side_rect(tabs[i]) == before[i] }
+            }
+        }
+    }
+}
+
+/// How red the Files tab is under the pointer.
+priv fn red_of_files(r: Rig) -> f32 {
+    let .Some(id) = element(r.scene, "sidebar-files/in") else { return -1.0 }
+    let .Some(at) = r.scene.slab.shown.find(id) else { return -1.0 }
+    (r.scene.slab.shown.style[at].hover_bg ?? ui.Color.clear()).r
+}
+
+test "a tab pressed under the pointer eases to its new look" {
+    provide { std.sys.Host, ui.WindowHost, SidebarWork } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        sidebar_fixture(temp.path(), true)?
+        let r = sidebar_rig([temp.path().clone()])?
+        defer r.close()
+        r.side_mode(.Outline)
+        r.frame(1.0)
+        let before = red_of_files(r)
+        assert r.click("sidebar-files")
+        r.frame(1.0 / 60.0)
+        r.frame(1.0 / 60.0)
+        let halfway = red_of_files(r)
+        for _ in 0..60 { r.frame(1.0 / 60.0) }
+        let after = red_of_files(r)
+        assert before != after
+        assert (halfway - before) * (after - halfway) > 0.0
+    }
+}
+
+test "one_list_replaces_another_in_a_frame" {
+    provide { std.sys.Host, ui.WindowHost, SidebarWork } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        sidebar_fixture(temp.path(), true)?
+        let r = sidebar_rig([temp.path().clone()])?
+        defer r.close()
+        r.side_mode(.Outline)
+        r.frame(1.0)
+        for t in ["sidebar-files", "sidebar-recents", "sidebar-search", "sidebar-outline"] {
+            assert r.click(t)
+            r.frame(0.0)
+            let first = r.side_shown()
+            r.frame(1.0)
+            let last = r.side_shown()
+            assert first.len() == last.len()
+            for i in 0..last.len() {
+                assert first[i].0 == last[i].0
+                assert first[i].1 == last[i].1
+                assert first[i].2 == last[i].2
+            }
+        }
+    }
+}
+
+test "a_click_on_search_is_ready_to_type_but_the_arrows_stay_on_the_tabs" {
+    provide { std.sys.Host, ui.WindowHost, SidebarWork } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        sidebar_fixture(temp.path(), true)?
+        let r = sidebar_rig([temp.path().clone()])?
+        defer r.close()
+        r.side_mode(.Recents)
+        r.side_focus("sidebar-recents")
+        r.side_press(.Right)
+        assert r.state().prefs.sidebar_mode == .Search
+        assert r.has_focus("sidebar-search")
+        assert !r.state().search_query.focused
+        assert r.click("sidebar-files")
+        r.frame(1.0 / 60.0)
+        assert r.click("sidebar-search")
+        r.frame(1.0 / 60.0)
+        assert r.state().search_query.focused
+        assert r.has_focus("search-field/f")
+    }
+}
+
+test "escape_empties_a_field_before_it_leaves" {
+    provide { std.sys.Host, ui.WindowHost, SidebarWork } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        sidebar_fixture(temp.path(), true)?
+        let r = sidebar_rig([temp.path().clone()])?
+        defer r.close()
+        r.desk.windows[0].files_filter.replace_text("intro")
+        r.desk.windows[0].files_filter.focused = true
+        r.frame(1.0 / 60.0)
+        r.side_press(.Escape)
+        assert r.state().files_filter.text == "" && r.state().files_filter.focused
+        r.side_press(.Escape)
+        assert !r.state().files_filter.focused
+        r.side_mode(.Search)
+        r.desk.windows[0].search_query.replace_text("needle")
+        r.desk.windows[0].search_query.focused = true
+        r.frame(1.0 / 60.0)
+        r.side_press(.Escape)
+        assert r.state().search_query.text == "" && r.state().search_query.focused
+        r.side_press(.Escape)
+        assert !r.state().search_query.focused
+    }
+}
+
+test "the_clear_button_empties_the_filter_and_keeps_the_keys" {
+    provide { std.sys.Host, ui.WindowHost, SidebarWork } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        sidebar_fixture(temp.path(), true)?
+        let r = sidebar_rig([temp.path().clone()])?
+        defer r.close()
+        assert !r.side_shown().any({ e => e.1 == "Clear Filter" })
+        r.desk.windows[0].files_filter.replace_text("intro")
+        r.frame(1.0 / 60.0)
+        assert r.side_shown().any({ e => e.1 == "Clear Filter" })
+        assert r.click("shell/action")
+        r.frame(1.0 / 60.0)
+        assert r.state().files_filter.text == "" && r.state().files_filter.focused
+        assert r.has_focus("files-filter/f")
+    }
+}
+
+test "return_in_the_filter_opens_its_first_document_and_down_enters_the_tree" {
+    provide { std.sys.Host, ui.WindowHost, SidebarWork } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        sidebar_fixture(temp.path(), true)?
+        let r = sidebar_rig([temp.path().clone()])?
+        defer r.close()
+        r.desk.windows[0].files_filter.focused = true
+        r.frame(1.0 / 60.0)
+        r.side_press(.Enter)
+        assert r.state().window_title() == "README.md"
+        for c in ["i", "n", "t", "r", "o"] { r.write(c) }
+        r.side_press(.Enter)
+        assert r.state().window_title() == "intro.md"
+        assert !r.state().files_filter.focused
+        r.desk.windows[0].files_filter.replace_text("readme")
+        r.desk.windows[0].files_filter.focused = true
+        r.frame(1.0 / 60.0)
+        r.side_press(.Down)
+        assert r.has_focus("files")
+        r.side_press(.Enter)
+        assert r.state().window_title() == "README.md"
+    }
+}
+
+test "a_document_that_wont_open_isnt_said_to_have_no_headings" {
+    provide { std.sys.Host, ui.WindowHost, SidebarWork } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        sidebar_fixture(temp.path(), true)?
+        let r = sidebar_rig([temp.path().clone()])?
+        defer r.close()
+        r.side_mode(.Outline)
+        std.sys.Fs.remove(temp.join("README.md")?)?
+        r.side_msg(.Run(.Reload))
+        r.frame(1.0 / 60.0)
+        let shown = r.side_shown()
+        assert shown.any({ e => e.1.contains("No outline: this document couldn’t be opened.") })
+        assert !shown.any({ e => e.1.contains("has no headings") })
+    }
+}
+
+test "opening_a_folder_lists_it_and_opens_its_readme" {
+    provide { std.sys.Host, ui.WindowHost, SidebarWork } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        sidebar_fixture(temp.path())?
+        let r = sidebar_rig([])?
+        defer r.close()
+        r.side_folder(temp.path())
+        r.frame(1.0 / 60.0)
+        let scan = r.state().tab().scan.clone()
+        assert scan is .Some(found) && !found.tree.is_empty()
+        let readme = temp.join("README.md")?
+        assert r.state().here().path() == .Some(readme)
+        r.side_msg(.Run(.NewTab))
+        assert r.state().active == 1
+        assert r.state().tab().scan == scan
+    }
+}
+
+test "the_files_tree_opens_documents_and_keeps_the_current_one_selected" {
+    provide { std.sys.Host, ui.WindowHost, SidebarWork } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        sidebar_fixture(temp.path())?
+        let r = sidebar_rig([])?
+        defer r.close()
+        r.side_folder(temp.path())
+        r.frame(1.0 / 60.0)
+        let readme = temp.join("README.md")?
+        let guide = temp.join("guide")?
+        let intro = temp.join("guide/intro.md")?
+        assert r.state().tab().files.model.is_selected(readme)
+        assert r.click(guide)
+        assert r.state().tab().files.model.is_expanded(guide)
+        assert r.state().tab().files.model.is_selected(readme)
+        std.sys.write_text("$guide/new.md", "# New\n")?
+        r.side_msg(.Run(.Reload))
+        assert r.state().tab().files.model.is_expanded(guide)
+        assert r.state().tab().files.model.contains("$guide/new.md")
+        r.frame(1.0 / 60.0)
+        assert r.click(intro)
+        assert r.state().here().path() == .Some(intro.clone())
+        assert r.state().tab().files.model.is_selected(intro)
+        assert r.click(guide)
+        assert r.click(guide)
+        r.key(.Down, ui.Mods {})
+        r.key(.Down, ui.Mods {})
+        r.frame(1.0 / 60.0)
+        assert r.state().tab().files.model.is_selected(readme)
+        assert r.state().here().path() == .Some(intro.clone())
+        r.side_press(.Enter)
+        assert r.state().here().path() == .Some(readme)
+        let row = r.side_rect(intro)
+        let x = row.x + row.w * 0.5
+        let y = row.y + row.h * 0.5
+        r.pointer_move(x, y)
+        r.input(.Down { x, y }, .Right)
+        r.input(.Up { x, y }, .Right)
+        r.frame(1.0 / 60.0)
+        assert r.state().popup.is_some()
+        r.side_msg(.Popup(.Menu(.Press { level: 0, ix: 1 })))
+        r.frame(1.0 / 60.0)
+        assert r.state().tabs.len() == 2
+        assert r.state().here().path() == .Some(intro)
+    }
+}
+
+test "a_tab_coming_forward_shows_the_files_filter" {
+    provide { std.sys.Host, ui.WindowHost, SidebarWork } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        sidebar_fixture(temp.path())?
+        let r = sidebar_rig([])?
+        defer r.close()
+        r.side_folder(temp.path())
+        r.side_msg(.Run(.NewTab))
+        r.frame(1.0 / 60.0)
+        assert r.state().tab().files.model.visible_len() == 2
+        r.desk.windows[0].files_filter.replace_text("intro")
+        r.frame(2.0 / 60.0)
+        assert r.state().tab().files.model.visible_len() == 2
+        let tab = "t-${r.state().tabs[0].id}"
+        assert r.click(tab)
+        assert r.state().active == 0
+        assert r.state().tab().files.model.is_filtering()
+        assert r.state().tab().files.model.visible_row(temp.join("README.md")?).is_none()
+    }
+}
+
+priv fn Rig.quick_file(mut r: Rig, query: str, cmd: bool) needs { ui.WindowHost, std.sys.Fs, Work } {
+    r.side_msg(.Run(.QuickOpen))
+    r.frame(1.0 / 60.0)
+    assert r.has_focus("quick-open-field/f")
+    r.write(query)
+    r.frame(1.0 / 60.0)
+    assert r.state().quick_open is .Some(q) && q.query.text == query
+    r.side_press(.Enter, cmd)
+}
+
+priv fn Rig.only_pane(r: Rig, path: str) -> bool {
+    r.state().tab().panes.len() == 1 && r.state().here().path() is .Some(here) && here == path
+}
+
+test "documents_open_in_the_pane_in_front_or_with_cmd_in_a_new_tab" {
+    provide { std.sys.Host, ui.WindowHost, SidebarWork } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        sidebar_fixture(temp.path())?
+        let r = sidebar_rig([])?
+        defer r.close()
+        r.side_folder(temp.path())
+        r.side_msg(.Run(.ToggleSplit))
+        r.frame(1.0 / 60.0)
+        let readme = temp.join("README.md")?
+        let intro = temp.join("guide/intro.md")?
+        assert r.click(temp.join("guide")?)
+        assert r.click(intro)
+        assert r.state().tab().panes.len() == 2
+        assert r.state().tab().panes[0].path() == .Some(readme.clone())
+        assert r.state().tab().panes[1].path() == .Some(intro.clone())
+        assert r.state().here().back.len() == 1
+        assert r.state().tabs.len() == 1 && r.state().window_title() == "intro.md"
+        r.mods.cmd = true
+        assert r.click(readme)
+        r.mods.cmd = false
+        assert r.state().tabs.len() == 2 && r.state().active == 1
+        assert r.only_pane(readme)
+        assert r.state().here().back.is_empty()
+        r.side_msg(.Run(.NewTab))
+        r.frame(1.0 / 60.0)
+        r.mods.cmd = true
+        assert r.click(readme)
+        r.mods.cmd = false
+        assert r.state().tabs.len() == 3 && r.only_pane(readme)
+        r.quick_file("intro", false)
+        assert r.state().tabs.len() == 3 && r.only_pane(intro)
+        assert r.state().here().back.len() == 1
+        r.quick_file("readme", true)
+        assert r.state().tabs.len() == 4 && r.only_pane(readme)
+        assert r.state().window_title() == "README.md"
+    }
+}
+
+test "the_sidebar_tabs_and_outline_take_the_keyboard" {
+    provide { std.sys.Host, ui.WindowHost, SidebarWork } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        sidebar_fixture(temp.path())?
+        let r = sidebar_rig([temp.join("README.md")?])?
+        defer r.close()
+        r.side_mode(.Outline)
+        r.side_focus("outline-0")
+        r.side_press(.Down)
+        assert r.has_focus("outline-1")
+        r.side_focus("sidebar-outline")
+        r.side_press(.Right)
+        assert r.state().prefs.sidebar_mode == .Files
+        assert r.has_focus("sidebar-files")
+    }
+}
+
+test "a_clipped_outline_heading_shows_its_tip_and_its_own_link" {
+    provide { std.sys.Host, ui.WindowHost, SidebarWork } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let path = temp.join("guide.md")?
+        std.sys.write_text(path, "# Guide\n\n## A heading too long to fit in the outline\n\n## End\n")?
+        let r = sidebar_rig([path])?
+        defer r.close()
+        r.side_mode(.Outline)
+        r.frame(1.0)
+        let row = r.side_rect("outline-1")
+        let (x, y) = (row.x + 40.0, row.y + 12.0)
+        r.pointer_move(x, y)
+        r.frame(1.0)
+        r.frame(1.0 / 60.0)
+        assert r.state().tips.target != 0 && !r.state().tips.quiet
+        r.input(.Down { x, y }, .Right)
+        r.input(.Up { x, y }, .Right)
+        assert r.state().popup is .Some(p) && p.about is .Heading(link)
+            && link == "guide.md#a-heading-too-long-to-fit-in-the-outline"
+    }
+}
+
+test "launching_with_a_folder_and_its_readme_opens_it_once" {
+    provide { std.sys.Host, ui.WindowHost, SidebarWork } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        sidebar_fixture(temp.path())?
+        let readme = temp.join("README.md")?
+        let r = sidebar_rig([temp.path().clone(), readme.clone()])?
+        defer r.close()
+        assert r.state().tabs.len() == 1
+        assert r.state().here().path() == .Some(readme.clone())
+        let other = sidebar_rig([readme.clone(), temp.join("guide/intro.md")?, readme])?
+        defer other.close()
+        assert other.state().tabs.len() == 2
+        assert other.state().active == 0
+    }
+}
+
+test "the_reader_keeps_its_place_as_the_sidebar_comes_and_goes" {
+    provide { std.sys.Host, ui.WindowHost, SidebarWork } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let path = temp.join("long.md")?
+        let text = ""
+        for i in 0..300 { text.push("Paragraph $i.\n\n") }
+        std.sys.write_text(path, text)?
+        let r = sidebar_rig([path])?
+        defer r.close()
+        r.side_mode(.Outline)
+        r.frame(1.0)
+        assert r.state().here().list.len() == 300
+        assert r.desk.windows[0].tabs[0].panes[0].list.scroll_by(1440.0, r.now.to_f64() / 1.0e9)
+        for _ in 0..30 { r.frame(1.0 / 60.0) }
+        assert r.state().here().list.offset() == 1440.0
+        for open in [false, true] {
+            r.side_msg(.Run(.ToggleSidebar))
+            r.frame(1.0 / 60.0)
+            assert r.state().prefs.sidebar_open == open
+            assert r.state().here().list.offset() == 1440.0
+            let cards: u64 = 0
+            for id in r.scene.slab.v.decl.id {
+                if r.scene.rect_of(id.child("card")).is_some() { cards += 1 }
+            }
+            assert cards == 1
+        }
+        assert r.click("sidebar-toggle")
+        for _ in 0..60 { r.frame(1.0 / 60.0) }
+        assert r.state().here().list.offset() == 1440.0
+    }
+}
+
+test "a_search_field_the_companion_hid_leaves_the_keyboard_alone" {
+    provide { std.sys.Host, ui.WindowHost, SidebarWork } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        sidebar_fixture(temp.path())?
+        let r = sidebar_rig([temp.join("README.md")?], 640.0, 420.0)?
+        defer r.close()
+        r.side_folder(temp.path())
+        r.side_msg(.Run(.Sidebar(.Search)))
+        r.frame(1.0 / 60.0)
+        assert r.state().search_query.focused
+        for _ in 0..2 {
+            r.side_msg(.Run(.ToggleCompanion))
+            r.frame(1.0 / 60.0)
+            assert !r.state().search_query.focused
+        }
+    }
+}
+
+test "a_files_filter_that_isnt_drawn_leaves_the_keyboard_alone" {
+    provide { std.sys.Host, ui.WindowHost, SidebarWork } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        sidebar_fixture(temp.path())?
+        let r = sidebar_rig([temp.join("README.md")?])?
+        defer r.close()
+        let hiders: Vec<Cmd> = [.ToggleSidebar, .Sidebar(.Files), .Sidebar(.Outline), .FindInFolder]
+        for hide in hiders {
+            r.side_folder(temp.path())
+            r.desk.windows[0].files_filter.focused = true
+            r.side_msg(.Run(.ZoomIn))
+            r.frame(1.0 / 60.0)
+            assert r.state().files_filter.focused
+            r.side_msg(.Run(hide.clone()))
+            r.frame(1.0 / 60.0)
+            assert !r.state().files_filter.focused
+            if !(hide is .FindInFolder) { assert r.has_focus(reader.scroll_key(r.state().here().id)) }
+        }
+    }
+}
+
+test "the_sidebar_edge_takes_the_keyboard_and_escape_undoes_a_drag" {
+    provide { std.sys.Host, ui.WindowHost, SidebarWork } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        sidebar_fixture(temp.path())?
+        let r = sidebar_rig([temp.join("README.md")?])?
+        defer r.close()
+        r.update { mut g, mut s, mut _ =>
+            s.prefs = g.prefs.update { mut p => p.sidebar_open = true; p.sidebar_width = 240.0 }
+        }
+        r.frame(1.0 / 60.0)
+        r.side_focus("sidebar-resize")
+        r.side_press(.Right)
+        assert r.desk.shared.prefs.get().sidebar_width == 248.0
+        r.side_press(.Left)
+        assert r.desk.shared.prefs.get().sidebar_width == 240.0
+        let edge = r.side_rect("sidebar-resize")
+        let x = edge.x + edge.w * 0.5
+        let y = edge.y + edge.h * 0.5
+        r.pointer_move(x, y)
+        assert mdow.frame.cursor(r.scene, r.state()) == ui.PointerCursor.ResizeEW
+        r.pointer_down(x, y)
+        r.pointer_move(x + 60.0, y)
+        r.frame(1.0 / 60.0)
+        assert r.state().prefs.sidebar_width == 300.0
+        r.side_press(.Escape)
+        assert r.state().prefs.sidebar_width == 240.0
+        assert r.desk.shared.prefs.get().sidebar_width == 240.0
+    }
+}
+
+test "showing_search_puts_the_keyboard_in_its_field" {
+    provide { std.sys.Host, ui.WindowHost, SidebarWork } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        sidebar_fixture(temp.path())?
+        let r = sidebar_rig([temp.join("README.md")?])?
+        defer r.close()
+        r.side_folder(temp.path())
+        r.side_msg(.Run(.Sidebar(.Search)))
+        r.frame(1.0 / 60.0)
+        assert r.state().search_query.focused
+        assert r.has_focus("search-field/f")
+        r.side_msg(.Run(.Sidebar(.Files)))
+        r.frame(1.0 / 60.0)
+        assert !r.state().search_query.focused
+    }
+}
+
+/// The fill of the last rectangle drawn at `at`, in what's sent to the graphics card.
+fn Rig.side_fill(r: Rig, at: ui.Rect) -> Option<[f32; 4]> {
+    let found: Option<[f32; 4]> = .None
+    for q in r.sh.core.fb.quads {
+        let b = std.simd.f32x4.to_array(q.rect)
+        let c = std.simd.f16x4.to_array(q.fill)
+        if stands_at(b, at) && c[3].to_f32() > 0.0 {
+            found = .Some([c[0].to_f32(), c[1].to_f32(), c[2].to_f32(), c[3].to_f32()])
+        }
+    }
+    found
+}
+
+test "a_row_under_the_pointer_is_a_shade_of_the_sidebar" {
+    provide { std.sys.Host, ui.WindowHost, SidebarWork } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        sidebar_fixture(temp.path())?
+        let r = sidebar_rig([])?
+        defer r.close()
+        r.side_folder(temp.path())
+        r.side_mode(.Files)
+        r.frame(1.0 / 60.0)
+        let row = r.side_rect(temp.join("guide")?)
+        assert r.side_fill(row) is .None
+        r.pointer_move(row.x + 60.0, row.y + 12.0)
+        // Halfway, it's still a light wash: it doesn't come in through black.
+        r.frame(0.05)
+        if r.side_fill(row) is .Some(c) { assert c[0] / c[3] > 0.6 }
+        r.frame(1.0)
+        assert r.side_fill(row).is_some()
+        let c = r.side_fill(row) ?? [0.0, 0.0, 0.0, 0.0]
+        assert c[0] > 0.6 && c[1] > 0.6 && c[2] > 0.6
+    }
+}
+
+test "a_long_list_draws_the_rows_it_is_scrolled_to" {
+    provide { std.sys.Host, ui.WindowHost, SidebarWork } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        for i in 100..500 { std.sys.write_text("${temp.path()}/note-$i.md", "# $i\n")? }
+        let r = sidebar_rig([])?
+        defer r.close()
+        r.side_folder(temp.path())
+        r.side_mode(.Files)
+        r.frame(1.0 / 60.0)
+        r.frame(1.0 / 60.0)
+        let first = temp.join("note-100.md")?
+        let far = temp.join("note-300.md")?
+        let top = r.side_rect(first)
+        assert r.presented(far) is .None
+        r.pointer_move(top.x + 40.0, top.y + 10.0)
+        r.wheel(top.x + 40.0, top.y + 10.0, 0.0, 200.0 * 26.0)
+        for i in 0..30 { r.frame(1.0 / 60.0) }
+        let row = r.side_rect(far)
+        assert row.h == 26.0
+        assert row.y >= top.y - 26.0 && row.y < 760.0
+        assert r.presented(first) is .None
+    }
+}
+
+test "a_tip_goes_as_a_press_starts" {
+    provide { std.sys.Host, ui.WindowHost, SidebarWork } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        sidebar_fixture(temp.path())?
+        let r = sidebar_rig([])?
+        defer r.close()
+        r.side_folder(temp.path())
+        r.side_mode(.Files)
+        r.frame(1.0 / 60.0)
+        let tab = r.side_rect("sidebar-recents")
+        let x = tab.x + tab.w * 0.5
+        let y = tab.y + tab.h * 0.5
+        r.pointer_move(x, y)
+        r.frame(1.0)
+        r.frame(1.0 / 60.0)
+        assert r.state().tips.target != 0 && !r.state().tips.quiet
+        r.pointer_down(x, y)
+        r.frame(1.0 / 60.0)
+        assert r.state().tips.target == 0 || r.state().tips.quiet
+        // The press still does what it's for.
+        r.pointer_up(x, y)
+        assert r.state().prefs.sidebar_mode == .Recents
+    }
+}
+
+/// What a screen reader says of the element with this key.
+fn Rig.side_says(r: Rig, key: str) -> str { r.scene.a11y.speak(element(r.scene, key) ?? ui.Id.none()) }
+
+/// Whether a tip shows, or is about to, once the pointer has rested at `x`, `y`.
+fn Rig.side_tip(mut r: Rig, x: f32, y: f32) -> bool needs { ui.WindowHost, std.sys.Fs, Work } {
+    r.pointer_move(x, y)
+    r.frame(1.0)
+    r.frame(1.0 / 60.0)
+    r.state().tips.target != 0 && !r.state().tips.quiet
+}
+
+test "an_empty_sidebars_button_is_as_wide_as_the_sidebar" {
+    provide { std.sys.Host, ui.WindowHost, SidebarWork } {
+        let r = sidebar_rig([])?
+        defer r.close()
+        for (mode, key) in [(data.prefs.SidebarMode.Files, "files-open-folder"), (.Search, "search-open-folder")] {
+            r.side_mode(mode)
+            let at = r.side_rect(key)
+            assert at.x == 18.0 && at.w == r.state().sidebar_width() - 36.0 && at.h == 24.0
+        }
+    }
+}
+
+test "a_fields_icon_and_edges_are_part_of_it" {
+    provide { std.sys.Host, ui.WindowHost, SidebarWork } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        sidebar_fixture(temp.path())?
+        let r = sidebar_rig([temp.path().clone()])?
+        defer r.close()
+        r.side_mode(.Files)
+        r.desk.windows[0].files_filter.replace_text("intro")
+        r.frame(1.0 / 60.0)
+        let shell = r.side_rect("field/shell")
+        // On the edge, on the icon, and past the end of the words.
+        for (x, caret) in [(2.0f32, 0u64), (16.0, 0), (150.0, 5)] {
+            r.desk.windows[0].files_filter.set_selection(2, 2)
+            r.frame(1.0 / 60.0)
+            r.pointer_down(shell.x + x, shell.y + 14.0)
+            r.frame(1.0 / 60.0)
+            assert r.has_focus("files-filter/f") && r.state().files_filter.focused
+            assert r.state().files_filter.caret == caret
+            r.pointer_up(shell.x + x, shell.y + 14.0)
+            r.frame(1.0 / 60.0)
+            assert r.has_focus("files-filter/f")
+        }
+    }
+}
+
+test "the_filter_hears_its_keys_whatever_is_held_with_them" {
+    provide { std.sys.Host, ui.WindowHost, SidebarWork } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        sidebar_fixture(temp.path(), true)?
+        let r = sidebar_rig([temp.path().clone()])?
+        defer r.close()
+        for mods in [ui.Mods { shift: true }, ui.Mods { opt: true }] {
+            r.desk.windows[0].files_filter.focused = true
+            r.frame(1.0 / 60.0)
+            r.key(.Down, mods)
+            r.frame(1.0 / 60.0)
+            assert r.has_focus("files")
+        }
+        r.desk.windows[0].files_filter.replace_text("intro")
+        r.desk.windows[0].files_filter.focused = true
+        r.frame(1.0 / 60.0)
+        r.key(.Enter, ui.Mods { cmd: true, shift: true })
+        assert r.state().window_title() == "intro.md" && r.state().tabs.len() == 2
+    }
+}
+
+test "a_recent_says_its_path" {
+    provide { std.sys.Host, ui.WindowHost, SidebarWork } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let path = temp.join("a.md")?
+        std.sys.write_text(path, "# A\n")?
+        let r = sidebar_rig([path.clone()])?
+        defer r.close()
+        r.side_mode(.Recents)
+        r.frame(1.0 / 60.0)
+        assert r.side_says("recent-0").contains(path)
+    }
+}
+
+/// The painted text mark containing `words`, as packed sRGB, in the window's current draw.
+fn outline_painted(r: Rig, words: str) -> Option<u64> {
+    let d = r.scene.slab.v.decl
+    for mark in d.paint_texts {
+        let from = mark.byte_off.to_u64()
+        let len = mark.byte_len.to_u64()
+        if len > 0u64 && from + len <= d.bytes.len() {
+            if std.text.from_utf8_lossy(d.bytes[from..from + len]).contains(words) {
+                return .Some((mark.rgb[0].to_u64() << 16u64) | (mark.rgb[1].to_u64() << 8u64) | mark.rgb[2].to_u64())
+            }
+        }
+    }
+    .None
+}
+
+fn outline_has(r: Rig, label: str) -> bool {
+    r.side_shown().any({ e => e.1 == label })
+}
+
+fn outline_selected(r: Rig, label: str) -> bool {
+    let sem = r.scene.a11y.curr
+    for node in sem.nodes() {
+        let at = node.label_at.to_u64()
+        let len = node.label_len.to_u64()
+        if std.text.from_utf8_lossy(sem.bytes()[at..at + len]) == label && (node.flags & ui.SELECTED) != 0u8 { return true }
+    }
+    false
+}
+
+fn outline_focus_style(r: Rig, id: ui.Id) -> bool {
+    let d = r.scene.slab.v.decl
+    for slot in d.style {
+        if d.styles[slot.to_u64()].focus_for == id { return true }
+    }
+    false
+}
+
+test "the_memoised_outline_follows_content_theme_current_heading_and_focus" {
+    provide { std.sys.Host, ui.WindowHost, SidebarWork } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let path = temp.join("guide.md")?
+        std.sys.write_text(path, "# Alpha\n\n## Beta\n\n# Gamma\n")?
+        let r = sidebar_rig([path.clone()])?
+        defer r.close()
+        r.side_mode(.Outline)
+        r.frame(1.0)
+        assert outline_has(r, "Alpha")
+        let light = outline_painted(r, "Alpha")
+        assert light.is_some()
+
+        let filler = "A paragraph of filler that makes the page tall enough to scroll.\n\n".repeat(30)
+        r.rewrite(path, "# Delta\n\n$filler## Beta\n\n$filler# Gamma\n\n$filler")?
+        r.frame(1.0)
+        assert outline_has(r, "Delta") && !outline_has(r, "Alpha")
+
+        let day = outline_painted(r, "Delta")
+        r.update { mut g, mut s, mut _ => s.prefs = g.prefs.update { mut p => p.appearance = .Dark } }
+        r.frame(1.0)
+        let night = outline_painted(r, "Delta")
+        assert day.is_some() && night.is_some() && day != night
+
+        assert !outline_selected(r, "Gamma")
+        let pane = r.state().here().id
+        let row = if r.state().here().doc is .Some(d) { d.doc.headings[2].row } else { 0u64 }
+        r.desk.windows[0].scroll_to_row(pane, row)
+        r.frame(1.0)
+        r.frame(1.0)
+        assert r.state().here().current_heading() == .Some(2u64)
+        assert outline_selected(r, "Gamma")
+
+        let id = element(r.scene, "outline-0") ?? return
+        assert !outline_focus_style(r, id)
+        r.side_focus("outline-0")
+        r.frame(1.0)
+        r.frame(1.0)
+        assert outline_focus_style(r, id)
+    }
+}
+
+test "the_memoised_outline_follows_width" {
+    provide { std.sys.Host, ui.WindowHost, SidebarWork } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let path = temp.join("wide.md")?
+        let heading = "A heading that fits wide but clips narrow"
+        std.sys.write_text(path, "# $heading\n\n## End\n")?
+        let r = sidebar_rig([path.clone()])?
+        defer r.close()
+        r.side_mode(.Outline)
+        r.update { mut g, mut s, mut _ => s.prefs = g.prefs.update { mut p => p.sidebar_width = 420.0 } }
+        r.frame(1.0)
+        let row = r.side_rect("outline-0")
+        r.pointer_move(row.x + 40.0, row.y + 12.0)
+        r.frame(1.0)
+        r.frame(1.0 / 60.0)
+        assert r.state().tips.target == 0u64
+
+        r.update { mut g, mut s, mut _ => s.prefs = g.prefs.update { mut p => p.sidebar_width = 180.0 } }
+        r.frame(1.0)
+        r.pointer_move(700.0, 700.0)
+        r.frame(1.0 / 60.0)
+        let narrow = r.side_rect("outline-0")
+        r.pointer_move(narrow.x + 40.0, narrow.y + 12.0)
+        r.frame(1.0)
+        r.frame(1.0 / 60.0)
+        assert r.state().tips.target != 0u64 && !r.state().tips.quiet
+    }
+}

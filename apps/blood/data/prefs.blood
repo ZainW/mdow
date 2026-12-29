@@ -1,0 +1,407 @@
+/// App settings, shared by every window and saved as JSON in the config folder.
+///
+/// `Store` holds them for the app: windows hold a copy and compare `Store.revision`, so a change
+/// made in one window (or in Settings) reaches the others on their next frame.
+namespace data.prefs
+
+pub const DEFAULT_TEXT_SIZE: f32 = 16.0
+pub const TEXT_SIZES: (f32, f32) = (11.0, 28.0)
+pub const SIDEBAR_WIDTHS: (f32, f32) = (180.0, 420.0)
+/// The companion panel's: `companion::MIN_WIDTH` and `MAX_WIDTH`.
+pub const COMPANION_WIDTHS: (f32, f32) = (300.0, 560.0)
+pub const ZOOM_STEPS: [f32; 13] = [0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0]
+priv const MAX_RECENTS: u64 = 30
+
+/// The id of Mdow's own theme, the default for both light and dark.
+pub const MDOW_THEME: str = "mdow"
+
+@derive(Copy, Eq, Hash, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+pub enum Appearance { System, Light, Dark }
+
+pub const APPEARANCES: [Appearance; 3] = [.System, .Light, .Dark]
+
+pub fn Appearance.of(dark: bool) -> Appearance { if dark { .Dark } else { .Light } }
+
+pub fn Appearance.name(a: Appearance) -> str {
+    match a {
+        .System => "Automatic"
+        .Light => "Light"
+        .Dark => "Dark"
+    }
+}
+
+/// Whether Automatic shows the light or the dark theme now: never while it follows Omarchy
+/// (`omarchy`: its theme is there).
+pub fn shows_in_automatic(dark: bool, system_dark: bool, omarchy: bool) -> bool {
+    dark == system_dark && !omarchy
+}
+
+@derive(Copy, Eq, Hash, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+pub enum BodyFont { Charter, Inter, System, NewYork, Georgia, Avenir }
+
+pub const BODY_FONTS: [BodyFont; 6] = [.Charter, .Inter, .System, .NewYork, .Georgia, .Avenir]
+
+pub fn BodyFont.name(f: BodyFont) -> str {
+    match f {
+        .Charter => "Charter"
+        .Inter => "Inter"
+        .System => "San Francisco"
+        .NewYork => "New York"
+        .Georgia => "Georgia"
+        .Avenir => "Avenir Next"
+    }
+}
+
+pub fn BodyFont.offered(f: BodyFont) -> bool {
+    std.os.target() is .MacOs || f is .Charter | .Inter | .Georgia
+}
+
+/// The CSS family list Rune loads: bundled faces first, installed ones on first use.
+pub fn BodyFont.family(f: BodyFont) -> str {
+    match f {
+        .Charter => "Charter"
+        .Inter => "Inter Variable"
+        .System => "SF Pro Text, system-ui, Inter Variable"
+        .NewYork => "New York, Charter"
+        .Georgia => "Georgia, Charter"
+        .Avenir => "Avenir Next, Inter Variable"
+    }
+}
+
+@derive(Copy, Eq, Hash, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+pub enum CodeFont { GeistMono, SfMono, Menlo, Monaco }
+
+pub const CODE_FONTS: [CodeFont; 4] = [.GeistMono, .SfMono, .Menlo, .Monaco]
+
+pub fn CodeFont.name(f: CodeFont) -> str {
+    match f {
+        .GeistMono => "Geist Mono"
+        .SfMono => if std.os.target() is .MacOs { "SF Mono" } else { "System Mono" }
+        .Menlo => "Menlo"
+        .Monaco => "Monaco"
+    }
+}
+
+pub fn CodeFont.offered(f: CodeFont) -> bool { std.os.target() is .MacOs || f is .GeistMono | .SfMono }
+
+/// The CSS family list, as `BodyFont.family`; `monospace` is Rust's `Family::SystemMono`.
+pub fn CodeFont.family(f: CodeFont) -> str {
+    match f {
+        .GeistMono => "Geist Mono"
+        .SfMono => "monospace"
+        .Menlo => "Menlo, Geist Mono"
+        .Monaco => "Monaco, Geist Mono"
+    }
+}
+
+@derive(Copy, Eq, Hash, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+pub enum LineSpacing { Compact, Standard, Relaxed }
+
+pub const LINE_SPACINGS: [LineSpacing; 3] = [.Compact, .Standard, .Relaxed]
+
+pub fn LineSpacing.name(s: LineSpacing) -> str {
+    match s {
+        .Compact => "Compact"
+        .Standard => "Standard"
+        .Relaxed => "Relaxed"
+    }
+}
+
+/// Line height as a multiple of the font size, measured against the font's own line height
+/// (about 1.2 em), as TextKit's line height multiple is.
+pub fn LineSpacing.multiple(s: LineSpacing) -> f32 {
+    match s {
+        .Compact => 1.18 * 1.2
+        .Standard => 1.32 * 1.2
+        .Relaxed => 1.5 * 1.2
+    }
+}
+
+@derive(Copy, Eq, Hash, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+pub enum ReadingWidth { Narrow, Standard, Wide, Full }
+
+pub const READING_WIDTHS: [ReadingWidth; 4] = [.Narrow, .Standard, .Wide, .Full]
+
+pub fn ReadingWidth.name(w: ReadingWidth) -> str {
+    match w {
+        .Narrow => "Narrow"
+        .Standard => "Standard"
+        .Wide => "Wide"
+        .Full => "Full"
+    }
+}
+
+/// The text column's maximum width in points at the default text size.
+pub fn ReadingWidth.points(w: ReadingWidth) -> Option<f32> {
+    match w {
+        .Narrow => .Some(600.0)
+        .Standard => .Some(720.0)
+        .Wide => .Some(920.0)
+        .Full => .None
+    }
+}
+
+@derive(Copy, Eq, Hash, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+pub enum SidebarMode { Outline, Files, Recents, Search }
+
+pub const SIDEBAR_MODES: [SidebarMode; 4] = [.Outline, .Files, .Recents, .Search]
+
+pub fn SidebarMode.name(m: SidebarMode) -> str {
+    match m {
+        .Outline => "Outline"
+        .Files => "Files"
+        .Recents => "Recents"
+        .Search => "Search"
+    }
+}
+
+@derive(Eq, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Prefs {
+    pub appearance: Appearance = .System
+    /// The themes for light and for dark, by id: `look.options`.
+    pub light_theme: str = "mdow"
+    pub dark_theme: str = "mdow"
+    pub body_font: BodyFont = .Charter
+    pub code_font: CodeFont = .GeistMono
+    pub line_spacing: LineSpacing = .Standard
+    pub reading_width: ReadingWidth = .Standard
+    pub text_size: f32 = 16.0
+    pub zoom: f32 = 1.0
+    pub open_in_tabs: bool = true
+    pub reload_on_change: bool = true
+    /// Darken HTML pages that have no dark appearance of their own, in dark mode.
+    pub darken_html: bool = true
+    /// Notion pages in Mdow, while that's an experiment.
+    pub experimental_notion: bool = false
+    /// The companion panel's width.
+    pub companion_width: f32 = 380.0
+    pub sidebar_mode: SidebarMode = .Outline
+    pub sidebar_open: bool = true
+    pub sidebar_width: f32 = 240.0
+    /// The companion's model, `providerID/modelID`; None uses OpenCode's default.
+    pub companion_model: Option<str> = .None
+    /// The companion's agent: "opencode", "claude", "codex" or "cursor".
+    pub companion_agent: str = "opencode"
+    /// Each agent's own command, by agent, set by hand here: Settings has no field for it.
+    pub companion_agent_commands: Map<str, str> = Map.new<str, str>()
+    /// The model each ACP agent runs, by agent; missing uses the agent's own default.
+    pub companion_agent_models: Map<str, str> = Map.new<str, str>()
+    /// The effort picked for each ACP model, by `agent/model`.
+    pub companion_efforts: Map<str, str> = Map.new<str, str>()
+    pub recents: Vec<str> = []
+    /// The tabs of each window at the last quit, for restoring them.
+    pub session: Vec<Vec<str>> = []
+}
+
+/// What decides the window's colours, to tell when they change.
+pub fn Prefs.look(p: Prefs) -> (Appearance, str, str) { (p.appearance, p.light_theme.clone(), p.dark_theme.clone()) }
+
+priv fn Prefs.set_theme(mut p: Prefs, dark: bool, id: str) {
+    if dark { p.dark_theme = id.clone() } else { p.light_theme = id.clone() }
+}
+
+/// Sets the theme for light or for dark. That appearance comes on too where it's a choice of
+/// one or the other, or where Automatic follows Omarchy (`omarchy`) and would never show the theme.
+pub fn Prefs.pick_theme(mut p: Prefs, dark: bool, id: str, omarchy: bool) {
+    p.set_theme(dark, id)
+    if p.appearance != .System || omarchy { p.appearance = Appearance.of(dark) }
+}
+
+/// Sets a theme and makes sure it's the one that shows, which Automatic may have to go for.
+pub fn Prefs.wear_theme(mut p: Prefs, dark: bool, id: str, system_dark: bool, omarchy: bool) {
+    p.set_theme(dark, id)
+    if p.appearance != .System || !shows_in_automatic(dark, system_dark, omarchy) { p.appearance = Appearance.of(dark) }
+}
+
+/// Body text size in points, zoom included.
+pub fn Prefs.font_size(p: Prefs) -> f32 { std.f32.round(p.text_size * p.zoom) }
+
+/// The text column's width; it grows with the text so lines keep their length when zoomed.
+pub fn Prefs.column_width(p: Prefs, available: f32) -> f32 {
+    let points = p.reading_width.points() ?? return available
+    std.num.min(available, points * p.text_size * p.zoom / DEFAULT_TEXT_SIZE)
+}
+
+priv const MAX_ZOOM: f32 = 3.0
+priv const MIN_ZOOM: f32 = 0.5
+
+pub fn Prefs.can_zoom_in(p: Prefs) -> bool { p.zoom < MAX_ZOOM }
+
+pub fn Prefs.can_zoom_out(p: Prefs) -> bool { p.zoom > MIN_ZOOM }
+
+pub fn Prefs.zoom_in(mut p: Prefs) {
+    for z in ZOOM_STEPS {
+        if z > p.zoom + 0.001 {
+            p.zoom = z
+            return
+        }
+    }
+}
+
+pub fn Prefs.zoom_out(mut p: Prefs) {
+    for i in 0..ZOOM_STEPS.len() {
+        let z = ZOOM_STEPS[ZOOM_STEPS.len() - 1 - i]
+        if z < p.zoom - 0.001 {
+            p.zoom = z
+            return
+        }
+    }
+}
+
+pub fn Prefs.reset_reading(mut p: Prefs) {
+    let d = Prefs {}
+    p.body_font = d.body_font
+    p.code_font = d.code_font
+    p.line_spacing = d.line_spacing
+    p.reading_width = d.reading_width
+    p.text_size = d.text_size
+    p.zoom = d.zoom
+}
+
+pub fn Prefs.reading_is_default(p: Prefs) -> bool {
+    let reset = p.clone()
+    reset.reset_reading()
+    reset == p
+}
+
+/// These settings within what Settings and the window can set: the file may have been
+/// edited by hand.
+priv fn clamped(move p: Prefs) -> Prefs {
+    let d = Prefs {}
+    p.text_size = within(p.text_size, TEXT_SIZES, d.text_size)
+    p.zoom = within(p.zoom, (MIN_ZOOM, MAX_ZOOM), d.zoom)
+    p.sidebar_width = within(p.sidebar_width, SIDEBAR_WIDTHS, d.sidebar_width)
+    p.companion_width = within(p.companion_width, COMPANION_WIDTHS, d.companion_width)
+    if p.recents.len() > MAX_RECENTS { p.recents.truncate(MAX_RECENTS) }
+    p
+}
+
+priv fn within(v: f32, range: (f32, f32), usual: f32) -> f32 {
+    if !v.is_finite() { return usual }
+    std.num.min(std.num.max(v, range.0), range.1)
+}
+
+/// Takes `path` out of the recent files.
+pub fn Prefs.forget_recent(mut p: Prefs, path: str) { p.recents.retain { r => r != path } }
+
+pub fn Prefs.note_recent(mut p: Prefs, from: str) {
+    let path = data.files.normalize(from)
+    let recents: Vec<str> = [path.clone()]
+    for r in p.recents {
+        if r != path && recents.len() < MAX_RECENTS { recents.push(r.clone()) }
+    }
+    p.recents = recents
+}
+
+/// Settings from the file's text. Rust reads a number too big for an `f32` as infinity, which
+/// `clamped` takes for the usual one; `std.json` refuses it, so here it's left out.
+priv fn parse(text: str) -> Prefs fails { std.json.Bad } {
+    let p = try { std.json.decode<Prefs>(text)? } catch {
+        e => {
+            let whole = std.json.Value.parse(text)?
+            let kept = std.json.object()
+            let dropped = false
+            if whole is .Object { keys, values } {
+                for i in 0..keys.len() {
+                    let huge = data.files.among(keys[i], SIZES) && !(values[i].as_f64() ?? 0.0).to_f32().is_finite()
+                    if huge { dropped = true } else { kept.push(keys[i], values[i].clone()) }
+                }
+            }
+            if !dropped { fail e }
+            std.json.decode<Prefs>(kept.finish().encode())?
+        }
+    }
+    clamped(p)
+}
+
+priv const SIZES: [str; 4] = ["textSize", "zoom", "sidebarWidth", "companionWidth"]
+
+/// The file's text, with the maps in the order Rust's `BTreeMap` writes them.
+priv fn write(p: Prefs) -> str {
+    let out = p.clone()
+    out.companion_agent_commands = sorted(p.companion_agent_commands)
+    out.companion_agent_models = sorted(p.companion_agent_models)
+    out.companion_efforts = sorted(p.companion_efforts)
+    std.json.encode_pretty(out)
+}
+
+priv fn sorted(m: Map<str, str>) -> Map<str, str> {
+    let names: Vec<str> = []
+    for name in m.keys_view() { names.push(name.clone()) }
+    names.sort()
+    let out = Map.new<str, str>()
+    for name in names { out.insert(name.clone(), m.lookup(name) ?? "") }
+    out
+}
+
+/// The settings, for the app to own.
+pub struct Store {
+    priv prefs: Prefs = Prefs {}
+    priv revision: u64 = 1
+    /// Where they're saved. A headless run (snapshots, scripts, tests) has nowhere: it starts from
+    /// the defaults, so it's repeatable, and leaves the real file alone.
+    priv file: Option<str> = .None
+}
+
+pub fn Store.open(headless: bool) -> Store needs { std.sys.Env, std.sys.Fs } {
+    if headless { return Store {} }
+    data.platform.migrate_settings()
+    load(data.platform.settings_file())
+}
+
+/// The settings kept in `file`; the defaults if it isn't there or can't be read.
+priv fn load(file: str) -> Store needs { std.sys.Fs } {
+    let prefs = try { parse(std.sys.Fs.read_text(file)?)? } catch {
+        std.sys.IoError { .. } => Prefs {}
+        std.Malformed { .. } => Prefs {}
+        std.json.Bad { .. } => Prefs {}
+    }
+    Store { prefs, file: .Some(file.clone()) }
+}
+
+/// The settings as they stand.
+pub fn Store.get(s: Store) -> Prefs { s.prefs.clone() }
+
+/// Bumped by each change, for a window to tell that its copy is old.
+pub fn Store.revision(s: Store) -> u64 { s.revision }
+
+/// Changes the settings, saves them and bumps the revision every window watches. A failure to save
+/// leaves them as changed for this run.
+pub fn Store.update(mut s: Store, change: (mut Prefs) -> ()) -> Prefs needs { std.sys.Fs } {
+    let before = s.prefs.clone()
+    change(mut s.prefs)
+    if s.prefs != before {
+        s.revision += 1
+        if s.file is .Some(file) {
+            let _ = try save(file, write(s.prefs))
+        }
+    }
+    s.prefs.clone()
+}
+
+/// Writes the whole file or none of it, also when the power goes: settings that can't be read are
+/// the defaults. A settings file that's a link keeps being one, and as open as it was.
+priv fn save(file: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    // Beside the file itself where the settings are a link to it.
+    let path = data.paths.canonicalize(file) ?? file.clone()
+    if data.paths.parent(path) is .Some(dir) { std.sys.Fs.make_dir_all(dir)? }
+    let old: Option<std.sys.Stat> = try { .Some(data.paths.metadata(path)?) } catch { std.sys.IoError { .. } => .None }
+    let staged = std.sys.AtomicFile.create(path, 0o666)?
+    {
+        errdefer std.sys.AtomicFile.abort(move staged)
+        std.sys.AtomicFile.write_all(staged, std.bytes.of_str(text).view_of())?
+        if old is .Some(meta) && meta.kind is .File && meta.mode != 0 {
+            let view_fd = std.os.from_raw(std.sys.AtomicFile.borrow_fd(staged).raw_fd())
+            defer { let _ = std.os.into_raw(move view_fd) }
+            std.sys.set_file_mode(view_fd, meta.mode.to_u32() & 0o7777)?
+        }
+    }
+    std.sys.AtomicFile.commit_durable(move staged, .Ordered)?
+}

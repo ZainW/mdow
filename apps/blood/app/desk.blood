@@ -1,0 +1,232 @@
+/// Every window and what they share.
+namespace mdow
+
+pub struct Desk {
+    pub shared: Shared
+    pub windows: Vec<App> = []
+    /// The program is on its way out.
+    pub quitting: bool = false
+    /// What handlers asked for, by window, until the loop does it.
+    effects: Vec<(u64, Effect)> = []
+    /// What closed windows still wanted done: a companion ends its chat with its last job.
+    leaving: Vec<Job> = []
+    /// Tells of TERM, INT and HUP, and the code to end with once one has come.
+    signals: Option<i32> = .None
+    code: u8 = 0
+    /// Windows on their way out.
+    closing: Vec<u64> = []
+    /// When something wants the windows looked at next.
+    wake: Option<u64> = .None
+    /// When a caret goes out or comes back.
+    blink: Option<u64> = .None
+    patience: u64 = 4
+    /// When to give the system back what memory nothing uses.
+    trim_at: Option<u64> = .None
+    changed: bool = false
+    /// Windows to bring forward, with what the compositor gave for it.
+    raise: Vec<(u64, str)> = []
+    links: Vec<Link> = []
+    /// Other launches whose files wait to be opened here.
+    callers: Vec<mdow.launch.Launch> = []
+    perf: mdow.perf.Perf = mdow.perf.Perf {}
+    speech: Speech = Speech {}
+    icons: str = ""
+    /// The desktop was asked whether it's dark, and the first window waits for the answer.
+    asked: bool = false
+    /// It said whether it is.
+    told: bool = false
+    /// Its own settings were asked instead.
+    guessed: bool = false
+    /// A window couldn't be given Mdow's fonts.
+    fontless: bool = false
+    /// A theme was named on the command line, which stays whatever the desktop says.
+    themed: bool = false
+    /// VoiceOver, or whatever else reads the screen on a Mac, has looked inside a window.
+    listener: bool = false
+    /// The app stays when its last window closes, as a Mac's does: the main window is only put away.
+    pub outlives: bool = data.platform.MAC
+    /// The size documents open at.
+    size: (f32, f32) = WINDOW
+    /// The Mac's menu bar as it was last given, and the settings it was made from.
+    menu_bar: str = ""
+    menu_as_of: Option<u64> = .None
+    /// The newest of the recent documents the Mac was told of.
+    noted: str = ""
+}
+
+/// A document window's size, where the screen has room.
+pub const WINDOW: (f32, f32) = (1180.0, 800.0)
+
+pub fn Desk.find(d: Desk, id: u64) -> Option<u64> { d.windows.find_index({ w => w.key == id }) }
+
+/// Opens a document window with `paths` in it.
+pub fn Desk.open(mut d: Desk, id: u64, paths: [str]) needs { std.sys.Fs } {
+    d.shared.windows.register(id)
+    d.windows.push(App.new(mut d.shared, id, paths))
+}
+
+/// Handles one message.
+pub fn Desk.on(mut d: Desk, move e: Event, mut tx: Tx) needs { std.sys.Fs } {
+    if d.find(e.window) is .Some(i) {
+        // A caret this brings is lit from here on. One that's there is lit again by a key, and not by the pointer.
+        if tx.pressed { d.windows[i].caret.brought = tx.now }
+        if tx.focus_visible && !e.msg.passes() { d.windows[i].caret.since = tx.now }
+        // The clock stood still while nothing happened, and what starts now is timed by it.
+        d.windows[i].clock = std.num.max(d.windows[i].clock, tx.now)
+        let had = d.windows[i].holds_keys()
+        handle(mut d.shared, mut d.windows[i], move e.msg, mut tx)
+        d.windows[i].give_back(had, mut tx)
+    }
+}
+
+/// Opens the windows handlers asked for, those closed before as they were. The ids of those that
+/// were open already and are wanted in front.
+pub fn Desk.open_asked(mut d: Desk) -> Vec<u64> needs { std.sys.Fs } {
+    let raise = d.shared.windows.take_front()
+    for (id, paths) in d.shared.windows.take_pending() { d.open(id, paths) }
+    for kind in d.shared.windows.take_panels() {
+        let id = mdow.windows.panel_id(kind)
+        if d.find(id) is .Some(i) {
+            if !d.windows[i].hidden { raise.push(id); continue }
+            d.windows[i].hidden = false
+            d.shared.windows.register(id)
+            if d.windows[i].stood > 0.0 { d.effects.push((id, .ScrollTo(mdow.sheets.BODY, d.windows[i].stood))) }
+            continue
+        }
+        d.open(id, [])
+        d.windows[d.windows.len() - 1].panel = .Some(kind)
+    }
+    raise
+}
+
+/// Closes window `id`: commands stop going to it. The Settings and Keyboard Shortcuts windows are
+/// only put away, any other for good. Closing the main one ends the app, but on a Mac.
+pub fn Desk.close(mut d: Desk, id: u64) needs { std.sys.Fs } {
+    let .Some(i) = d.find(id) else { return }
+    if d.windows[i].panel.is_some() {
+        d.windows[i].hidden = true
+        d.windows[i].focused = false
+        d.shared.windows.unregister(id)
+        return
+    }
+    if id == mdow.windows.MAIN && d.outlives {
+        d.windows[i].save_session(mut d.shared)
+        d.windows[i].reset()
+        d.windows[i].hidden = true
+        d.windows[i].focused = false
+        d.shared.windows.set_focused(id, false)
+        return
+    }
+    if id == mdow.windows.MAIN { d.quitting = true; d.windows[i].save_session(mut d.shared) }
+    d.windows[i].companion.shutdown()
+    let last = std.mem.take(mut d.windows[i].companion.jobs)
+    for job in move last { d.leaving.push(.Companion(id, move job)) }
+    d.windows[i].watcher.close()
+    d.shared.windows.unregister(id)
+    // The main window's state stays to be read as the app ends.
+    if id != mdow.windows.MAIN {
+        d.windows[i].forget_memos()
+        let _ = try d.windows.remove(i)
+    }
+}
+
+/// Ends what every window has running, before the program does.
+fn Desk.stop(mut d: Desk) needs { std.sys.Fs } {
+    d.shared.notion.cancel()
+    for s in mut d.windows {
+        s.save_session(mut d.shared)
+        s.companion.shutdown()
+    }
+}
+
+/// Brings window `id` forward, and back if it was closed.
+fn Desk.show(mut d: Desk, id: u64) {
+    let .Some(i) = d.find(id) else { return }
+    d.windows[i].hidden = false
+    d.raise.push((id, ""))
+}
+
+/// Has the window in front run what was picked in the menu bar.
+pub fn Desk.command(mut d: Desk, move cmd: Cmd) {
+    let target = d.shared.windows.target()
+    if d.find(target) is .Some(i) && d.windows[i].hidden && !(cmd is .NewWindow | .Settings | .Shortcuts) {
+        // There's no window to close.
+        if cmd is .CloseTab | .CloseWindow { return }
+        d.show(target)
+    }
+    d.shared.windows.send(target, move cmd)
+}
+
+/// Takes in one thing the Mac told.
+pub fn Desk.hear_mac(mut d: Desk, move h: mdow.mac.Heard) needs { std.sys.Fs } {
+    match move h {
+        .Dark(on) => if !d.themed { d.shared.system_dark = on; d.told = true }
+        .Still(on) => d.shared.reduced_motion = on
+        .Speaking(on) => d.shared.speaking = on
+        .Reopened => if !d.windows.any({ s => !s.hidden }) { d.show(mdow.windows.MAIN) }
+        .Quit => d.quitting = true
+        .Listener => d.listener = true
+        .Menu(id) => {
+            let prefs = d.shared.prefs.get()
+            for i in mdow.menu.items(prefs.recents, prefs.reading_width, prefs.experimental_notion, d.shared.home) {
+                if i.id() == id && i.cmd is .Some(cmd) { d.command(cmd.clone()); break }
+            }
+        }
+        .Files(paths) => {
+            let target = d.open_from_outside(move paths)
+            d.show(target)
+        }
+        .Picked(id, path) => if d.find(id) is .Some(i) { d.windows[i].open_paths(mut d.shared, [path]) }
+        .Save(id, path) => d.effects.push((id, .Mac(.Print(.Some(move path)))))
+        .Changed(id, paths) => if d.find(id) is .Some(i) { d.windows[i].watcher.heard(move paths) }
+        .Lost(id) => if d.find(id) is .Some(i) { d.windows[i].watcher.lost() }
+        .Link { window, pane, url, tab } => d.shared.windows.send(window, .OpenUrl(pane, move url, tab))
+        .Found { window, pane, found } => if d.find(window) is .Some(i) {
+            let _ = d.windows[i].find_mut { mut f => if f.pane == pane { f.web_found = .Some(found) } }
+        }
+    }
+}
+
+/// Files given from outside: another launch, or the file manager.
+pub fn Desk.open_from_outside(mut d: Desk, move paths: Vec<str>) -> u64 {
+    let target = d.shared.windows.document_target()
+    if !paths.is_empty() { d.shared.windows.send(target, .Open(move paths)) }
+    target
+}
+
+/// Opens what other launches ask for. Call it once the windows on their way out are gone, so that
+/// none of it goes to one of them; an app that's quitting leaves the files to the launch.
+fn Desk.greet(mut d: Desk) needs { std.sys.Net, std.sys.Fs } {
+    let callers = std.mem.take(mut d.callers)
+    for l in move callers {
+        if d.quitting { l.refuse(); continue }
+        if !l.accept() { continue }
+        let target = d.open_from_outside(l.paths.clone())
+        if d.find(target) is .Some(i) { d.windows[i].hidden = false }
+        d.raise.push((target, l.token.clone()))
+    }
+}
+
+/// Draws window `id`.
+fn draw(id: u64, d: Desk, mut v: ui.View<Event>) {
+    let .Some(i) = d.find(id) else { return }
+    let s = d.windows[i]
+    if !v.is_probe {
+        ui.scope_memo_advance<mdow.Msg>(s.window_memo)
+        ui.scope_memo_advance<reader.Msg>(s.doc_memo)
+    }
+    v.scope_memo("w", s.window_memo, |move msg: Msg| -> Event { Event { window: id, msg: move msg } }) { mut v => mdow.frame.view(d.shared, s, mut v) }
+}
+
+/// The arguments that name something that exists, as paths from `cwd`.
+pub fn paths_in(args: [str], cwd: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let value = false
+    for arg in args {
+        if value { value = false; continue }
+        if arg.starts_with("-Apple") || arg.starts_with("-NS") { value = true; continue }
+        let path = std.path.join(cwd, arg)
+        if !arg.starts_with("--") && data.files.exists(path) { out.push(move path) }
+    }
+    out
+}

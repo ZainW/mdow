@@ -1,0 +1,67 @@
+/// A document's pictures, as opening one large and stepping through them needs them: `zoom.rs`'s
+/// walk. The preview itself is the app's.
+namespace reader
+
+/// A picture by where the reader draws it: the pane, its row, and its place among the row's
+/// pictures. In reading order.
+@derive(Copy, Eq, Ord, Hash, Show)
+pub struct Zoomed { pub pane: u64, pub row: u64, pub index: u64 }
+
+/// The key and shared-element id the picture has in the page and in the preview.
+pub fn Zoomed.id(z: Zoomed) -> str { "picture-${z.pane}-${z.row}-${z.index}" }
+
+/// Visits every picture in `block`, in the order the reader numbers them, each with whether it
+/// shows: one inside a closed `<details>` keeps its number but isn't drawn.
+pub fn pictures(block: doc.Block, toggled: Set<u64>, visit: (doc.Image, bool) -> ()) {
+    walk_pictures(block, true, toggled, visit)
+}
+
+priv fn walk_pictures(b: doc.Block, shown: bool, toggled: Set<u64>, visit: (doc.Image, bool) -> ()) {
+    match b {
+        .Images(images) => { for i in images { visit(i, shown) } }
+        .Details { id, open, blocks, .. } => {
+            for inner in blocks { walk_pictures(inner, shown && open != toggled.contains(id), toggled, visit) }
+        }
+        _ => b.children { list => for inner in list { walk_pictures(inner, shown, toggled, visit) } }
+    }
+}
+
+/// How many pictures `block` has, drawn or not.
+pub fn picture_count(block: doc.Block) -> u64 {
+    let n: u64 = 0
+    pictures(block, Set.new<u64>()) { _, _ => n += 1 }
+    n
+}
+
+/// The picture `z` names in the document of its pane, while the document still has it.
+pub fn image(d: LoadedDoc, z: Zoomed) -> Option<doc.Image> {
+    if z.row >= d.doc.blocks.len() { return .None }
+    let at: u64 = 0
+    let found: Option<doc.Image> = .None
+    pictures(d.doc.blocks[z.row], d.toggled) { i, _ =>
+        if at == z.index { found = .Some(i.clone()) }
+        at += 1
+    }
+    found
+}
+
+/// Every picture that shows in pane `pane`'s document `d`, in reading order.
+pub fn every_picture(d: LoadedDoc, pane: u64) -> Vec<(Zoomed, doc.Image)> {
+    let out: Vec<(Zoomed, doc.Image)> = []
+    for row in 0..d.doc.blocks.len() {
+        let index: u64 = 0
+        pictures(d.doc.blocks[row], d.toggled) { i, shown =>
+            if shown { out.push((Zoomed { pane, row, index }, i.clone())) }
+            index += 1
+        }
+    }
+    out
+}
+
+pub fn label(alt: str) -> str {
+    let shown = doc.trim(alt)
+    if shown.is_empty() { "Image" } else { shown.to_owned() }
+}
+
+/// The colour of the faint line around a picture.
+pub fn edge(p: look.Palette) -> ui.Color { kit.picture_edge(p.dark, p.paper) }

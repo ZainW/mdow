@@ -1,0 +1,8 @@
+/// `highlights`: 190 hand-written lexers for syntax colouring, @pierre/highlights' own, translated
+/// from its WebAssembly module into Blood by `generate.py`. A package of its own, so a change to
+/// Mrow's data layer never recompiles them.
+Package {
+    name: "highlights"
+    caps: []
+    test_deps: [Dep { name: "verify", source: .Blood }]
+}

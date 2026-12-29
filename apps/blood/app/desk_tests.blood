@@ -1,0 +1,110 @@
+namespace mdow
+
+test "a closed window's last job still reaches the companion's service" {
+    provide { std.sys.Host } {
+        let d = Desk { shared: Shared.open(true, false) }
+        d.open(mdow.windows.MAIN, [])
+        d.open(7, [])
+        let _ = d.jobs()
+        d.close(7)
+        assert d.find(7).is_none()
+        let closing = d.jobs()
+        assert closing.any({ j => j is .Companion(7, .Close) })
+        assert d.jobs().is_empty()
+    }
+}
+
+test "a closed window frees the rows it kept between frames" {
+    provide { std.sys.Host } {
+        let d = Desk { shared: Shared.open(true, false) }
+        d.open(mdow.windows.MAIN, [])
+        d.open(7, [])
+        let .Some(i) = d.find(7) else { assert false; return }
+        let (window, page) = (d.windows[i].window_memo, d.windows[i].doc_memo)
+        assert window != 0u64 && page != 0u64
+        d.close(7)
+        assert !std.hot.try_box_drop<ui.engine.MemoBook<Msg>>(window)
+        assert !std.hot.try_box_drop<ui.engine.MemoBook<reader.Msg>>(page)
+    }
+}
+
+test "the Settings window is put away and comes back as it was" {
+    provide { std.sys.Host } {
+        let d = Desk { shared: Shared.open(true, false) }
+        d.open(mdow.windows.MAIN, [])
+        d.shared.windows.open_panel(.Settings)
+        assert d.open_asked().is_empty()
+        let .Some(i) = d.find(mdow.windows.SETTINGS) else { assert false; return }
+        d.windows[i].notion_token = kit.SecretInput.new("ntn_half")
+        d.windows[i].themes_shown = .Some(true)
+        d.windows[i].stood = 240.0
+        d.close(mdow.windows.SETTINGS)
+        assert d.windows[i].hidden
+        assert !d.quitting
+
+        d.shared.windows.open_panel(.Settings)
+        // A window that has to open can't come forward yet.
+        assert d.open_asked().is_empty()
+        assert d.windows.len() == 2
+        assert !d.windows[i].hidden
+        assert d.windows[i].notion_token.with_text({ t => t == "ntn_half" }) && d.windows[i].themes_shown == .Some(true)
+        assert d.effects.len() == 1 && d.effects[0].0 == mdow.windows.SETTINGS && d.effects[0].1 is .ScrollTo(_, _)
+        d.shared.windows.open_panel(.Settings)
+        assert d.open_asked() == [mdow.windows.SETTINGS]
+    }
+}
+
+test "last session's tabs come back, but for files that are gone" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let here = temp.join("here.md")?
+        std.sys.write_text(here, "# Here\n")?
+        assert last_session(data.prefs.Prefs {}).is_empty()
+        assert last_session(data.prefs.Prefs { session: [[here.clone(), temp.join("gone.md")?]] }) == [here]
+    }
+}
+
+test "on a Mac the main window goes and the app stays" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let path = temp.join("here.md")?
+        std.sys.write_text(path, "# Here\n")?
+        let d = Desk { shared: Shared.open(true, false), outlives: true }
+        d.open(mdow.windows.MAIN, [path.clone()])
+        d.close(mdow.windows.MAIN)
+        assert !d.quitting && d.windows[0].hidden
+        assert d.windows[0].tabs.len() == 1 && d.windows[0].here().doc.is_none()
+        // The Dock brings it back, empty; again it's left alone.
+        d.hear_mac(.Reopened)
+        assert !d.windows[0].hidden && d.raise.len() == 1
+        d.hear_mac(.Reopened)
+        assert d.raise.len() == 1
+
+        d.close(mdow.windows.MAIN)
+        d.hear_mac(.Files([path.clone()]))
+        assert !d.windows[0].hidden && d.shared.windows.take(mdow.windows.MAIN) == [Cmd.Open([path.clone()])]
+
+        // A command from the menu bar needs a window, but closing one doesn't.
+        d.close(mdow.windows.MAIN)
+        d.command(.CloseTab)
+        assert d.windows[0].hidden
+        d.command(.Find)
+        assert !d.windows[0].hidden
+
+        d.hear_mac(.Quit)
+        assert d.quitting
+    }
+}
+
+test "a theme named on the command line stays when the Mac goes dark" {
+    provide { std.sys.Host } {
+        let d = Desk { shared: Shared.open(true, false) }
+        d.hear_mac(.Dark(true))
+        assert d.shared.system_dark
+        d.themed = true
+        d.hear_mac(.Dark(false))
+        assert d.shared.system_dark
+    }
+}

@@ -1,0 +1,178 @@
+/// LaTeX math tokenizer.
+namespace media.tex
+
+/// A single TeX-style math token.
+@derive(Eq)
+pub enum Token {
+    /// Ordinary character (letter, digit, or other).
+    Char(u32)
+    /// Control sequence without the leading backslash (`frac`, `[`, `,`).
+    Command(str)
+    /// `{`
+    BeginGroup
+    /// `}`
+    EndGroup
+    /// `^`
+    Superscript
+    /// `_`
+    Subscript
+    /// `&`
+    AlignmentTab
+    /// Single `$`
+    MathShift
+    /// `$$`
+    DisplayShift
+    /// A space character (kept for `\text`; skipped in math lists).
+    Space
+    /// Raw body of a text-mode command (`\text`, `\mbox`, `\intertext`), braces excluded.
+    TextArg(str)
+}
+
+/// The token as latex-rust's `Display` writes it.
+pub fn Token.to_str(t: Token) -> str {
+    match t {
+        .Char(c) => "char:${std.text.from_scalar(c)}"
+        .Command(name) => "cmd:$name"
+        .BeginGroup => "{"
+        .EndGroup => "}"
+        .Superscript => "^"
+        .Subscript => "_"
+        .AlignmentTab => "&"
+        .MathShift => "$$"
+        .DisplayShift => "$$$$"
+        .Space => "space"
+        .TextArg(s) => "text:$s"
+    }
+}
+
+/// Format a token stream as a gold-stable string.
+priv fn format_tokens(tokens: [Token]) -> str {
+    let out = ""
+    for i in 0..tokens.len() {
+        if i > 0 { out.push(" ") }
+        out.push(tokens[i].to_str())
+    }
+    out
+}
+
+/// The characters of the source, with the place the tokenizer has read to.
+priv struct Source {
+    chars: Vec<u32>
+    at: u64 = 0
+}
+
+priv fn Source.peek(s: Source) -> Option<u32> { s.chars.get_cloned(s.at) }
+
+priv fn Source.next(mut s: Source) -> Option<u32> {
+    let c = s.chars.get_cloned(s.at)?
+    s.at += 1
+    .Some(c)
+}
+
+priv fn is_ascii_letter(c: u32) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') }
+
+/// Tokenize a LaTeX math string. Whitespace and `%` line comments are skipped.
+///
+/// Supported delimiters are tokenized, not interpreted:
+/// `$...$`, `$$...$$`, `\[...\]`, `\(...\)`.
+///
+/// Fails with `ParseError.TrailingBackslash` if `input` ends with a stray `\`.
+pub fn tokenize(input: str) -> Vec<Token> fails { ParseError } {
+    let src = Source { chars: [] }
+    for c in input.chars() {
+        let scalar: u32 = c
+        src.chars.push(scalar)
+    }
+    let out: Vec<Token> = []
+    while src.next() is .Some(c) {
+        if c == '%' {
+            skip_line(mut src)
+        } else if c == ' ' {
+            out.push(.Space)
+        } else if c == '\t' || c == '\n' || c == '\r' || c == 0xb || c == 0xc {
+        } else if c == '{' {
+            out.push(.BeginGroup)
+        } else if c == '}' {
+            out.push(.EndGroup)
+        } else if c == '^' {
+            out.push(.Superscript)
+        } else if c == '_' {
+            out.push(.Subscript)
+        } else if c == '&' {
+            out.push(.AlignmentTab)
+        } else if c == '$' {
+            if src.peek() is .Some(d) && d == '$' {
+                src.at += 1
+                out.push(.DisplayShift)
+            } else {
+                out.push(.MathShift)
+            }
+        } else if c == '\\' {
+            let name = command(mut src)?
+            let text = name == "text" || name == "mbox" || name == "intertext"
+            out.push(.Command(name))
+            if text && src.peek() is .Some(d) && d == '{' {
+                src.at += 1
+                out.push(.TextArg(text_arg(mut src)?))
+            }
+        } else {
+            out.push(.Char(c))
+        }
+    }
+    out
+}
+
+/// Reads a text-mode body up to its matching `}` (consumed, not included)
+/// and returns it unchanged. `\` hides the next char from the brace count,
+/// and a `%` comment runs to the end of the line, as in the text lexer.
+priv fn text_arg(mut src: Source) -> str fails { ParseError } {
+    let result = ""
+    let brace_depth: u64 = 1
+    while brace_depth > 0 {
+        let .Some(c) = src.next() else { fail ParseError.Malformed("unmatched '{'") }
+        if c == '{' {
+            brace_depth += 1
+            result.push("{")
+        } else if c == '}' {
+            brace_depth -= 1
+            if brace_depth > 0 { result.push("}") }
+        } else if c == '\\' {
+            let .Some(next) = src.next() else { fail ParseError.TrailingBackslash }
+            result.push("\\")
+            result.push_scalar(next)
+        } else if c == '%' {
+            result.push("%")
+            loop {
+                let .Some(d) = src.next() else { fail ParseError.Malformed("unmatched '{'") }
+                result.push_scalar(d)
+                if d == '\n' { break }
+            }
+        } else {
+            result.push_scalar(c)
+        }
+    }
+    result
+}
+
+priv fn skip_line(mut src: Source) {
+    while src.next() is .Some(c) {
+        if c == '\n' { break }
+    }
+}
+
+/// The name of the control sequence whose backslash was just read.
+priv fn command(mut src: Source) -> str fails { ParseError } {
+    let .Some(first) = src.peek() else { fail ParseError.TrailingBackslash }
+    if is_ascii_letter(first) {
+        let name = ""
+        while src.peek() is .Some(c) && is_ascii_letter(c) {
+            name.push_scalar(c)
+            src.at += 1
+        }
+        while src.peek() is .Some(c) && (c == ' ' || c == '\t' || c == '\n' || c == '\r') { src.at += 1 }
+        name
+    } else {
+        src.at += 1
+        std.text.from_scalar(first)
+    }
+}

@@ -1,0 +1,444 @@
+/// What Rune leaves to the app on each system: the default text editor, where settings live, and
+/// how shortcuts are written.
+namespace data.platform
+
+pub const MAC: bool = std.os.target() is .MacOs
+pub const WINDOWS: bool = std.os.target() is .Windows
+
+/// The app's id to the desktop: its entry, its icon and its window's class.
+pub const APP_ID: str = "com.zain.mdow-blood"
+/// How every Mdow's desktop entry begins, the Rust app's too.
+priv const ANY_MDOW: str = "com.zain.mdow"
+
+/// The user's home folder.
+pub fn home() -> str needs { std.sys.Env } {
+    std.sys.Env.var(if WINDOWS { "USERPROFILE" } else { "HOME" }) ?? ""
+}
+
+/// A file to hand to another program, for `Desktop.launch`: what a handler decides, and a worker
+/// does.
+@derive(Eq)
+pub enum Launch {
+    /// In the default text editor.
+    Editor(str)
+    /// In the app for its type.
+    Open(str)
+    /// Shown in the file manager.
+    Reveal(str)
+}
+
+/// Opens the file in the default text editor.
+pub fn open_in_editor(path: str) -> Launch { .Editor(path.clone()) }
+
+/// Opens a linked file in its app, but only shows apps, folders, scripts and other executables in
+/// the file manager: a link in a document should never run something.
+pub fn open_with_default_app(path: str) -> Launch needs { std.sys.Fs } {
+    let ext = (data.paths.extension(path) ?? "").ascii_lower_str()
+    if data.paths.is_dir(path) || runs(path, ext) { .Reveal(path.clone()) } else { .Open(path.clone()) }
+}
+
+priv const RUNNABLE: [str; 12] = [
+    "app", "command", "sh", "zsh", "bash", "tool", "pkg", "mpkg", "terminal", "scpt", "workflow", "action",
+]
+
+/// The ones Windows only shows something for. It goes by the extension, and too many of them run
+/// something to list.
+priv const SHOWN: [str; 48] = [
+    "txt", "text", "log", "csv", "tsv", "json", "yaml", "yml", "toml", "xml", "pdf", "rtf",
+    "epub", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "odp", "png", "jpg",
+    "jpeg", "gif", "webp", "avif", "bmp", "ico", "tif", "tiff", "heic", "svg", "mp3", "m4a",
+    "wav", "flac", "ogg", "opus", "mp4", "m4v", "mov", "mkv", "webm", "avi", "zip", "7z",
+]
+
+/// Whether opening the file could run it.
+priv fn runs(path: str, ext: str) -> bool needs { std.sys.Fs } {
+    if WINDOWS { return !data.files.among(ext, SHOWN) }
+    if data.files.among(ext, RUNNABLE) { return true }
+    try {
+        let meta = data.paths.metadata(path)?
+        meta.kind is .File && meta.mode & 0o111 != 0
+    } catch { std.sys.IoError { .. } => false }
+}
+
+/// The desktop around the app. Each of these may wait on another program, so a worker calls them.
+pub shareable service Desktop {
+    /// Opens a link in its app, the browser for most. Whether something took it.
+    /// `token` is the desktop's leave for what opens it to come forward. May be empty.
+    fn open_url(url: str, token: str) -> bool
+    /// Shows a file in the file manager. Whether something took it.
+    fn reveal(path: str) -> bool
+    /// Does what a handler decided. An `Err` is for the person; Rust says nothing when one fails.
+    fn launch(l: Launch) -> Result<(), str>
+    /// The documents picked in the system's dialog; none if it was cancelled.
+    fn pick_files() -> Vec<str>
+    /// The folder picked in the system's dialog.
+    fn pick_folder() -> Vec<str>
+}
+
+/// How long a helper is waited for. Most hand over to another program and exit at once, and one
+/// that did isn't left a zombie.
+priv const HANDOVER: u64 = 2_000_000_000
+
+/// The desktop itself. What Rust does through Rune: `xdg-open`, the file manager over D-Bus, and
+/// the portal's dialogs. Workers can't share the environment, which says where the session's bus
+/// is, so `env` is a copy of it: `Desktop.Live(std.sys.Env.snapshot())`.
+pub layer Desktop.Live(move env: std.sys.EnvMap): Desktop needs { dbus.Dial, std.sys.Poll, std.sys.Net, std.sys.Clock, std.sys.Process } {
+    fn open_url(url: str, token: str) -> bool { open_with_system(url, token) }
+    fn reveal(path: str) -> bool { show(path, env) }
+    fn launch(l: Launch) -> Result<(), str> {
+        match l {
+            .Editor(path) => if edit(path) { .Ok(()) } else { .Err("Couldn’t open a text editor.") }
+            .Open(path) => if open_with_system(path, "") { .Ok(()) } else { .Err("Couldn’t open the file.") }
+            .Reveal(path) => if show(path, env) { .Ok(()) } else { .Err("Couldn’t open the folder.") }
+        }
+    }
+    fn pick_files() -> Vec<str> {
+        let extensions = data.files.MD_EXTENSIONS.to_vec()
+        for e in data.files.HTML_EXTENSIONS { extensions.push(e.clone()) }
+        pick(desktop.FileDialogOptions { title: "Open" }.filter("Documents", extensions), false, env)
+    }
+    fn pick_folder() -> Vec<str> { pick(desktop.FileDialogOptions { title: "Open Folder" }, true, env) }
+}
+
+/// The desktop couldn't be asked, or wouldn't do it.
+priv struct Unanswered {}
+
+/// What was picked in the system's dialog: nothing if it was cancelled or couldn't be shown.
+priv fn pick(options: desktop.FileDialogOptions, folder: bool, env: std.sys.EnvMap) -> Vec<str>
+    needs { dbus.Dial, std.sys.Poll, std.sys.Net, std.sys.Clock } {
+    let path = provide { std.sys.Env.Fixed(env.clone()) } {
+        try { ask(options, folder)? } catch { Unanswered {} => .None }
+    }
+    if path is .Some(p) { [p] } else { [] }
+}
+
+priv fn ask(options: desktop.FileDialogOptions, folder: bool) -> Option<str>
+    needs { dbus.Dial, std.sys.Env, std.sys.Poll, std.sys.Net, std.sys.Clock } fails { Unanswered } {
+    try { if folder { desktop.open_folder(options)? } else { desktop.open_file(options)? } } catch { _ => fail Unanswered {} }
+}
+
+priv fn open_with_system(what: str, token: str) -> bool needs { std.sys.Process } {
+    if MAC { return run("/usr/bin/open", [what.clone()]) }
+    // `Command.env` would replace all of the environment, and this only adds to it.
+    if token.is_empty() { run("xdg-open", [what.clone()]) } else { run("env", ["XDG_ACTIVATION_TOKEN=$token", "xdg-open", what.clone()]) }
+}
+
+/// Shows a file in the file manager, or its folder where the file manager can't be asked for that.
+priv fn show(path: str, env: std.sys.EnvMap) -> bool
+    needs { dbus.Dial, std.sys.Poll, std.sys.Net, std.sys.Clock, std.sys.Process } {
+    if MAC { return run("/usr/bin/open", ["-R", path.clone()]) }
+    let shown = provide { std.sys.Env.Fixed(env.clone()) } { try { ask_to_reveal(path)?; true } catch { Unanswered {} => false } }
+    if shown { return true }
+    open_with_system(data.paths.parent(path) ?? path.clone(), "")
+}
+
+priv fn ask_to_reveal(path: str)
+    needs { dbus.Dial, std.sys.Env, std.sys.Poll, std.sys.Net, std.sys.Clock } fails { Unanswered } {
+    try { desktop.reveal_path(path)? } catch { _ => fail Unanswered {} }
+}
+
+/// Runs a helper and forgets it: nothing to read back, and a failure leaves things as they were.
+priv fn run(program: str, args: [str]) -> bool needs { std.sys.Process } {
+    let command = std.sys.Command { args: args.to_vec(), ..std.sys.command(program) }
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true }
+    let child = try { std.sys.spawn_io(command, options)? } catch { std.sys.IoError { .. } => return false }
+    let ended = try { child.wait_within(HANDOVER)? } catch { std.sys.IoError { .. } => .None }
+    if ended is .Some(_) {
+        let _ = try child.wait()
+        return true
+    }
+    match child.detach() {
+        .Ok(_) => {}
+        .Err(e) => { let std.sys.IoDetachError { child: held, .. } = e; held.abort() }
+    }
+    true
+}
+
+/// The desktop entry that opens a type by default, like `org.gnome.TextEditor.desktop`.
+priv fn default_app(mime: str) -> Option<str> needs { std.sys.Process } {
+    let command = std.sys.Command { args: ["query", "default", mime.clone()], stderr: .Null, ..std.sys.command("xdg-mime") }
+    let out = try { std.sys.Process.run_status(command)? } catch { std.sys.IoError { .. } => return .None }
+    let name = data.space.trim(out.stdout)
+    if name.is_empty() { .None } else { .Some(name) }
+}
+
+/// What opens a file to edit it where Omarchy doesn't say, given the default apps for plain text
+/// and for markdown: a program and its arguments, each to try if the one before won't start.
+priv fn editors(path: str, plain: Option<str>, markdown: Option<str>) -> Vec<(str, Vec<str>)> {
+    let out: Vec<(str, Vec<str>)> = []
+    // The app for plain text is the editor. The app for markdown may well be Mdow itself, and
+    // opening the file there again isn't editing it.
+    if plain is .Some(app) && !app.starts_with(ANY_MDOW) {
+        let name = if app.ends_with(".desktop") { app[..app.len() - 8].clone() } else { app.clone() }
+        out.push(("gtk-launch", [name, path.clone()]))
+    }
+    if !(markdown is .Some(app) && app.starts_with(ANY_MDOW)) { out.push(("xdg-open", [path.clone()])) }
+    out
+}
+
+/// Whether an editor took it.
+priv fn edit(path: str) -> bool needs { std.sys.Process } {
+    if MAC { return run("/usr/bin/open", ["-t", path.clone()]) }
+    // Omarchy knows the editor.
+    if run("omarchy-launch-editor", [path.clone()]) { return true }
+    for (program, args) in editors(path, default_app("text/plain"), default_app("text/markdown")) {
+        if run(program, args) { return true }
+    }
+    false
+}
+
+/// `size` within `screen`, and whether it's too tight to leave the place to Windows, which steps
+/// each window down and right of the last.
+priv fn fit(size: (f32, f32), screen: (f32, f32)) -> ((f32, f32), bool) {
+    let margin: f32 = 32.0
+    let steps: f32 = 240.0
+    let fitted = (std.num.min(size.0, screen.0 - margin), std.num.min(size.1, screen.1 - margin))
+    (fitted, size.0 + steps > screen.0 || size.1 + steps > screen.1)
+}
+
+/// The size to open a window at, and whether to centre it, given the main screen less its taskbar
+/// where it's known. Windows opens one at the size asked for however small the screen, with the
+/// close button past its edge.
+pub fn window_fit(size: (f32, f32), work_area: Option<(f32, f32)>) -> ((f32, f32), bool) {
+    if WINDOWS && work_area is .Some(screen) { fit(size, screen) } else { (size, false) }
+}
+
+/// The folder `name` says, if it's a full path; else `usual` in the home folder.
+priv fn base_dir(name: str, usual: str) -> str needs { std.sys.Env } {
+    let dir = std.sys.Env.var(name) ?? ""
+    if data.paths.is_absolute(dir) { dir } else { data.paths.join(home(), usual) }
+}
+
+/// Where settings are kept: Application Support on macOS, AppData on Windows, the XDG config
+/// folder elsewhere. A folder of this app's own, not the Rust one's.
+pub fn settings_file() -> str needs { std.sys.Env } {
+    if MAC { return mac_settings_file(home()) }
+    if WINDOWS { return data.paths.join(base_dir("APPDATA", "AppData/Roaming"), "Mdow Blood/settings.json") }
+    data.paths.join(base_dir("XDG_CONFIG_HOME", ".config"), "mdow-blood/settings.json")
+}
+
+/// Where what Mdow saves for itself is kept: beside the settings on macOS, the part of AppData
+/// that stays on this computer on Windows, the XDG data folder elsewhere.
+pub fn data_dir() -> str needs { std.sys.Env } {
+    if MAC { return data.paths.join(home(), "Library/Application Support/Mdow Blood") }
+    if WINDOWS { return data.paths.join(base_dir("LOCALAPPDATA", "AppData/Local"), "Mdow Blood") }
+    data.paths.join(base_dir("XDG_DATA_HOME", ".local/share"), "mdow-blood")
+}
+
+priv const LEGACY_MAC_SETTINGS: str = "Library/Application Support/Mdow Rune/settings.json"
+
+priv fn mac_settings_file(home: str) -> str { data.paths.join(home, "Library/Application Support/Mdow Blood/settings.json") }
+
+pub fn migrate_settings() needs { std.sys.Env, std.sys.Fs } {
+    if MAC && std.sys.Env.var("HOME") is .Some(home) { let _ = try migrate_mac_settings(home) }
+}
+
+priv fn migrate_mac_settings(home: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let previous = data.paths.join(home, LEGACY_MAC_SETTINGS)
+    let current = mac_settings_file(home)
+    if data.paths.exists(current) || !data.paths.is_file(previous) { return }
+    std.sys.Fs.make_dir_all(data.paths.parent(current) ?? home.clone())?
+    publish_new(previous, current)?
+}
+
+/// Copies `src` to `dst`, whole or not at all, and never over a file that's there.
+priv fn publish_new(src: str, dst: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let (pid, seed) = std.sys.Fs.temp_seed("staged")
+    let staged = "$dst.staged-$pid-$seed"
+    defer { let _ = try std.sys.Fs.remove(staged) }
+    let _ = std.sys.Fs.copy_file(src, staged)?
+    std.sys.Fs.link_os(std.path.OsPath.from_str(staged), std.path.OsPath.from_str(dst))?
+}
+
+pub const SHOW_IN_FILES: str = if MAC { "Show in Finder" } else if WINDOWS { "Show in File Explorer" } else { "Show in File Manager" }
+
+@derive(Copy, Eq)
+pub enum KeyPlatform { Mac, Windows, Linux }
+
+pub fn KeyPlatform.current() -> KeyPlatform { if MAC { .Mac } else if WINDOWS { .Windows } else { .Linux } }
+
+/// How shortcuts read here: "⇧⌘O" for "mod+shift+o" on macOS, "Ctrl+Shift+O" elsewhere. `specs` can
+/// have alternatives ("a or b") and a range ("a–b"). Nothing for one that isn't a shortcut.
+pub fn keys(specs: str) -> str { keys_on(specs, KeyPlatform.current()) }
+
+pub fn keys_on(specs: str, platform: KeyPlatform) -> str {
+    let range: Vec<str> = []
+    for list in specs.split("–") {
+        let any: Vec<str> = []
+        for spec in list.split(" or ") { any.push(std.text.join(keycaps_on(spec, platform), if platform is .Mac { "" } else { "+" })) }
+        range.push(std.text.join(any, " or "))
+    }
+    std.text.join(range, "–")
+}
+
+/// One shortcut's keys, each as its keycap reads: "Ctrl", "Shift", "O".
+pub fn keycaps(spec: str) -> Vec<str> { keycaps_on(spec, KeyPlatform.current()) }
+
+/// A key that has a name: its names in a shortcut, and what it's called on macOS and elsewhere.
+priv const NAMED: [(str, str, str); 51] = [
+    ("enter", "↩", "Enter"), ("return", "↩", "Enter"), ("tab", "⇥", "Tab"),
+    ("escape", "⎋", "Esc"), ("esc", "⎋", "Esc"), ("backspace", "⌫", "Backspace"),
+    ("delete", "⌦", "Delete"), ("del", "⌦", "Delete"), ("insert", "Insert", "Insert"),
+    ("ins", "Insert", "Insert"), ("home", "↖", "Home"), ("end", "↘", "End"),
+    ("pageup", "⇞", "Page Up"), ("pgup", "⇞", "Page Up"), ("pagedown", "⇟", "Page Down"),
+    ("pgdn", "⇟", "Page Down"), ("left", "←", "←"), ("arrowleft", "←", "←"),
+    ("right", "→", "→"), ("arrowright", "→", "→"), ("up", "↑", "↑"), ("arrowup", "↑", "↑"),
+    ("down", "↓", "↓"), ("arrowdown", "↓", "↓"), ("contextmenu", "Menu", "Menu"),
+    ("menu", "Menu", "Menu"), ("printscreen", "Print Screen", "Print Screen"),
+    ("prtsc", "Print Screen", "Print Screen"), ("capslock", "⇪", "Caps Lock"),
+    ("numlock", "Num Lock", "Num Lock"), ("scrolllock", "Scroll Lock", "Scroll Lock"),
+    ("modechange", "Mode Change", "Mode Change"), ("groupnext", "Group Next", "Group Next"),
+    ("pause", "Pause", "Pause"), ("break", "Pause", "Pause"),
+    ("mediaplaypause", "⏯", "Play/Pause"), ("playpause", "⏯", "Play/Pause"),
+    ("mediaplay", "▶", "Play"), ("mediapause", "⏸", "Pause"),
+    ("mediatracknext", "⏭", "Next Track"), ("medianext", "⏭", "Next Track"),
+    ("mediatrackprevious", "⏮", "Previous Track"), ("mediaprevious", "⏮", "Previous Track"),
+    ("mediaprev", "⏮", "Previous Track"), ("mediastop", "⏹", "Stop"),
+    ("mediafastforward", "⏩", "Fast Forward"), ("fastforward", "⏩", "Fast Forward"),
+    ("mediarewind", "⏪", "Rewind"), ("rewind", "⏪", "Rewind"),
+    ("browserback", "Back", "Back"), ("browserforward", "Forward", "Forward"),
+]
+
+/// Characters a chord string can also name.
+priv const CHARS: [(str, str); 13] = [
+    ("space", "Space"), ("plus", "+"), ("comma", ","), ("minus", "-"), ("equal", "="),
+    ("period", "."), ("slash", "/"), ("backslash", "\\"), ("backquote", "`"),
+    ("semicolon", ";"), ("quote", "'"), ("bracketleft", "["), ("bracketright", "]"),
+]
+
+/// Which modifier a part names: 1 primary, 2 Control, 3 Alt, 4 Shift, 5 Super, 6 Hyper, 0 none.
+priv fn modifier(part: str) -> u8 {
+    match part {
+        "mod" | "primary" => 1
+        "ctrl" | "control" => 2
+        "alt" | "option" | "opt" => 3
+        "shift" => 4
+        "super" | "cmd" | "command" | "meta" | "win" | "logo" => 5
+        "hyper" => 6
+        _ => 0
+    }
+}
+
+priv fn capital_key(name: str) -> str {
+    let upper = std.text.upper(name)
+    if upper.char_count() != 1 { return name.clone() }
+    let lower = std.text.lower(upper)
+    if lower == name { upper } else { name.clone() }
+}
+
+/// The key's label on macOS and elsewhere, if `name` names one.
+priv fn key_labels(name: str) -> Option<(str, str)> {
+    for (word, mac, other) in NAMED {
+        if word == name { return .Some((mac.clone(), other.clone())) }
+    }
+    for (word, label) in CHARS {
+        if word == name { return .Some((label.clone(), label.clone())) }
+    }
+    if name.starts_with("f") && name.len() > 1 && !(name.byte(1) is '0' | '+') {
+        let n = std.num.parse_u64(name[1..]) ?? 0
+        if n >= 1 && n <= 24 { return .Some(("F$n", "F$n")) }
+    }
+    if name.char_count() == 1 {
+        let label = capital_key(name)
+        return .Some((label.clone(), label.clone()))
+    }
+    .None
+}
+
+/// One shortcut's keys, each as its keycap reads, or none if it isn't one.
+priv fn parse_chord(input: str, platform: KeyPlatform) -> Option<Vec<str>> {
+    let mac = platform is .Mac
+    // Two empty parts at the end are the plus key: "mod++", "mod + +", "+".
+    let tail = data.space.trim_end(input)
+    let plus = false
+    let rest: Option<str> = .None
+    if tail.ends_with("+") {
+        let before_last = data.space.trim_end(tail[..tail.len() - 1].clone())
+        if before_last.is_empty() {
+            plus = true
+        } else if before_last.ends_with("+") {
+            let before_two = before_last[..before_last.len() - 1].clone()
+            plus = true
+            if !before_two.contains("+") && !data.space.trim(before_two).is_empty() {
+                rest = .Some(before_two)
+            }
+        } else {
+            rest = .Some(input.clone())
+        }
+    } else {
+        rest = .Some(input.clone())
+    }
+    let primary = false
+    let ctrl = false
+    let alt = false
+    let shift = false
+    let sup = false
+    let hyper = false
+    let key: Option<(str, str)> = .None
+    if rest is .Some(content) {
+        for raw in content.split("+") {
+            let word = data.space.lowercase(data.space.trim(raw))
+            let m = modifier(word)
+            if m != 0 {
+                if key.is_some() { return .None }
+                let duplicate = match m {
+                    1 => { let was = primary; primary = true; was }
+                    2 => { let was = ctrl; ctrl = true; was }
+                    3 => { let was = alt; alt = true; was }
+                    4 => { let was = shift; shift = true; was }
+                    5 => { let was = sup; sup = true; was }
+                    _ => { let was = hyper; hyper = true; was }
+                }
+                if duplicate { return .None }
+                continue
+            }
+            if key.is_some() || plus { return .None }
+            let Some(labels) = key_labels(word) else { return .None }
+            key = .Some(labels)
+        }
+    }
+    let labels: Option<(str, str)> = if plus { .Some(("+", "+")) } else { key }
+    let Some((key_mac, key_other)) = labels else { return .None }
+    if mac {
+        if sup { primary = true; sup = false }
+    } else if ctrl {
+        primary = true
+        ctrl = false
+    }
+    let caps: Vec<str> = []
+    if mac {
+        if ctrl { caps.push("⌃") }
+        if alt { caps.push("⌥") }
+        if shift { caps.push("⇧") }
+        if primary { caps.push("⌘") }
+        if hyper { caps.push("Hyper") }
+    } else {
+        if primary { caps.push("Ctrl") }
+        if alt { caps.push("Alt") }
+        if shift { caps.push("Shift") }
+        if sup { caps.push(if platform is .Windows { "Win" } else { "Super" }) }
+        if hyper { caps.push("Hyper") }
+    }
+    caps.push(if mac { key_mac } else { key_other })
+    .Some(caps)
+}
+
+pub fn keycaps_on(from: str, platform: KeyPlatform) -> Vec<str> {
+    let spec = data.space.trim(from)
+    if spec.is_empty() || data.space.lowercase(spec) == "none" { return [] }
+    // ⌃⌘ has no counterpart where ⌘ is Ctrl: these are the Linux app's keys for them.
+    let spec = if !(platform is .Mac) && spec.starts_with("mod+ctrl+") {
+        if spec == "mod+ctrl+s" { "mod+b" } else { "mod+alt+${spec[9..]}" }
+    } else { spec.clone() }
+    let first: Option<Vec<str>> = .None
+    for piece in spec.split(",") {
+        let Some(caps) = parse_chord(piece, platform) else { return [] }
+        if first is .None { first = .Some(caps) }
+    }
+    let Some(caps) = first else { return [] }
+    caps
+}
+
+/// Whether the last session's windows come back. macOS has a setting for it; Linux and Windows
+/// desktops don't, and there they do.
+pub fn keeps_windows() -> bool { true }

@@ -1,0 +1,137 @@
+namespace mdow
+
+/// Reads back what each window's new frame drew, and moves its page on: a scroll on its way asks for
+/// another frame here.
+priv fn measure(mut r: ui.app.Runner<u64, Event>, mut g: Desk) needs { mdow.mac.Host, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    for i in 0..g.windows.len() {
+        let key = g.windows[i].key
+        let .Some(ix) = r.find_slot(key) else { continue }
+        let frames = r.frame_count(ix)
+        if frames == g.windows[i].frames { continue }
+        g.windows[i].frames = frames
+        if key == mdow.windows.MAIN { g.perf.frame(g.windows[i]) }
+        if r.take_slot(ix) is .Some(slot) {
+            let again = mdow.pages.drawn(mut g.shared, mut g.windows[i], mut slot.session.scene)
+            mdow.mac.pages(g.shared, mut g.windows[i], slot.session.scene, slot.sh.host_handle())
+            r.restore_slot(ix, move slot)
+            if again { r.invalidate(key) }
+            // What had to wait for an element may find it in this frame, and nothing else need wake the loop.
+            if g.effects.any({ e => e.0 == key }) { r.wake_now() }
+        }
+    }
+}
+
+/// Gives windows that just opened Mdow's fonts, before anything is drawn or measured in them, and
+/// the first one the desktop's light or dark. False
+/// when a file couldn't be read.
+priv fn dress(mut r: ui.app.Runner<u64, Event>, mut g: Desk, looks: std.sync.Channel<Option<desktop.Look>>) -> bool needs { ui.WindowHost, mdow.mac.Host, std.sys.Clock } {
+    if g.asked {
+        g.asked = false
+        if looks.recv_timeout(DARK_NS) is .Ok(said) { g.told = g.shared.suit(said) }
+    }
+    for s in mut g.windows {
+        // One that opens again is a new window to the toolkit.
+        if !r.is_open(s.key) { s.dressed = false; continue }
+        if s.dressed { continue }
+        let ok = false
+        let _ = r.with_window(s.key) { sh => ok = kit.register_fonts(mut sh, g.shared.fonts, g.icons) }
+        if !ok { g.fontless = true; return false }
+        s.dressed = true
+        mdow.mac.settle(r.window_handle(s.key), s.key)
+        s.faces = Faces {}
+    }
+    true
+}
+
+/// `ui.app.Runner.next`, except that a handler may touch the outside world. Rust's handlers read
+/// a document the moment it's opened, so the frame that answers a click already shows it; the
+/// toolkit's own loop only takes handlers that can't.
+fn turn(mut r: ui.app.Runner<u64, Event>, mut g: Desk, looks: std.sync.Channel<Option<desktop.Look>>) -> bool needs { ui.WindowHost, mdow.mac.Host, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    if r.should_exit() { return false }
+    let clean = false
+    defer { if !clean { r.abort_turn() } }
+    let retries: u8 = 0
+    let shell_mode: u8 = 1
+    let probe_slot: u64 = 0
+    let probe_info = ui.WindowInfo {}
+    let pump = ui.app.TurnPump<Event>.Done
+    loop {
+        if shell_mode != 0 {
+            let mode = shell_mode
+            shell_mode = 0
+            if mode == 3 { r.sh.begin_change_probe(r.slot_id(probe_slot), probe_info) } else { r.sh.clear() }
+            shell(g, mut r.sh)
+            if mode == 1 {
+                r.reconcile_windows()
+                if !dress(mut r, mut g, looks) { clean = true; return false }
+                pump = r.begin_pre_shell()
+            } else if mode == 3 {
+                pump = r.finish_shell_change(probe_slot, probe_info)
+            }
+        }
+        match move pump {
+            .Done => {
+                if r.is_post_route() { break }
+                if r.should_exit() { clean = true; return false }
+                if r.take_shell_dirty() {
+                    if retries < 4 {
+                        retries += 1
+                        shell_mode = 1
+                        pump = .Done
+                        continue
+                    }
+                    r.wake_now()
+                }
+                if r.take_shell_then_step() {
+                    let step = r.begin_step()
+                    if !(step is .Done) { pump = move step; continue }
+                }
+                measure(mut r, mut g)
+                if r.check_quit_after_step() { clean = true; return false }
+                if r.open_count() == 0 { r.sample_clock() }
+                let quit = r.maybe_queue_quit()
+                if !(quit is .Done) { pump = move quit; continue }
+                r.reconcile_wakes()
+                r.begin_post_route()
+                pump = r.poll_and_begin_route()
+            }
+            .Draw { slot } => {
+                let id = r.slot_id(slot)
+                let leased = r.take_slot(slot)
+                if move leased is .Some(w) {
+                    if g.find(id) is .Some(i) { g.windows[i].set_faces(mut w.sh, g.shared.fonts) }
+                    defer r.restore_slot(slot, move w)
+                    draw(id, g, mut w.session.scene.draft)
+                }
+                pump = r.after_draw()
+            }
+            // `tend` sees to the caret, and has the window painted.
+            .On { msg: Event { msg: .Blinked, .. }, .. } => pump = r.pass_on()
+            .On { slot, msg } => {
+                let mods = ui.Mods {}
+                let ring = false
+                let focused = ui.Id.none()
+                let leased = if slot is .Some(ix) { r.take_slot(ix) } else { Option<ui.app.WindowSlot<u64, Event>>.None }
+                if move leased is .Some(w) && slot is .Some(ix) {
+                    mods = w.session.scene.input_mods
+                    ring = w.session.scene.focus_visible()
+                    focused = w.session.scene.focused()
+                    r.restore_slot(ix, move w)
+                }
+                let sink = r.begin_on_any(slot)
+                let asked = std.sys.Clock.now()
+                update(mut g, move msg, r.now_ns(), mods, ring, focused)
+                for s in mut g.windows { g.perf.asked(mut s, asked) }
+                pump = r.end_on_any(slot, move sink)
+            }
+            .ShellChange { slot, info } => {
+                probe_slot = slot
+                probe_info = info
+                shell_mode = 3
+                pump = .Done
+            }
+        }
+    }
+    clean = true
+    !r.should_exit()
+}

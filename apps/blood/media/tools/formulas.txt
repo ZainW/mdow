@@ -1,0 +1,289 @@
+x
+x + y
+a^2 + b^2 = c^2
+E = mc^2
+e^{i\pi} + 1 = 0
+\frac{a}{b}
+\frac{1}{2} + \frac{1}{3} = \frac{5}{6}
+x = \frac{-b \pm \sqrt{b^2 - 4ac}}{2a}
+\sqrt{2}
+\sqrt[3]{x + 1}
+\sqrt{\frac{a}{b}}
+\sum_{i=1}^{n} i = \frac{n(n+1)}{2}
+\sum_{k=0}^{\infty} \frac{x^k}{k!} = e^x
+\prod_{i=1}^{n} a_i
+\int_0^1 x^2 \, dx = \frac{1}{3}
+\int_{-\infty}^{\infty} e^{-x^2} \, dx = \sqrt{\pi}
+\iint_D f(x, y) \, dA
+\iiint_V \rho \, dV
+\oint_C \mathbf{F} \cdot d\mathbf{r}
+\lim_{x \to 0} \frac{\sin x}{x} = 1
+\lim_{n \to \infty} \left(1 + \frac{1}{n}\right)^n = e
+\alpha + \beta = \gamma
+\Gamma(z) = \int_0^\infty t^{z-1} e^{-t} \, dt
+\delta \epsilon \zeta \eta \theta \iota \kappa \lambda \mu \nu \xi \pi \rho \sigma \tau \upsilon \phi \chi \psi \omega
+\Delta \Theta \Lambda \Xi \Pi \Sigma \Upsilon \Phi \Psi \Omega
+\varepsilon \vartheta \varpi \varrho \varsigma \varphi
+a \leq b \geq c \neq d \approx e \equiv f \sim g
+a \times b \div c \cdot d \pm e \mp f
+A \cup B \cap C \setminus D \subset E \subseteq F \supset G \supseteq H
+x \in S, y \notin T
+\forall x \exists y : x < y
+p \land q \lor r \implies s \iff t
+\neg p \to q
+f : A \to B
+x \mapsto x^2
+a \leftarrow b \rightarrow c \leftrightarrow d \Leftarrow e \Rightarrow f \Leftrightarrow g
+\nabla \cdot \mathbf{E} = \frac{\rho}{\varepsilon_0}
+\nabla \times \mathbf{B} = \mu_0 \mathbf{J} + \mu_0 \varepsilon_0 \frac{\partial \mathbf{E}}{\partial t}
+\frac{\partial^2 u}{\partial t^2} = c^2 \nabla^2 u
+\frac{d}{dx} \sin x = \cos x
+\sin^2 \theta + \cos^2 \theta = 1
+\tan \theta = \frac{\sin \theta}{\cos \theta}
+\log_2 n + \ln x + \exp(y)
+\max(a, b) + \min(c, d)
+\det(A) = \sum_{\sigma} \operatorname{sgn}(\sigma) \prod_{i} a_{i\sigma(i)}
+\gcd(a, b) \cdot \operatorname{lcm}(a, b) = ab
+\binom{n}{k} = \frac{n!}{k!(n-k)!}
+\begin{pmatrix} a & b \\ c & d \end{pmatrix}
+\begin{bmatrix} 1 & 0 & 0 \\ 0 & 1 & 0 \\ 0 & 0 & 1 \end{bmatrix}
+\begin{vmatrix} a & b \\ c & d \end{vmatrix} = ad - bc
+\begin{Vmatrix} x \\ y \end{Vmatrix}
+\begin{Bmatrix} p & q \\ r & s \end{Bmatrix}
+\begin{matrix} 1 & 2 \\ 3 & 4 \end{matrix}
+f(x) = \begin{cases} x^2 & x \geq 0 \\ -x & x < 0 \end{cases}
+\begin{aligned} a &= b + c \\ &= d \end{aligned}
+\begin{array}{lcr} left & center & right \\ 1 & 2 & 3 \end{array}
+\begin{array}{c|c} a & b \\ \hline c & d \end{array}
+\left( \frac{a}{b} \right)
+\left[ \sum_{i} x_i \right]^2
+\left\{ x \mid x > 0 \right\}
+\left| \frac{x}{y} \right|
+\left\| v \right\|
+\left\langle \psi \middle| \phi \right\rangle
+\left. \frac{df}{dx} \right|_{x=0}
+\left\lfloor x \right\rfloor + \left\lceil y \right\rceil
+\big( x \big) \Big( y \Big) \bigg( z \bigg) \Bigg( w \Bigg)
+\bigl[ a \bigr] \Bigl\{ b \Bigr\}
+\hat{x} + \bar{y} + \vec{z} + \tilde{w} + \dot{a} + \ddot{b}
+\widehat{xyz} + \widetilde{abc} + \overline{AB} + \underline{CD}
+\overbrace{a + b + c}^{n} + \underbrace{x + y}_{m}
+\overrightarrow{AB} + \overleftarrow{CD}
+\check{a} \breve{b} \acute{c} \grave{d} \mathring{e}
+\mathbb{R} \subset \mathbb{C}, \mathbb{N} \subset \mathbb{Z} \subset \mathbb{Q}
+\mathcal{L} \mathcal{F} \mathcal{O}(n \log n)
+\mathfrak{g} \mathfrak{sl}_2
+\mathbf{A} \mathbf{x} = \mathbf{b}
+\mathrm{d}x + \mathit{italic} + \mathsf{sans} + \mathtt{mono}
+\mathscr{H} \boldsymbol{\alpha}
+\text{if } x > 0 \text{ then } y
+\text{speed} = \frac{\text{distance}}{\text{time}}
+\textbf{bold} \textit{italic} \textrm{roman}
+x_1, x_2, \ldots, x_n
+a_1 + a_2 + \cdots + a_n
+\vdots \ddots \dots
+x^{y^z}
+x_{i_j}
+x_i^2 + y_j^{k+1}
+{}^{14}_{6}\mathrm{C}
+a' + b'' + c'''
+f'(x) = \lim_{h \to 0} \frac{f(x+h) - f(x)}{h}
+\infty + \aleph_0 + \hbar + \ell + \Re(z) + \Im(z)
+\partial \nabla \emptyset \varnothing \angle \triangle \square
+\cdot \circ \bullet \star \ast \oplus \otimes \odot \ominus
+\ll \gg \prec \succ \preceq \succeq \propto \cong \simeq \asymp \doteq
+\perp \parallel \mid \nmid \vdash \dashv \models
+\uparrow \downarrow \updownarrow \Uparrow \Downarrow \nearrow \searrow
+\hookrightarrow \longrightarrow \Longrightarrow \longmapsto \rightharpoonup
+a \quad b \qquad c \, d \: e \; f \! g
+a \ b \hspace{2em} c
+\color{red} x + y
+\textcolor{blue}{a + b} = c
+\colorbox{yellow}{x}
+\fcolorbox{red}{white}{y}
+\color[rgb]{0.5,0.2,0.1} z
+\textcolor[HTML]{3366CC}{w}
+\textcolor{ForestGreen}{g}
+\boxed{E = mc^2}
+\cancel{x} + \bcancel{y} + \xcancel{z}
+\cancelto{0}{x}
+\not= \not\in \not\subset
+\phantom{x} + \hphantom{y} + \vphantom{z}
+\dfrac{a}{b} + \tfrac{c}{d}
+\cfrac{1}{1 + \cfrac{1}{2 + \cfrac{1}{3}}}
+\frac{\frac{a}{b}}{\frac{c}{d}}
+\sqrt{1 + \sqrt{1 + \sqrt{1 + x}}}
+\sum_{\substack{i < j \\ j < k}} a_{ijk}
+\displaystyle \sum_{i=1}^n i
+\textstyle \sum_{i=1}^n i
+\scriptstyle x + y
+\int\limits_a^b f \quad \sum\nolimits_a^b g
+\lim\limits_{x \to a} f(x)
+\stackrel{\text{def}}{=} \overset{?}{=} \underset{x}{\arg\max}
+\xrightarrow{f} \xleftarrow{g}
+P(A \mid B) = \frac{P(B \mid A) P(A)}{P(B)}
+\mathbb{E}[X] = \sum_x x \, p(x)
+\operatorname{Var}(X) = \mathbb{E}[X^2] - \mathbb{E}[X]^2
+\sigma = \sqrt{\frac{1}{N} \sum_{i=1}^N (x_i - \mu)^2}
+f(x) = \frac{1}{\sigma \sqrt{2\pi}} e^{-\frac{1}{2} \left( \frac{x - \mu}{\sigma} \right)^2}
+\hat{\beta} = (X^T X)^{-1} X^T y
+\|x\|_2 = \sqrt{\sum_i x_i^2}
+\langle u, v \rangle = \sum_i u_i \overline{v_i}
+i \hbar \frac{\partial}{\partial t} \Psi = \hat{H} \Psi
+G_{\mu\nu} + \Lambda g_{\mu\nu} = \frac{8 \pi G}{c^4} T_{\mu\nu}
+\zeta(s) = \sum_{n=1}^\infty \frac{1}{n^s} = \prod_p \frac{1}{1 - p^{-s}}
+e = \lim_{n \to \infty} \sum_{k=0}^n \frac{1}{k!}
+\frac{\pi}{4} = 1 - \frac{1}{3} + \frac{1}{5} - \frac{1}{7} + \cdots
+F_n = F_{n-1} + F_{n-2}
+T(n) = 2T\left(\frac{n}{2}\right) + O(n)
+\theta_{t+1} = \theta_t - \eta \nabla_\theta J(\theta_t)
+\mathrm{softmax}(z)_i = \frac{e^{z_i}}{\sum_j e^{z_j}}
+H(p) = -\sum_i p_i \log p_i
+A = U \Sigma V^T
+\begin{aligned} \nabla \cdot \mathbf{E} &= \frac{\rho}{\varepsilon_0} \\ \nabla \cdot \mathbf{B} &= 0 \end{aligned}
+\begin{align} x &= 1 \\ y &= 2 \end{align}
+\begin{gather} a = b \\ c = d \end{gather}
+\begin{equation} E = mc^2 \end{equation}
+\begin{split} a &= b \\ &= c \end{split}
+\begin{gathered} x \\ y \end{gathered}
+\begin{multline} a + b + c \\ + d + e \end{multline}
+\begin{cases} 1 & \text{if } n = 0 \\ n \cdot (n-1)! & \text{otherwise} \end{cases}
+x \tag{1}
+a = b \label{eq:one}
+\begin{align} a &= b \nonumber \\ c &= d \tag{$\ast$} \end{align}
+\mathbb{P}\left( \bigcup_{i=1}^\infty A_i \right) \leq \sum_{i=1}^\infty \mathbb{P}(A_i)
+\bigcap_{i \in I} U_i \quad \bigoplus_{k} V_k \quad \bigotimes_{j} W_j
+\coprod_{i} X_i \quad \bigsqcup_{n} Y_n \quad \bigvee_a \bigwedge_b
+\sup_{x \in X} f(x) \quad \inf_{y} g(y) \quad \limsup_{n} a_n \quad \liminf_{n} b_n
+\arg\min_x f(x) \quad \dim V \quad \ker T \quad \deg p \quad \hom(A, B)
+\Pr(X = x) \quad \sinh x \quad \cosh x \quad \tanh x \quad \arcsin x \quad \arccos x \quad \arctan x
+\sec x \csc x \cot x \coth x \lg n
+1 + 2 - 3 = 0
+3.14159 \times 10^{-5}
+n! \quad 100\% \quad \$5
+a, b; c: d
+(a) [b] \{c\} |d| \|e\|
+\langle a \rangle \lfloor b \rfloor \lceil c \rceil
+\ulcorner x \urcorner \llcorner y \lrcorner
+x \to y \gets z
+\mathbb{1} \mathbb{k} \mathcal{A}\mathcal{B}\mathcal{C} \mathfrak{A}\mathfrak{B}
+\mathbf{0} \mathbf{1} \mathbf{\Sigma} \boldsymbol{\mu} \pmb{x}
+\imath \jmath \wp \mho \eth \Finv \Game
+\clubsuit \diamondsuit \heartsuit \spadesuit \flat \natural \sharp \dagger \ddagger
+\therefore \because \top \bot \vee \wedge \sqcup \sqcap \uplus \amalg
+\lesssim \gtrsim \lessgtr \leqslant \geqslant \nleq \ngeq \nless \ngtr
+\subsetneq \supsetneq \nsubseteq \nsupseteq \sqsubset \sqsupset \sqsubseteq \sqsupseteq
+\triangleleft \triangleright \bowtie \rtimes \ltimes \smile \frown
+\prime \backslash \surd \diamond \bigcirc \bigtriangleup \bigtriangledown
+\rightleftharpoons \leftrightarrows \rightrightarrows \twoheadrightarrow \rightarrowtail \leadsto
+\overline{\overline{x} + \overline{y}}
+\vec{v} = \begin{pmatrix} v_1 \\ v_2 \\ v_3 \end{pmatrix}
+\hat{f}(\xi) = \int_{-\infty}^{\infty} f(x) e^{-2\pi i x \xi} \, dx
+\oint_{\partial \Omega} \omega = \int_\Omega d\omega
+R_{\mu\nu} - \frac{1}{2} R g_{\mu\nu}
+\frac{1}{1 + \frac{1}{1 + \frac{1}{1 + \frac{1}{x}}}}
+2^{2^{2^{2}}}
+a_{b_{c_{d}}}
+x^2_3 + x_3^2
+\frac{d^n}{dx^n} \left[ x^n \right] = n!
+\mathrm{H_2O} + \mathrm{CO_2}
+\underbrace{1 + 1 + \cdots + 1}_{n \text{ times}} = n
+\left( \begin{array}{cc} a & b \\ c & d \end{array} \right)
+\left\{ \begin{array}{ll} x & y \\ z & w \end{array} \right.
+\begin{pmatrix} a_{11} & \cdots & a_{1n} \\ \vdots & \ddots & \vdots \\ a_{m1} & \cdots & a_{mn} \end{pmatrix}
+\frac{a + b}{c + d} \cdot \frac{e}{f} \bigg/ \frac{g}{h}
+\sqrt[n]{a^n} = |a|
+ℝ ⊂ ℂ
+α + β ≤ γ
+x² + y² = z²
+∑_{i=1}^n i
+∀x ∈ S
+\mathrm{e}^{\mathrm{i}\theta} = \cos\theta + \mathrm{i}\sin\theta
+\text{Hello, world! — it’s “quoted”}
+\text{a $x^2$ b}
+\text{résumé naïve}
+\operatorname*{argmax}_x f(x)
+\mathop{\mathrm{Tr}}(A)
+\mathrel{\vdash} \mathbin{\#} \mathord{+} \mathopen{(} \mathclose{)} \mathpunct{,} \mathinner{\cdots}
+\definecolor{mine}{rgb}{0.1,0.6,0.3} \color{mine} x
+\color{nosuchcolor} x
+\color[hsb]{0.1,0.2,0.3} x
+\frac{a}{b
+\frac{a}
+\sqrt[3
+\left( x
+x \right)
+\begin{pmatrix} a & b
+\begin{nosuchenv} x \end{nosuchenv}
+\end{pmatrix}
+\nosuchcommand{x}
+x^
+x_
+x^^2
+x^2^3
+x_1_2
+{
+}
+a & b
+a \\ b
+\begin{matrix} a \end{bmatrix}
+$x$
+$$x$$
+\(x\)
+\[x\]
+\unknownmacro
+\frac
+\text{unclosed
+\left\nosuch x \right)
+\hspace{2xx} a
+#
+%
+
+  x  
+\,
+~
+\newcommand{\R}{\mathbb{R}} \R
+\def\x{y} \x
+\verb|x|
+\href{https://example.test}{link}
+\url{https://example.test}
+\mbox{box} \hbox{h}
+\rule{1em}{2pt}
+\raisebox{2pt}{x}
+\smash{x} \mathstrut \strut
+\limits x
+\sum\limits\limits_a
+\middle|
+\displaystyle\frac{a}{b} \quad \scriptscriptstyle x
+\tiny a \small b \normalsize c \large d \Large e \LARGE f \huge g \Huge h
+\rm a \bf b \it c \sf d \tt e \cal F
+\bigm| \Bigm| \biggm/ \Biggm\backslash
+\lvert x \rvert \lVert y \rVert
+\langle\!\langle x \rangle\!\rangle
+\dbinom{n}{k} \tbinom{n}{k}
+\genfrac{(}{)}{0pt}{}{a}{b}
+{a \over b} {n \choose k} {x \atop y}
+\pmod{n} \bmod m \mod k \pod{j}
+\overleftrightarrow{AB} \underleftarrow{C} \underrightarrow{D} \underleftrightarrow{E}
+\dddot{x} \ddddot{y}
+\sideset{_a^b}{_c^d}\sum
+\iint\limits_D \quad \oiint_S
+\thinspace \medspace \thickspace \negthinspace \negmedspace \negthickspace \enspace
+1{,}000{,}000
+x\,y\:z\;w\ v\quad u\qquad t
+\S \P \copyright \pounds \euro \yen \degree \checkmark \maltese
+\AA \aa \o \O \ss \ae \AE \oe \OE \l \L
+\'e \`a \^o \"u \~n \c{c}
+\underline{\text{under}} \overline{\text{over}}
+\substack{a \\ b}
+\begin{smallmatrix} a & b \\ c & d \end{smallmatrix}
+\begin{array}{|c|c|} \hline 1 & 2 \\ \hline 3 & 4 \\ \hline \end{array}
+\begin{alignat}{2} x &= 1 & y &= 2 \end{alignat}
+\begin{align*} a &= b \\ c &= d \end{align*}
+\begin{equation*} x \end{equation*}
+\begin{gather*} x \\ y \end{gather*}
+\begin{aligned} a &= b & c &= d \\ e &= f & g &= h \end{aligned}
+\begin{cases} a \\ b \\ c \end{cases}
+\begin{align} a &= b \intertext{and} c &= d \end{align}
+\ref{eq:one} \eqref{eq:two}
+\tag*{A} x

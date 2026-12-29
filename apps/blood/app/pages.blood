@@ -1,0 +1,108 @@
+/// The documents in the panes: what a press in one does, and what a frame drew of it.
+namespace mdow.pages
+
+/// How long the copy button says a block was copied.
+priv const COPIED: f64 = 2.0
+
+pub fn on(mut g: mdow.Shared, mut s: mdow.App, pane: u64, move m: reader.Msg, mut tx: mdow.Tx) needs { std.sys.Fs } {
+    match move m {
+        .Link(href) => s.open_link(mut g, pane, href, mut tx)
+        .CopyCode(id, code) => {
+            tx.copy_text(move code)
+            s.copied_code = .Some((id, tx.now + COPIED))
+            tx.wake_at(tx.now + COPIED)
+        }
+        .Details(id) => s.toggle_details(pane, id)
+        .Picture(row, index) => s.open_picture(reader.Zoomed { pane, row, index }, mut tx)
+        .Menu(code, at) => mdow.popups.reader(g, mut s, code, at)
+        .TryAgain => s.run(mut g, .ReloadPane(pane), mut tx)
+        .ConnectNotion => s.run(mut g, .ConnectNotion, mut tx)
+        .OpenInNotion => if s.document(pane) is .Some(d) && g.notion.page_id(d.path) is .Some(id) {
+            tx.open_url(notion.page_url(id))
+        }
+        // Taken and put back: `is .Some(d)` binds a copy, and what's done to it is lost.
+        .Diagram(l) => if s.place_of(pane) is .Some((ti, pi)) && s.tabs[ti].panes[pi].doc.take() is .Some(d) {
+            d.keep_diagram(move l)
+            s.tabs[ti].panes[pi].doc = .Some(move d)
+        }
+        .Tip(act) => s.tip(move act, mut tx)
+        .Rows(act) => if s.place_of(pane) is .Some((ti, pi)) {
+            let tip: Option<kit.TipAct> = if act is .Under { what, at, .. } { link_tip(s.tabs[ti].panes[pi].list, pane, what, at, tx.now) } else { .None }
+            s.tabs[ti].panes[pi].list.apply(act)
+            if move tip is .Some(tip) { s.tip(move tip, mut tx) }
+        }
+        .Selection(act) => {
+            if act is .Press { .. } { s.focus_pane(pane) }
+            s.selection.apply(pane, move act)
+        }
+    }
+}
+
+/// What the tip does as the pointer comes to a link, which shows where it goes, or leaves one.
+priv fn link_tip(list: kit.Rows, pane: u64, what: kit.Under, at: ui.Rect, now: f64) -> Option<kit.TipAct> {
+    let at_ns = (now * 1.0e9).to_u64()
+    if link_id(pane, what) is .Some(id) {
+        return .Some(.Show { id, anchor: at, text: list.link_to(what), keys: [], at_ns, focus: false })
+    }
+    .Some(.Hide { id: link_id(pane, list.pointed())?, at_ns })
+}
+
+/// What a tip knows link `what` by.
+priv fn link_id(pane: u64, what: kit.Under) -> Option<u64> {
+    let .Link(name, text, link) = what else { return .None }
+    .Some(ui.key("link-$pane-$name-$text-$link").bits)
+}
+
+/// What stands in a pane whose document couldn't be read: why, or how a Notion page is coming.
+/// `title` is the page's as it was when it was opened, which is the saved copy's own where the
+/// library has none.
+pub fn unreadable(g: mdow.Shared, d: reader.LoadedDoc, title: Option<str>, kind: data.files.ErrorKind, page: reader.Page, p: look.Palette, mut v: ui.View<reader.Msg>) {
+    let .Some(id) = g.notion.page_id(d.path) else { reader.error(kind, d.path, g.home, page, p, mut v); return }
+    let why: reader.Unread = match g.notion.reading(id) {
+        .Loading | .Done => .Loading
+        .Disconnected => .Disconnected
+        .Failed(why) => .Failed(why.clone())
+    }
+    let title = if g.notion.library().get(id) is .Some(e) && !e.title.is_empty() { e.title.clone() } else if title is .Some(t) { t.clone() } else { "Notion page" }
+    reader.unread(title, why, page, p, mut v)
+}
+
+/// Reads back what the last frame drew of each pane in front: the rows on screen, their heights,
+/// and where the selection's text is. Whether another frame is wanted.
+pub fn drawn(mut g: mdow.Shared, mut s: mdow.App, mut w: ui.Scene<mdow.Event>) -> bool needs { std.sys.Fs } {
+    let again = false
+    // A press takes a tip down as it starts; the message it sends comes with its end.
+    if !w.pressed().is_none() && s.tips.target != 0 && !s.tips.quiet {
+        s.tips.dismiss()
+        again = true
+    }
+    let ringed = if w.focus_visible() { w.focused() } else { ui.Id.none() }
+    if ringed != s.tab_drag.ringed {
+        s.tab_drag.ringed = ringed
+        again = true
+    }
+    if s.prefs.sidebar_open && mdow.sidebar.drawn(mut s, w) { again = true }
+    let ids: Vec<u64> = []
+    for p in s.tab().panes.view_of() { ids.push(p.id) }
+    for id in ids {
+        let rows: Option<doc.Range> = .None
+        let _ = s.pane_mut(id) { mut p =>
+            if p.list.after_draw(mut w) { again = true }
+            let seen = p.list.visible()
+            rows = .Some(doc.Range { start: seen.0, end: seen.1 })
+        }
+        if rows is .Some(r) && s.rows_visible(g, id, r) { again = true }
+    }
+    if mdow.companion_view.drawn(mut s, mut w) { again = true }
+    if mdow.frame.drawn(g, mut s) { again = true }
+    again
+}
+
+/// Hands the window the pictures made for it, and shows the frames of moving ones that are due.
+/// Whether anything changed.
+pub fn pictures(mut s: mdow.App, mut sh: ui.Window, now: u64, mut tx: mdow.Tx) -> bool needs { ui.WindowHost } {
+    let changed = s.media.upload(mut sh, now)
+    if s.companion_panel.broken.sync(mut sh) { changed = true }
+    if s.media.due(now) is .Some(due) { tx.wake_at(due.to_f64() / 1.0e9) }
+    changed
+}

@@ -1,0 +1,40 @@
+# Pixels
+
+How near a screen at rest is to the Rust app's. What moves is in [`MOTION.md`](MOTION.md), how it's drawn in
+[`pkg/ui/PATCHES.md`](../pkg/ui/PATCHES.md) under "Pixels as Rune draws them".
+
+## How to run
+
+```sh
+tools/build.sh --dev -o bin/mdow
+for k in 1 1.25 1.5 2; do                                  # pixels to a point
+  tools/refs.sh --ref ~/.cache/mdow-blood-parity/ref-$k --scale $k     # once, with the Rust app
+  python3 -I tools/parity.py --all --jobs 4 --ref ~/.cache/mdow-blood-parity/ref-$k --out ~/.cache/mdow-blood-parity/out-$k
+done
+```
+
+The scenes are in `scenes.txt`: 253 pictures, light and dark. `off` is the share of a picture's pixels that differ by more
+than 8 of 255 in any colour (`--threshold`). `--out` has each picture and `summary.json`.
+
+## Results
+
+| Pixels to a point | Mean off | Worst | Which |
+|---|---|---|---|
+| 1 | 0.029% | 0.076% | `companion-demo`, light |
+| 1.25 | 0.030% | 0.078% | `search`, light |
+| 1.5 | 0.022% | 0.071% | `diagrams-1`, dark |
+| 2 | 0.015% | 0.051% | `page-3`, light |
+
+No picture is over 0.1% at any of them.
+
+## What still differs
+
+By how much of it there is:
+
+- Icons. Rust draws each of an icon's shapes by one of several rules of Skia's, and Blood fills them all by one: the area
+  of the shape, its lines ending on quarters of a pixel above 18 pixels. Only edge pixels differ.
+- Inline code in the companion is 0.1% too wide.
+- A few labels in the Mermaid diagrams and the count in the find bar, by a fraction of a pixel across.
+
+Letters are drawn from the same fonts by FreeType here and by Rune's own code there, so another version of FreeType can
+change these numbers. They're from Linux. The Mac's build mixes colours in linear light and hasn't been compared.

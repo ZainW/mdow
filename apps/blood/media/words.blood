@@ -1,0 +1,595 @@
+/// Words in an SVG, which Blood's `svg` doesn't draw: before a drawing is rendered each `<text>`
+/// in it becomes a `<path>` of its letters' outlines, which is what resvg does with them in the
+/// Rust app. It's enough for badges and labels: one line a `<text>`, set from its `x` and `y`,
+/// in the first of its families there is a font for. Kerning, ligatures, text on a path and
+/// `<tspan>`s placed on their own are not done.
+namespace media
+
+/// A point of a font's design moved to the drawing: `x' = a·x + c·y + e`, `y' = b·x + d·y + f`.
+@derive(Copy)
+priv struct Affine { a: f32, b: f32, c: f32, d: f32, e: f32, f: f32 }
+
+priv fn Affine.then(outer: Affine, m: Affine) -> Affine {
+    Affine {
+        a: outer.a * m.a + outer.c * m.b, b: outer.b * m.a + outer.d * m.b
+        c: outer.a * m.c + outer.c * m.d, d: outer.b * m.c + outer.d * m.d
+        e: outer.a * m.e + outer.c * m.f + outer.e, f: outer.b * m.e + outer.d * m.f + outer.f
+    }
+}
+
+priv fn put(mut d: str, m: Affine, x: f32, y: f32) {
+    d.push(std.text.fmt_f32_fixed(m.a * x + m.c * y + m.e, 2))
+    d.push(" ")
+    d.push(std.text.fmt_f32_fixed(m.b * x + m.d * y + m.f, 2))
+}
+
+/// A font file open for its outlines.
+priv struct Face {
+    font: media.tex.MathFont
+    /// Where `loca` and `glyf` are when its outlines are TrueType's; a CFF font's are `font`'s.
+    loca: u64 = 0
+    glyf: u64 = 0
+    glyf_len: u64 = 0
+    /// `loca` counts in 32 bits rather than in halves of 16.
+    long: bool = false
+    hmtx: u64 = 0
+    /// How many glyphs have an advance of their own.
+    counted: u64 = 0
+}
+
+priv fn sfnt_table(data: [u8], tag: [u8]) -> Option<(u64, u64)> {
+    if data.len() < 12 { return .None }
+    for i in 0..be16_at(data, 4) {
+        let e = 12 + i * 16
+        if e + 16 > data.len() { return .None }
+        if std.bytes.eq(data[e..e + 4], tag) {
+            let (from, long) = (be32_at(data, e + 8), be32_at(data, e + 12))
+            if from + long > data.len() { return .None }
+            return .Some((from, long))
+        }
+    }
+    .None
+}
+
+priv fn Face.open(move bytes: Vec<u8>) -> Option<Face> {
+    let opened: Option<media.tex.MathFont> = try media.tex.MathFont.from_bytes(move bytes)
+    let face = Face { font: opened? }
+    let data = face.font.bytes()
+    let head = sfnt_table(data, b"head")?
+    let hhea = sfnt_table(data, b"hhea")?
+    let hmtx = sfnt_table(data, b"hmtx")?
+    if head.1 < 54 || hhea.1 < 36 { return .None }
+    face.long = be16_at(data, head.0 + 50) != 0
+    face.counted = be16_at(data, hhea.0 + 34)
+    face.hmtx = hmtx.0
+    if face.counted == 0 || hmtx.1 < face.counted * 4 { return .None }
+    if sfnt_table(data, b"loca") is .Some(loca) && sfnt_table(data, b"glyf") is .Some(glyf) {
+        face.loca = loca.0
+        face.glyf = glyf.0
+        face.glyf_len = glyf.1
+    }
+    .Some(face)
+}
+
+/// How far glyph `gid` moves the pen, in the font's units.
+priv fn Face.advance(face: Face, gid: u64) -> f32 {
+    be16_at(face.font.bytes(), face.hmtx + std.num.min(gid, face.counted - 1) * 4).to_f32()
+}
+
+priv fn signed16(v: u64) -> f32 { if v >= 0x8000 { v.to_f32() - 65536.0 } else { v.to_f32() } }
+
+priv fn signed8(v: u8) -> f32 { if v >= 0x80 { v.to_f32() - 256.0 } else { v.to_f32() } }
+
+/// A point of a TrueType outline, on the curve or steering it.
+@derive(Copy)
+priv struct Dot { x: f32, y: f32, on: bool }
+
+/// Adds glyph `gid`'s outline to the path `d`, moved by `m`.
+priv fn Face.trace(face: Face, gid: u64, m: Affine, mut d: str, depth: u64) {
+    if face.glyf_len == 0 {
+        let made = face.font.outline(gid.to_u16())
+        for cmd in made.0 {
+            match cmd {
+                .Move { x, y } => {
+                    d.push("M")
+                    put(mut d, m, x.to_f32(), y.to_f32())
+                }
+                .Line { x, y } => {
+                    d.push("L")
+                    put(mut d, m, x.to_f32(), y.to_f32())
+                }
+                .Quad { cx, cy, x, y } => {
+                    d.push("Q")
+                    put(mut d, m, cx.to_f32(), cy.to_f32())
+                    d.push(" ")
+                    put(mut d, m, x.to_f32(), y.to_f32())
+                }
+                .Curve { ax, ay, bx, by, x, y } => {
+                    d.push("C")
+                    put(mut d, m, ax.to_f32(), ay.to_f32())
+                    d.push(" ")
+                    put(mut d, m, bx.to_f32(), by.to_f32())
+                    d.push(" ")
+                    put(mut d, m, x.to_f32(), y.to_f32())
+                }
+                .Close => d.push("Z")
+            }
+        }
+        return
+    }
+    let data = face.font.bytes()
+    let step: u64 = if face.long { 4 } else { 2 }
+    if face.loca + (gid + 2) * step > data.len() { return }
+    let from = if face.long { be32_at(data, face.loca + gid * 4) } else { be16_at(data, face.loca + gid * 2) * 2 }
+    let to = if face.long { be32_at(data, face.loca + gid * 4 + 4) } else { be16_at(data, face.loca + gid * 2 + 2) * 2 }
+    if to > face.glyf_len || from + 10 > to { return }
+    let start = face.glyf + from
+    let end = face.glyf + to
+    let contours = be16_at(data, start)
+    if contours >= 0x8000 {
+        if depth < 8 { face.compose(start + 10, end, m, mut d, depth) }
+        return
+    }
+    let p = start + 10
+    if p + contours * 2 + 2 > end || contours == 0 { return }
+    let count = be16_at(data, p + (contours - 1) * 2) + 1
+    let ends = p
+    p += contours * 2
+    p += 2 + be16_at(data, p)
+    let flags: Vec<u8> = []
+    while flags.len() < count {
+        if p >= end { return }
+        let flag = data[p]
+        p += 1
+        flags.push(flag)
+        if flag & 8 != 0 {
+            if p >= end { return }
+            for _ in 0..data[p].to_u64() { if flags.len() < count { flags.push(flag) } }
+            p += 1
+        }
+    }
+    let dots: Vec<Dot> = []
+    let x: f32 = 0.0
+    for flag in flags {
+        if flag & 2 != 0 {
+            if p >= end { return }
+            x += if flag & 16 != 0 { data[p].to_f32() } else { 0.0 - data[p].to_f32() }
+            p += 1
+        } else if flag & 16 == 0 {
+            if p + 2 > end { return }
+            x += signed16(be16_at(data, p))
+            p += 2
+        }
+        dots.push(Dot { x, y: 0.0, on: flag & 1 != 0 })
+    }
+    let y: f32 = 0.0
+    for i in 0..count {
+        let flag = flags[i]
+        if flag & 4 != 0 {
+            if p >= end { return }
+            y += if flag & 32 != 0 { data[p].to_f32() } else { 0.0 - data[p].to_f32() }
+            p += 1
+        } else if flag & 32 == 0 {
+            if p + 2 > end { return }
+            y += signed16(be16_at(data, p))
+            p += 2
+        }
+        dots[i].y = y
+    }
+    let first: u64 = 0
+    for c in 0..contours {
+        let last = be16_at(data, ends + c * 2)
+        if last < first || last >= count { return }
+        ring(mut d, m, dots[first..last + 1])
+        first = last + 1
+    }
+}
+
+/// One closed contour: lines between points on the curve, and a curve round each one off it, two
+/// of those in a row meeting halfway between them.
+priv fn ring(mut d: str, m: Affine, dots: [Dot]) {
+    let n = dots.len()
+    if n < 2 { return }
+    let lead: u64 = n
+    for i in 0..n { if dots[i].on && lead == n { lead = i } }
+    let pts: Vec<Dot> = []
+    if lead == n {
+        pts.push(Dot { x: (dots[0].x + dots[n - 1].x) / 2.0, y: (dots[0].y + dots[n - 1].y) / 2.0, on: true })
+        lead = 0
+    }
+    for i in 0..n { pts.push(dots[(lead + i) % n]) }
+    d.push("M")
+    put(mut d, m, pts[0].x, pts[0].y)
+    let i: u64 = 1
+    while i < pts.len() {
+        if pts[i].on {
+            d.push("L")
+            put(mut d, m, pts[i].x, pts[i].y)
+            i += 1
+            continue
+        }
+        let next = if i + 1 < pts.len() { pts[i + 1] } else { pts[0] }
+        d.push("Q")
+        put(mut d, m, pts[i].x, pts[i].y)
+        d.push(" ")
+        if next.on {
+            put(mut d, m, next.x, next.y)
+            i += 2
+        } else {
+            put(mut d, m, (pts[i].x + next.x) / 2.0, (pts[i].y + next.y) / 2.0)
+            i += 1
+        }
+    }
+    d.push("Z")
+}
+
+/// A glyph made of others, each moved and perhaps stretched.
+priv fn Face.compose(face: Face, from: u64, end: u64, m: Affine, mut d: str, depth: u64) {
+    let data = face.font.bytes()
+    let p = from
+    loop {
+        if p + 4 > end { return }
+        let flags = be16_at(data, p)
+        let part = be16_at(data, p + 2)
+        p += 4
+        let own = Affine { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: 0.0, f: 0.0 }
+        if flags & 1 != 0 {
+            if p + 4 > end { return }
+            if flags & 2 != 0 {
+                own.e = signed16(be16_at(data, p))
+                own.f = signed16(be16_at(data, p + 2))
+            }
+            p += 4
+        } else {
+            if p + 2 > end { return }
+            if flags & 2 != 0 {
+                own.e = signed8(data[p])
+                own.f = signed8(data[p + 1])
+            }
+            p += 2
+        }
+        if flags & 8 != 0 {
+            if p + 2 > end { return }
+            own.a = signed16(be16_at(data, p)) / 16384.0
+            own.d = own.a
+            p += 2
+        } else if flags & 0x40 != 0 {
+            if p + 4 > end { return }
+            own.a = signed16(be16_at(data, p)) / 16384.0
+            own.d = signed16(be16_at(data, p + 2)) / 16384.0
+            p += 4
+        } else if flags & 0x80 != 0 {
+            if p + 8 > end { return }
+            own.a = signed16(be16_at(data, p)) / 16384.0
+            own.b = signed16(be16_at(data, p + 2)) / 16384.0
+            own.c = signed16(be16_at(data, p + 4)) / 16384.0
+            own.d = signed16(be16_at(data, p + 6)) / 16384.0
+            p += 8
+        }
+        face.trace(part, m.then(own), mut d, depth + 1)
+        if flags & 0x20 == 0 { return }
+    }
+}
+
+// MARK: Fonts
+
+/// How words are set: what a `<text>` takes from the elements round it.
+priv struct Type {
+    /// The app's own UI family where none is asked for, as the Rust app tells usvg.
+    family: str = "Inter Variable"
+    size: f32 = 12.0
+    weight: u32 = 400
+    /// 0 from the start, 1 about the middle, 2 to the end.
+    anchor: u8 = 0
+}
+
+/// The folders fonts are kept in: the app's own, then the computer's.
+priv fn app_fonts() -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+    let exe = data.paths.program()
+    let bin = std.path.parent(exe) ?? "."
+    [std.path.join(bin, "assets/fonts"), std.path.join(bin, "../kit/assets/fonts"), "kit/assets/fonts", "apps/blood/kit/assets/fonts"]
+}
+
+/// A family's name as files are matched to it: lower case, without spaces, quotes or hyphens.
+priv fn plain(name: str) -> str {
+    let out = ""
+    for c in name.chars() {
+        if c == ' ' || c == '-' || c == '_' || c == '\'' || c == '"' || c == '\t' { continue }
+        out.push_scalar(if c >= 'A' && c <= 'Z' { c + 32 } else { c })
+    }
+    out
+}
+
+/// A downloaded font's file name need not be its family. Touch just the
+/// directory and name and weight tables until a drawing needs the outlines.
+priv fn named_font(path: str, family: str, bold: bool) -> bool needs { std.sys.Fs } {
+    let map = std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(path)) catch { std.sys.IoError { .. } => return false }
+    defer { let _ = try map.close() }
+    let bytes = map.view_of()
+    if sfnt_table(bytes, b"OS/2") is .Some((off, size)) && size >= 6 {
+        if (be16_at(bytes, off + 4) >= 600) != bold { return false }
+    } else if bold { return false }
+    let .Some((off, size)) = sfnt_table(bytes, b"name") else { return false }
+    if size < 6 { return false }
+    let strings = off + be16_at(bytes, off + 4)
+    for i in 0..be16_at(bytes, off + 2) {
+        let rec = off + 6 + i * 12
+        if rec + 12 > off + size { return false }
+        let id = be16_at(bytes, rec + 6)
+        let platform = be16_at(bytes, rec)
+        if (id != 1 && id != 16) || (platform != 0 && platform != 3) { continue }
+        let n = be16_at(bytes, rec + 8)
+        let from = strings + be16_at(bytes, rec + 10)
+        if from + n > off + size || n % 2 != 0 { continue }
+        let name = ""
+        for j in 0..n / 2 {
+            let cp = be16_at(bytes, from + 2 * j)
+            if cp >= 0xd800 && cp <= 0xdfff { break }
+            name.push_scalar(cp.to_u32())
+        }
+        if plain(name) == family { return true }
+    }
+    false
+}
+
+priv fn find_font(dir: str, family: str, bold: bool, depth: u64, inspect: bool) -> Option<str> needs { std.sys.Fs } {
+    let listed: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(dir)
+    let entries = listed?
+    for e in entries {
+        if e.kind is .Dir { continue }
+        let name = plain(e.name)
+        if !(name.ends_with(".ttf") || name.ends_with(".otf")) { continue }
+        let stem = name[..name.len() - 4]
+        let fits = if bold { stem == "${family}bold" || stem == "${family}700" } else { stem == family || stem == "${family}regular" || stem == "${family}400" }
+        if fits || inspect && named_font(std.path.join(dir, e.name), family, bold) { return .Some(std.path.join(dir, e.name)) }
+    }
+    if depth >= 12 { return .None }
+    for e in entries {
+        if e.kind is .Dir && find_font(std.path.join(dir, e.name), family, bold, depth + 1, inspect) is .Some(found) { return .Some(found) }
+    }
+    .None
+}
+
+/// The weight in `have` nearest `weight`.
+priv fn nearest(weight: u32, have: [u32]) -> u32 {
+    let best = have[0]
+    for w in have {
+        let (far, near) = (if best > weight { best - weight } else { weight - best }, if w > weight { w - weight } else { weight - w })
+        if near < far { best = w }
+    }
+    best
+}
+
+/// The app's own font file for `family`, which the Rust app adds to the computer's under these
+/// names: Inter Variable in four weights, Geist Mono in three, and Charter.
+priv fn own_font(family: str, weight: u32) -> Option<str> {
+    if family == "intervariable" { return .Some("Inter-${nearest(weight, [400, 500, 600, 700])}.ttf") }
+    if family == "geistmono" { return .Some("GeistMono-${nearest(weight, [400, 500, 700])}.ttf") }
+    if family == "charter" { return .Some("Charter-Regular.ttf") }
+    .None
+}
+
+/// The font for the first of `families` there is one for, as resvg's font database chooses in the
+/// Rust app: `sans-serif` is Inter Variable and `monospace` Geist Mono, the app's own, and any
+/// other name is looked for among the computer's fonts. After them all
+/// comes `serif`, which is Times New Roman. None when there is no font for any, and then the
+/// words aren't drawn, as they aren't there.
+priv fn face_for(families: str, weight: u32) -> Option<Face> needs { std.sys.Fs, std.sys.Env } {
+    let system: Vec<str> = if std.os.macos() { ["/System/Library/Fonts", "/Library/Fonts"] } else { ["/usr/share/fonts", "/usr/local/share/fonts"] }
+    let data = std.sys.Env.var("XDG_DATA_HOME") ?? ""
+    if data.starts_with("/") { system.push(std.path.join(data, "fonts")) }
+    let home = std.sys.Env.var("HOME") ?? ""
+    if !home.is_empty() {
+        if std.os.macos() { system.push(std.path.join(home, "Library/Fonts")) }
+        system.push(std.path.join(home, ".local/share/fonts"))
+        system.push(std.path.join(home, ".fonts"))
+    }
+    let names: Vec<str> = [plain(part) for part in families.split(",")]
+    names.push("serif")
+    for name in names {
+        let wanted = if name == "sansserif" { "intervariable" } else if name == "monospace" { "geistmono" } else if name == "serif" { "timesnewroman" } else { name.clone() }
+        if wanted.is_empty() { continue }
+        let found: Option<str> = .None
+        if own_font(wanted, weight) is .Some(file) {
+            for dir in app_fonts() {
+                let path = std.path.join(dir, file)
+                if found is .None && (std.sys.Fs.exists(path) ?? false) { found = .Some(path) }
+            }
+        }
+        let bold = weight >= 600
+        for i in 0..system.len() { if found is .None { found = find_font(system[i], wanted, bold, 0, i >= 2) } }
+        // A family with no bold of its own is drawn in what it has.
+        if bold { for i in 0..system.len() { if found is .None { found = find_font(system[i], wanted, false, 0, i >= 2) } } }
+        let .Some(path) = found else { continue }
+        let read: Option<Vec<u8>> = try std.sys.Fs.read(path)
+        if read is .Some(bytes) && Face.open(move bytes) is .Some(face) { return .Some(face) }
+    }
+    .None
+}
+
+// MARK: The drawing
+
+/// The first number in `s`, as a length in the drawing's own units.
+priv fn number(s: str) -> Option<f32> {
+    let from: u64 = 0
+    while from < s.len() && (s.byte(from) == ' ' || s.byte(from) == ',') { from += 1 }
+    let to = from
+    while to < s.len() && ((s.byte(to) >= '0' && s.byte(to) <= '9') || s.byte(to) == '.' || s.byte(to) == '-' || s.byte(to) == '+' || s.byte(to) == 'e') { to += 1 }
+    if to == from { return .None }
+    let parsed: Option<f64> = try std.num.parse_f64(s[from..to])
+    .Some(parsed?.to_f32())
+}
+
+/// Takes `name: value` into `t` when it's one of the four things words are set by.
+priv fn Type.take(mut t: Type, name: str, value: str) {
+    let v = doc.trim(value)
+    if name == "font-family" {
+        t.family = "${v}"
+    } else if name == "font-size" {
+        if number(v) is .Some(n) && n > 0.0 { t.size = n }
+    } else if name == "font-weight" {
+        t.weight = if v == "bold" || v == "bolder" { 700u32 } else if v == "normal" { 400u32 } else if v == "lighter" { 300u32 } else { (number(v) ?? 400.0).max(1.0).min(1000.0).to_u32() }
+    } else if name == "text-anchor" {
+        t.anchor = if v == "middle" { 1u8 } else if v == "end" { 2u8 } else { 0u8 }
+    }
+}
+
+/// How words are set inside the element `token` opens, given how they are round it.
+priv fn Type.inside(t: Type, token: xml.Token, buf: [u8]) -> Type {
+    let own = Type { family: t.family.clone(), size: t.size, weight: t.weight, anchor: t.anchor }
+    for name in ["font-family", "font-size", "font-weight", "text-anchor"] {
+        if token.attr(buf, name) is .Some(a) { own.take(name, a.value(buf)) }
+    }
+    if token.attr(buf, "style") is .Some(a) {
+        for rule in a.value(buf).split(";") {
+            let colon: Option<u64> = try rule.find(":")
+            if colon is .Some(at) { own.take(doc.trim(rule[..at]), rule[at + 1..]) }
+        }
+    }
+    own
+}
+
+/// A `<text>` being read: where it starts, what it's set in, and its words so far.
+priv struct Words {
+    start: u64
+    ty: Type
+    x: f32
+    y: f32
+    length: Option<f32>
+    stretch: bool
+    /// Its own attributes that a path takes too, as they're written.
+    kept: str
+    said: str = ""
+    depth: u64 = 0
+}
+
+/// The path that draws `w`'s words; nothing when there is no font for them.
+priv fn Words.path(w: Words) -> str needs { std.sys.Fs, std.sys.Env } {
+    // Words run together as XML's default has it: line ends go, and spaces close up.
+    let line = ""
+    let gap = false
+    for c in w.said.chars() {
+        if c == '\n' || c == '\r' { continue }
+        if c == ' ' || c == '\t' {
+            gap = !line.is_empty()
+            continue
+        }
+        if gap { line.push(" ") }
+        gap = false
+        line.push_scalar(c)
+    }
+    if line.is_empty() { return "" }
+    let .Some(face) = face_for(w.ty.family, w.ty.weight) else { return "" }
+    let scale = w.ty.size / face.font.units_per_em().to_f32()
+    let glyphs: Vec<u64> = []
+    let natural: f32 = 0.0
+    for c in line.chars() {
+        let gid = (face.font.glyph_index(c) ?? 0).to_u64()
+        glyphs.push(gid)
+        natural += face.advance(gid) * scale
+    }
+    let wide = natural
+    let spread: f32 = 0.0
+    let squeeze: f32 = 1.0
+    // As resvg fits words to a length: the difference shared among the gaps between letters, or
+    // the whole line made narrower or wider, letters and all.
+    if w.length is .Some(l) && natural > 0.0 {
+        if w.stretch {
+            if l / natural >= 0.001 {
+                squeeze = l / natural
+                wide = l
+            }
+        } else if glyphs.len() > 1 {
+            spread = (l - natural) / (glyphs.len() - 1).to_f32()
+            wide = l
+        }
+    }
+    let pen = w.x - (if w.ty.anchor == 1 { wide / 2.0 } else if w.ty.anchor == 2 { wide } else { 0.0 })
+    let d = ""
+    for gid in glyphs {
+        face.trace(gid, Affine { a: scale * squeeze, b: 0.0, c: 0.0, d: 0.0 - scale, e: pen, f: w.y }, mut d, 0)
+        pen += face.advance(gid) * scale * squeeze + spread
+    }
+    if d.is_empty() { return "" }
+    "<path${w.kept} d=\"${d}\"/>"
+}
+
+/// `data` with each `<text>` made a `<path>` of its letters; `data` as it is when it has none, or
+/// isn't XML.
+priv fn lettered(data: [u8]) -> Vec<u8> needs { std.sys.Fs, std.sys.Env } {
+    let same: Vec<u8> = []
+    same.push_bytes(data)
+    if std.bytes.find(data, 0, data.len(), b"<text") >= data.len() { return same }
+    let scanner = xml.Scanner.new()
+    scanner.push(data)
+    scanner.finish()
+    let out: Vec<u8> = []
+    let done: u64 = 0
+    let open: Vec<Type> = [Type {}]
+    let words: Option<Words> = .None
+    loop {
+        let next: Option<xml.Step> = try scanner.next()
+        let .Some(step) = next else { return same }
+        let token = match step {
+            .Token { token } => token
+            .Eof => break
+            .NeedMore => continue
+        }
+        let buf = scanner.buffer()
+        if words is .Some(_) {
+            let .Some(w) = std.mem.replace(mut words, .None) else { continue }
+            match token.kind {
+                .Text => {
+                    w.said.push(xml.decode(token.content(buf)))
+                    words = .Some(move w)
+                }
+                .Cdata => {
+                    w.said.push(std.text.from_utf8_lossy(token.content(buf)))
+                    words = .Some(move w)
+                }
+                .StartTag => {
+                    w.depth += 1
+                    words = .Some(move w)
+                }
+                .EndTag => {
+                    if w.depth > 0 {
+                        w.depth -= 1
+                        words = .Some(move w)
+                    } else {
+                        out.push_bytes(data[done..w.start])
+                        out.push_bytes(w.path())
+                        done = token.end
+                    }
+                }
+                _ => words = .Some(move w)
+            }
+            continue
+        }
+        match token.kind {
+            .StartTag => {
+                let ty = open[open.len() - 1].inside(token, buf)
+                if token.named(buf, "text") {
+                    let kept = ""
+                    let attrs = token.attrs(buf)
+                    while attrs.next(buf) is .Some(a) {
+                        let name = std.text.from_utf8_lossy(a.qualified(buf))
+                        if name == "x" || name == "y" || name == "dx" || name == "dy" || name == "rotate" || name == "textLength" || name == "lengthAdjust" || name == "d" { continue }
+                        kept.push(" ")
+                        kept.push(std.text.from_utf8_lossy(buf[a.name_start..a.value_end + 1]))
+                    }
+                    let x = if token.attr(buf, "x") is .Some(a) { number(a.value(buf)) ?? 0.0 } else { 0.0 }
+                    let y = if token.attr(buf, "y") is .Some(a) { number(a.value(buf)) ?? 0.0 } else { 0.0 }
+                    let length: Option<f32> = if token.attr(buf, "textLength") is .Some(a) { number(a.value(buf)) } else { .None }
+                    let stretch = token.attr(buf, "lengthAdjust") is .Some(a) && a.value(buf) == "spacingAndGlyphs"
+                    words = .Some(Words { start: token.start, ty: move ty, x, y, length: if (length ?? -1.0) < 0.0 { .None } else { length }, stretch, kept })
+                } else {
+                    open.push(move ty)
+                }
+            }
+            .EndTag => { if open.len() > 1 { let _ = open.try_pop() } }
+            _ => {}
+        }
+    }
+    out.push_bytes(data[done..])
+    out
+}

@@ -1,0 +1,222 @@
+namespace doc
+
+priv struct Span {
+    priv tag: str = ""
+    priv href: Option<str> = .None
+    priv children: Vec<Inline> = []
+    priv html: bool = false
+}
+
+priv struct Line {
+    priv stack: Vec<Span> = []
+    priv current: Span = Span {}
+    priv pending: str = ""
+    priv overflow: u64 = 0
+}
+
+priv fn flush_text(mut line: Line) {
+    if !line.pending.is_empty() {
+        add(mut line.current.children, .Text(std.mem.take(mut line.pending)))
+    }
+}
+
+priv fn open_span(mut line: Line, move span: Span) {
+    if line.stack.len() >= MAX_INLINE_NESTING {
+        line.overflow += 1
+        return
+    }
+    flush_text(mut line)
+    let parent = std.mem.replace(mut line.current, move span)
+    line.stack.push(move parent)
+}
+
+/// Adds `x` to `xs`, which has room for no more than the first until there is a second: a list
+/// grows four at a time at least, and a document keeps thousands of one.
+fn add<T>(mut xs: Vec<T>, move x: T) {
+    if xs.is_empty() { xs = Vec.with_capacity(1) }
+    xs.push(move x)
+}
+
+/// `xs`, which `add` filled, in no more room than it takes.
+fn snug<T>(move xs: Vec<T>) -> Vec<T> {
+    let n = xs.len()
+    if n < 2 || (n >= 4 && n & (n - 1) == 0) { return xs }
+    let out: Vec<T> = Vec.with_capacity(n)
+    // `append_move` would take the room over as well.
+    for x in move xs { out.push(move x) }
+    out
+}
+
+priv fn close_span(mut line: Line, base: str) {
+    flush_text(mut line)
+    let parent = line.stack.pop() ?? Span {}
+    let span = std.mem.replace(mut line.current, move parent)
+    let xs = snug(std.mem.take(mut span.children))
+    let node: Inline = match span.tag {
+        "b" | "strong" => .Strong(xs)
+        "i" | "em" | "cite" | "var" | "dfn" => .Emph(xs)
+        "s" | "del" | "strike" => .Strike(xs)
+        "u" | "ins" => .Underline(xs)
+        "mark" => .Mark(xs)
+        "sub" => .Sub(xs)
+        "sup" => .Sup(xs)
+        "code" | "kbd" | "samp" | "tt" => .Code(inline_text(xs))
+        "a" => {
+            if span.href.is_none() {
+                line.current.children.append_move(move xs)
+                return
+            }
+            .Link { url: span.href ?? "", children: xs }
+        }
+        "img" => .Image { src: resolve_image(span.href ?? "", base), alt: inline_text(xs) }
+        _ => {
+            line.current.children.append_move(move xs)
+            return
+        }
+    }
+    add(mut line.current.children, move node)
+}
+
+priv fn end_span(mut line: Line, base: str) {
+    if line.overflow > 0 {
+        line.overflow -= 1
+        return
+    }
+    while line.current.html { discard_span(mut line) }
+    if !line.stack.is_empty() { close_span(mut line, base) }
+}
+
+priv fn discard_span(mut line: Line) {
+    flush_text(mut line)
+    let parent = line.stack.pop() ?? Span {}
+    let child = std.mem.replace(mut line.current, move parent)
+    line.current.children.append_move(move child.children)
+}
+
+priv fn inline_html(mut line: Line, tag: str, base: str) {
+    if tag.starts_with("<!--") { return }
+    let name = doc.html.name_of(tag)
+    if tag.starts_with("</") {
+        let pos = line.stack.len()
+        if !line.current.html { return }
+        if line.current.tag != name {
+            while pos > 0 {
+                pos -= 1
+                if !line.stack[pos].html { return }
+                if line.stack[pos].tag == name { break }
+            }
+        }
+        while line.stack.len() >= pos && !line.stack.is_empty() { close_span(mut line, base) }
+    } else if name == "br" {
+        add(mut line.current.children, .Break)
+    } else if name == "img" {
+        let src = resolve_image(doc.html.attr(tag, "src") ?? "", base)
+        add(mut line.current.children, .Image { src, alt: doc.html.attr(tag, "alt") ?? "" })
+    } else if !tag.ends_with("/>") && !name.is_empty() && name != "wbr" && name != "hr"
+        && line.stack.len() + 1 < MAX_INLINE_NESTING {
+        let href = if name == "a" { doc.html.attr(tag, "href") } else { Option<str>.None }
+        open_span(mut line, Span { tag: name, html: true, href })
+    }
+}
+
+priv fn footnote_ref(mut line: Line, t: str, mut notes: Notes) {
+    let name = md.casefold(t[2..t.len() - 1].clone())
+    let number = notes.numbers.get(name) ?? 0
+    if number == 0 {
+        notes.order.push(name.clone())
+        number = notes.order.len()
+        notes.numbers.insert(move name, number)
+    }
+    flush_text(mut line)
+    add(mut line.current.children, .FootnoteRef("$number"))
+}
+
+priv fn inline_event(mut line: Line, ev: md.Inline, base: str, mut notes: Notes) {
+    if line.stack.len() >= MAX_INLINE_NESTING {
+        match ev {
+            .Text(t) | .Code(t) | .Math(t) | .Autolink { text: t, .. } => line.pending.push(std.text.from_utf8_lossy(t))
+            .Break(_) => line.pending.push(" ")
+            .Open(_) | .Link { .. } | .Image { .. } => { line.overflow += 1 }
+            .Close(_) | .EndLink | .EndImage => end_span(mut line, base)
+            _ => ()
+        }
+        return
+    }
+    if ev is .Text(t) {
+        line.pending.push(std.text.from_utf8_lossy(t))
+        return
+    }
+    if ev is .Footnote(t) {
+        footnote_ref(mut line, std.text.from_utf8_lossy(t), mut notes)
+        return
+    }
+    flush_text(mut line)
+    match ev {
+        .Text(_) | .Footnote(_) => ()
+        .Open(kind) => {
+            let tag = match kind { .Strong => "b", .Em => "i", .Del => "s" }
+            open_span(mut line, Span { tag })
+        }
+        .Link { dest, .. } | .Image { dest, .. } => {
+            let tag = if ev is .Image { .. } { "img" } else { "a" }
+            open_span(mut line, Span { tag, href: .Some(std.text.from_utf8_lossy(dest).trim()) })
+        }
+        .Close(_) | .EndLink | .EndImage => end_span(mut line, base)
+        .Break(.Soft) => add(mut line.current.children, .Text(" "))
+        .Break(.Hard) => add(mut line.current.children, .Break)
+        .Code(t) => add(mut line.current.children, .Code(std.text.from_utf8_lossy(t)))
+        .Math(t) => add(mut line.current.children, .Math(std.text.from_utf8_lossy(t)))
+        .Html(t) => inline_html(mut line, std.text.from_utf8_lossy(t), base)
+        .Autolink { text, kind, .. } => {
+            let t = std.text.from_utf8_lossy(text)
+            let url = match kind { .Email => "mailto:$t", .Www => "http://$t", _ => t.clone() }
+            add(mut line.current.children, .Link { url, children: [.Text(t)] })
+        }
+    }
+}
+
+priv fn inlines(mut sc: md.Inlines, s: [u8], cell: bool, mut ctx: Ctx) -> Vec<Inline> {
+    let line = Line {}
+    if cell {
+        sc.parse_cell(s) { ev => inline_event(mut line, ev, ctx.base, mut ctx.notes) }
+    } else {
+        sc.parse(s) { ev => inline_event(mut line, ev, ctx.base, mut ctx.notes) }
+    }
+    flush_text(mut line)
+    while !line.stack.is_empty() { discard_span(mut line) }
+    snug(line.current.children)
+}
+
+priv fn blank(i: Inline) -> bool {
+    i is .Break || (i is .Text(t) && trim(t).is_empty())
+}
+
+priv fn image_of(i: Inline) -> Option<Image> {
+    if i is .Image { src, alt } { return .Some(Image { src: src.clone(), alt: alt.clone() }) }
+    if i is .Link { url, children } {
+        let result: Option<Image> = .None
+        for child in children {
+            if blank(child) { continue }
+            if result.is_some() { return .None }
+            let .Image { src, alt } = child else { return .None }
+            result = .Some(Image { src: src.clone(), alt: alt.clone(), link: .Some(url.clone()) })
+        }
+        return result
+    }
+    .None
+}
+
+priv fn paragraph_blocks(move xs: Vec<Inline>, mut out: Vec<Block>) {
+    if xs.len() == 1 && xs[0] is .Math(tex) && tex.contains("\n") {
+        add(mut out, .Math(tex.clone()))
+        return
+    }
+    let images: Vec<Image> = []
+    let para = for x in xs {
+        if blank(x) { continue }
+        let .Some(img) = image_of(x) else { break true }
+        images.push(move img)
+    } else { false }
+    if para { add(mut out, .Paragraph(xs)) }
+    else if !images.is_empty() { add(mut out, .Images(images)) }
+}

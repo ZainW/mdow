@@ -1,0 +1,281 @@
+/// `Feel`: what a window that opts in does differently, that it can be interrupted anywhere, and that it stops drawing.
+namespace ui.feel_tests
+
+const MS: u64 = 1_000_000u64
+const FRAME: u64 = 16_666_667u64
+const ALL: ui.Feel = ui.Feel { leads: true, together: true, still_secs: 0.18, lift_secs: 0.1, press_follows: true }
+
+@derive(Eq, Show, Copy)
+enum Msg { Toggle, Click }
+
+@derive(Copy)
+struct App { open: bool = false, clicks: u64 = 0u64, curved: bool = false }
+
+priv fn idle() -> ui.Color { ui.Color.srgb(40u8, 40u8, 40u8, 1.0) }
+priv fn lit() -> ui.Color { ui.Color.srgb(120u8, 120u8, 120u8, 1.0) }
+priv fn down() -> ui.Color { ui.Color.srgb(220u8, 220u8, 220u8, 1.0) }
+
+/// The button's style, or the same one with a curve its fill changes along.
+priv fn s_curve(s: App, st: ui.StyleId, mut v: ui.View<Msg>) -> ui.StyleId {
+    if !s.curved { return st }
+    v.style(ui.Style { bg: .Some(idle()), hover_bg: .Some(lit()), pressed_bg: .Some(down()), transition: .Curve(motion.Spring { duration: 0.5, bounce: 0.0 }) })
+}
+
+priv fn draw(s: App, mut v: ui.View<Msg>) {
+    v.col("root", ui.Box { gap: 4.0 }, |mut v| {
+        let st = v.style(ui.Style { bg: .Some(idle()), hover_bg: .Some(lit()), pressed_bg: .Some(down()) })
+        v.button_box("go", "Go", .Fixed(100.0), .Fixed(40.0), s_curve(s, st, mut v), .Click)
+        if s.open {
+            let card = v.style(ui.Style { fade_enter: true, fade_exit: true, transition: .Curve(motion.Spring { duration: 0.5, bounce: 0.0 }), bg: .Some(idle()) })
+            v.col("card", ui.Box { style: card, w: .Fixed(80.0), h: .Fixed(40.0) }, |mut v| { v.text("in", "Inside", ui.StyleId.none()) })
+        }
+    })
+}
+
+priv fn on(mut s: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match move msg { .Toggle => s.open = !s.open, .Click => s.clicks += 1u64 }
+    cmds
+}
+
+/// A window with a clock of its own.
+struct Rig { app: App, w: ui.Scene<Msg>, sh: ui.FakeShell, t: u64 }
+
+priv fn Rig.new(feel: ui.Feel, pref: ui.MotionPref) -> Rig {
+    let r = Rig { app: App {}, w: ui.Scene.open<Msg>(32u64, 300.0, 200.0), sh: ui.FakeShell {}, t: 1000u64 * MS }
+    r.w.prefer(pref)
+    r.w.feel(feel)
+    r.pass(0u64)
+    r
+}
+
+priv fn Rig.pass(mut r: Rig, ns: u64) {
+    r.t += ns
+    r.put(.Tick { now_ns: r.t })
+    let _ = r.w.step_with(r.app, mut r.sh, ui.OutlineText {}, draw)
+}
+
+priv fn Rig.put(mut r: Rig, i: ui.Input) { r.w.input_with(mut r.app, i, draw, on) }
+priv fn Rig.over(mut r: Rig) { r.put(.Move { x: 50.0, y: 20.0 }) }
+priv fn Rig.off(mut r: Rig) { r.put(.Move { x: 250.0, y: 180.0 }) }
+priv fn Rig.toggle(mut r: Rig) { ui.dispatch_with(mut r.w, mut r.app, .Toggle, draw, on) }
+
+/// How bright the button is filled, in sRGB steps.
+priv fn Rig.fill(r: Rig) -> f32 {
+    let i = r.w.slab.shown.find(ui.key("root").child("go")) ?? 0u64
+    let shown = r.w.slab.shown
+    let c = ui.engine.resolve_quad_fill(shown.style[i], true, ui.engine.paint_state(shown.state[i], shown.focus_fills()), .Dark)
+    ui.linear_to_srgb_u8(c.r).to_f32()
+}
+
+/// How opaque a node of the card is drawn, 0 when it isn't there.
+priv fn Rig.seen(r: Rig, id: ui.Id) -> f32 { if r.w.slab.shown.find(id) is .Some(i) { r.w.slab.shown.alpha[i] } else { 0.0 } }
+
+priv fn card() -> ui.Id { ui.key("root").child("card") }
+priv fn near(a: f32, b: f32, by: f32) -> bool { (a - b).abs() <= by }
+
+/// Lets everything end, and checks that nothing asks for another frame.
+priv fn Rig.rests(mut r: Rig) {
+    for _ in 0..90 { r.pass(FRAME) }
+    assert !r.w.wants_frame()
+    assert !r.w.slab.shown.moving
+    assert r.w.motion.items.len() == 0u64
+    assert !r.w.motion.lifting(r.t)
+}
+
+test "a plain Feel leaves the toolkit's own way: a fade starts from its frame, and a hover ends at once" {
+    let r = Rig.new(ui.Feel {}, .Full)
+    r.toggle()
+    r.pass(FRAME)
+    assert r.seen(card()) == 0.0
+    r.rests()
+    r.over()
+    r.pass(FRAME)
+    assert near(r.fill(), 120.0, 1.0)
+    r.off()
+    r.pass(FRAME)
+    assert near(r.fill(), 40.0, 1.0)
+    assert !r.w.wants_frame()
+}
+
+test "leads: the first frame that shows a message is a step on its way, and a turn halfway starts from what was shown" {
+    let r = Rig.new(ALL, .Full)
+    r.pass(FRAME)
+    r.toggle()
+    r.pass(FRAME)
+    let first = r.seen(card())
+    assert first > 0.0 && first < 0.3
+    for _ in 0..5 { r.pass(FRAME) }
+    let before = r.seen(card())
+    assert before > first && before < 1.0
+    // It leaves again: no jump, and it goes on moving in the very next frame.
+    r.toggle()
+    r.pass(FRAME)
+    let after = r.seen(card())
+    assert after != before && near(after, before, 0.15)
+    r.toggle()
+    r.pass(FRAME)
+    assert near(r.seen(card()), after, 0.15)
+    r.rests()
+    assert r.seen(card()) == 1.0
+}
+
+test "leads: a fade over uneven frames has no pop and no step back" {
+    let r = Rig.new(ALL, .Full)
+    r.pass(12u64 * MS)
+    r.toggle()
+    let trace = ui.engine.MotionTrace.new(128u64)
+    let gaps: [u64; 4] = [12u64, 7u64, 21u64, 16u64]
+    for k in 0..100u64 {
+        r.pass(gaps[k % 4u64] * MS)
+        trace.push(r.t, r.w.motion.opacity(card(), 1.0, r.t))
+    }
+    assert trace.assert_clean(1.0, 0.002).ok()
+    r.rests()
+}
+
+test "together: what's inside a card that leaves goes as the card does" {
+    let r = Rig.new(ALL, .Full)
+    r.toggle()
+    r.rests()
+    r.toggle()
+    for _ in 0..6 { r.pass(FRAME) }
+    let whole = r.seen(card())
+    assert whole > 0.05 && whole < 0.95
+    assert near(r.seen(card().child("in")), whole, 0.01)
+    r.rests()
+    assert r.w.slab.shown.find(card()) is .None
+}
+
+test "with less motion a fade is eased over .18 s, turns from where it is, and ends" {
+    let r = Rig.new(ALL, .Reduced)
+    r.pass(FRAME)
+    r.toggle()
+    r.pass(FRAME)
+    for _ in 0..4 { r.pass(FRAME) }
+    // Five of the 10.8 frames it takes.
+    assert near(r.seen(card()), 0.44, 0.03)
+    r.toggle()
+    r.pass(FRAME)
+    assert r.seen(card()) < 0.46 && r.seen(card()) > 0.38
+    for _ in 0..9 { r.pass(FRAME) }
+    assert r.seen(card()) > 0.0
+    r.pass(FRAME)
+    r.pass(FRAME)
+    assert r.w.slab.shown.find(card()) is .None
+    r.rests()
+}
+
+test "a hover comes at once, goes over .1 s, and is whole again when the pointer turns back halfway" {
+    let r = Rig.new(ALL, .Full)
+    r.over()
+    r.pass(FRAME)
+    assert near(r.fill(), 120.0, 1.0)
+    assert !r.w.wants_frame()
+    r.off()
+    r.pass(FRAME)
+    r.pass(FRAME)
+    let half = r.fill()
+    assert half > 45.0 && half < 110.0
+    assert r.w.wants_frame()
+    r.over()
+    r.pass(FRAME)
+    assert near(r.fill(), 120.0, 1.0)
+    r.pass(FRAME)
+    assert near(r.fill(), 120.0, 1.0)
+    r.off()
+    for _ in 0..5 { r.pass(FRAME) }
+    assert r.fill() > 40.0
+    r.pass(FRAME)
+    assert near(r.fill(), 40.0, 0.5)
+    r.pass(FRAME)
+    assert !r.w.wants_frame()
+    r.rests()
+}
+
+test "a control with a curve of its own lets go over the same .1 s, also while the window is drawn again" {
+    let r = Rig.new(ALL, .Full)
+    r.app.curved = true
+    r.toggle()
+    r.over()
+    for _ in 0..60 { r.pass(FRAME) }
+    r.off()
+    for _ in 0..3 { r.toggle(); r.pass(FRAME) }
+    assert r.fill() > 41.0 && r.fill() < 100.0
+    for _ in 0..4 { r.toggle(); r.pass(FRAME) }
+    assert near(r.fill(), 40.0, 0.5)
+}
+
+test "a press eases in, and one let go halfway goes back from where it was" {
+    let r = Rig.new(ALL, .Full)
+    r.over()
+    r.pass(FRAME)
+    r.put(.Down { x: 50.0, y: 20.0 })
+    r.pass(FRAME)
+    let first = r.fill()
+    assert first > 121.0 && first < 200.0
+    r.pass(FRAME)
+    let half = r.fill()
+    assert half > first && half < 219.0
+    r.put(.Up { x: 50.0, y: 20.0 })
+    // It turns with the speed it had, as anything on a spring does.
+    let last: f32 = 220.5
+    for _ in 0..4 { r.pass(FRAME); assert r.fill() < last && r.fill() > 121.0; last = r.fill() }
+    assert last < half
+    for _ in 0..20 { r.pass(FRAME) }
+    assert near(r.fill(), 120.0, 1.0)
+    assert r.app.clicks == 1u64
+    r.rests()
+}
+
+test "a press that goes with the pointer goes slower than the hover it was on" {
+    let r = Rig.new(ALL, .Full)
+    r.over()
+    r.put(.Down { x: 50.0, y: 20.0 })
+    for _ in 0..30 { r.pass(FRAME) }
+    r.off()
+    for _ in 0..7 { r.pass(FRAME) }
+    // The hover's 80 steps are gone by now, and there's still some of the press's 100.
+    let left = r.fill()
+    assert left > 45.0 && left < 80.0
+    r.pass(FRAME)
+    assert r.fill() < left
+    // The pointer is back, still holding: the hover is there at once, and the press goes on from where it is.
+    let press = r.fill() - 40.0
+    r.over()
+    r.pass(FRAME)
+    assert r.fill() > 120.0 + press - 5.0 && r.fill() < 219.0
+    r.put(.Up { x: 50.0, y: 20.0 })
+    r.off()
+    r.rests()
+    assert near(r.fill(), 40.0, 0.5)
+}
+
+test "what's held looks pressed only while the pointer is on it" {
+    let r = Rig.new(ALL, .Full)
+    r.over()
+    r.put(.Down { x: 50.0, y: 20.0 })
+    for _ in 0..8 { r.pass(FRAME) }
+    assert near(r.fill(), 220.0, 1.0)
+    r.off()
+    for _ in 0..30 { r.pass(FRAME) }
+    assert near(r.fill(), 40.0, 1.0)
+    assert !r.w.wants_frame()
+    r.over()
+    for _ in 0..8 { r.pass(FRAME) }
+    assert near(r.fill(), 220.0, 1.0)
+    r.off()
+    r.put(.Up { x: 250.0, y: 180.0 })
+    r.rests()
+    assert near(r.fill(), 40.0, 1.0)
+    assert r.app.clicks == 0u64
+}
+
+test "with no motion at all a hover and a press switch at once" {
+    let r = Rig.new(ALL, .Instant)
+    r.over()
+    r.pass(FRAME)
+    r.off()
+    r.pass(FRAME)
+    assert near(r.fill(), 40.0, 0.5)
+    assert !r.w.wants_frame()
+}

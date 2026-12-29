@@ -1,0 +1,126 @@
+namespace kit.tests
+
+struct Pad {
+    ed: kit.TextEdit = kit.TextEdit.new("")
+    copied: str = ""
+    posts: u64 = 0
+}
+
+enum PadMsg { Edit(kit.EditAct), Post }
+
+fn pad_draw(s: Pad, mut v: ui.View<PadMsg>) {
+    let p = pal(true)
+    v.col("root", ui.Box { pad: ui.Insets.all(10.0), gap: 10.0 }) { mut v =>
+        kit.editor(mut v, p, "ed", s.ed, kit.EditorLook { label: "Comment", placeholder: "Write a comment", width: 156.0, min_rows: 2u32, max_rows: 3u32, ty: kit.sans(13.0, kit.REGULAR).lh_pt(16.0) }) { move a => PadMsg.Edit(move a) }
+        v.on_key(.Enter, ui.Mods { cmd: true }, PadMsg.Post)
+    }
+}
+
+fn pad_on(mut s: Pad, move m: PadMsg, move c: ui.Cmds<PadMsg>) -> ui.Cmds<PadMsg> {
+    match move m {
+        .Edit(a) => {
+            let d = s.ed.apply(move a)
+            if !d.copy.is_empty() { s.copied = d.copy.clone() }
+        }
+        .Post => { s.posts += 1 }
+    }
+    move c
+}
+
+fn pad_key(mut w: ui.Scene<PadMsg>, mut s: Pad, key: ui.KeyIn, mods: ui.Mods) {
+    w.input_with(mut s, .Key { key, mods }, pad_draw, pad_on)
+    let _ = w.step_with(s, mut ui.FakeShell {}, ui.OutlineText {}, pad_draw)
+}
+
+fn pad_type(mut w: ui.Scene<PadMsg>, mut s: Pad, text: str) {
+    w.input_with(mut s, .Commit { text: text.clone() }, pad_draw, pad_on)
+    let _ = w.step_with(s, mut ui.FakeShell {}, ui.OutlineText {}, pad_draw)
+}
+
+fn pad_open() -> (ui.Scene<PadMsg>, Pad) {
+    let w = ui.Scene.open<PadMsg>(64, 400.0, 300.0)
+    let s = Pad {}
+    let _ = w.step_with(s, mut ui.FakeShell {}, ui.OutlineText {}, pad_draw)
+    w.input_with(mut s, .Focus { id: ui.key("root").child("ed") }, pad_draw, pad_on)
+    let _ = w.step_with(s, mut ui.FakeShell {}, ui.OutlineText {}, pad_draw)
+    (move w, move s)
+}
+
+test "an editor takes typing, the arrows, a selection and undo" {
+    let (w, s) = pad_open()
+    assert s.ed.focused
+    pad_type(mut w, mut s, "hello")
+    pad_key(mut w, mut s, .Space, ui.Mods {})
+    pad_type(mut w, mut s, "world")
+    assert s.ed.text == "hello world" && s.ed.caret == 11
+    pad_key(mut w, mut s, .Left, ui.Mods {})
+    assert s.ed.caret == 10 && s.ed.anchor == 10
+    pad_key(mut w, mut s, .Left, ui.Mods { shift: true })
+    assert s.ed.caret == 9 && s.ed.anchor == 10
+    pad_type(mut w, mut s, "L")
+    assert s.ed.text == "hello worLd"
+    pad_key(mut w, mut s, .Home, ui.Mods {})
+    assert s.ed.caret == 0
+    pad_key(mut w, mut s, .End, ui.Mods { shift: true })
+    assert s.ed.selected() == "hello worLd"
+    pad_key(mut w, mut s, .Char { ch: 99u32 }, ui.Mods { cmd: true })
+    assert s.copied == "hello worLd"
+    pad_key(mut w, mut s, .Backspace, ui.Mods {})
+    assert s.ed.text == ""
+    pad_key(mut w, mut s, .Char { ch: 122u32 }, ui.Mods { cmd: true })
+    assert s.ed.text == "hello worLd"
+    pad_key(mut w, mut s, .Char { ch: 122u32 }, ui.Mods { cmd: true })
+    assert s.ed.text == "hello world"
+    pad_key(mut w, mut s, .Char { ch: 122u32 }, ui.Mods { cmd: true, shift: true })
+    assert s.ed.text == "hello worLd"
+}
+
+test "an editor wraps, grows to its most lines and moves by line" {
+    let (w, s) = pad_open()
+    let id = ui.key("root").child("ed")
+    let .Some(short) = w.rect_of(id) else { assert false; return }
+    assert short.h == 2.0 * 16.0 + 16.0
+    // 20 letters of 7 points fit a line of 140.
+    pad_type(mut w, mut s, "aaaa bbbb cccc dddd eeee ffff gggg hhhh iiii jjjj kkkk")
+    let .Some(tall) = w.rect_of(id) else { assert false; return }
+    assert tall.h == 3.0 * 16.0 + 16.0
+    let end = s.ed.caret
+    pad_key(mut w, mut s, .Up, ui.Mods {})
+    assert s.ed.caret < end && s.ed.caret >= 20
+    pad_key(mut w, mut s, .Home, ui.Mods {})
+    let home = s.ed.caret
+    pad_key(mut w, mut s, .Up, ui.Mods {})
+    assert s.ed.caret < home
+    pad_key(mut w, mut s, .Enter, ui.Mods {})
+    assert s.ed.text.contains("\n")
+    pad_key(mut w, mut s, .Enter, ui.Mods { cmd: true })
+    assert s.posts == 1
+}
+
+test "paste puts the clipboard at the caret and a press sets it" {
+    let (w, s) = pad_open()
+    pad_type(mut w, mut s, "one three")
+    w.clipboard = "two "
+    w.input_with(mut s, .Down { x: 10.0 + 8.0 + 4.0 * 7.0, y: 10.0 + 8.0 + 4.0 }, pad_draw, pad_on)
+    w.input_with(mut s, .Up { x: 10.0 + 8.0 + 4.0 * 7.0, y: 10.0 + 8.0 + 4.0 }, pad_draw, pad_on)
+    let _ = w.step_with(s, mut ui.FakeShell {}, ui.OutlineText {}, pad_draw)
+    assert s.ed.caret == 4
+    pad_key(mut w, mut s, .Char { ch: 118u32 }, ui.Mods { cmd: true })
+    assert s.ed.text == "one two three"
+}
+
+fn square_draw(round: f32, mut v: ui.View<PadMsg>) {
+    let p = kit.Pal { round, ..pal(true) }
+    v.col("root", ui.Box { pad: ui.Insets.all(10.0) }) { mut v =>
+        kit.secret_input(mut v, p, "token", kit.Field { label: "Token" }, kit.SecretInput.empty()) { move a => PadMsg.Edit(move a) }
+    }
+}
+
+test "a field is as square as its theme" {
+    for (round, radius) in [(1.0f32, 6.0f32), (0.0, 0.0)] {
+        let w = ui.Scene.open<PadMsg>(64, 400.0, 300.0)
+        let _ = w.step_with(round, mut ui.FakeShell {}, ui.OutlineText {}, square_draw)
+        let at = w.slab.v.decl.id.find_index({ id => id == ui.key("root").child("token") })
+        assert at is .Some(i) && w.slab.v.decl.style_of(i).radius == radius
+    }
+}

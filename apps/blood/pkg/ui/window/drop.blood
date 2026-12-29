@@ -1,0 +1,53 @@
+namespace ui.engine
+
+/// The Wayland host has a completed `text/uri-list` payload for this window.
+pub const EV_FILE_DROP: u32 = 20u32
+
+namespace ui
+
+/// Drains all completed Wayland and AppKit file drops for this window. The host queues `EV_FILE_DROP`
+/// when a transfer completes; other platforms return an empty vector.
+pub fn Window.take_drop(mut sh: ui.Window) -> Vec<str> needs { ui.WindowHost } {
+    take_drop_at(sh.host_handle())
+}
+
+/// As `Window.take_drop` for an application loop that keeps a native handle.
+pub fn take_drop_at(host: u64) -> Vec<str> needs { ui.WindowHost } {
+    if (std.os.target() is .Linux || std.os.target() is .MacOs) && host != 0u64 {
+        provide { std.mem.Arena } {
+            let empty: [u8] = std.slice.new<u8>(0, 0)
+            let n = ui.WindowHost.take_drop(host, mut empty)
+            if n == 0 || n > 4_194_304 { return [] }
+            let bytes: [u8] = std.slice.new<u8>(n, 0)
+            if ui.WindowHost.take_drop(host, mut bytes) != n { return [] }
+            return file_drop_paths(bytes)
+        }
+    }
+    []
+}
+
+/// Reads a URI list line by line so an invalid entry cannot hide other paths.
+pub fn file_drop_paths(bytes: [u8]) -> Vec<str> {
+    let out: Vec<str> = []
+    let start: u64 = 0
+    for i in 0..=bytes.len() {
+        if i < bytes.len() && bytes[i] != '\n' { continue }
+        let end = if i > start && bytes[i - 1] == '\r' { i - 1 } else { i }
+        if local_uri_path(bytes[start..end]) is .Some(path) { out.push(path.clone()) }
+        start = i + 1
+    }
+    move out
+}
+
+priv fn local_uri_path(uri: [u8]) -> Option<str> {
+    let start: u64 = if uri.len() >= 8 && std.bytes.eq(uri[..8], b"file:///") { 7 }
+        else if uri.len() >= 17 && std.bytes.eq(uri[..17], b"file://localhost/") { 16 }
+        else { return .None }
+    for b in uri {
+        if b == '#' || b == '?' { return .None }
+    }
+    let decoded = std.enc.percent_decode_bytes(uri[start..]) ?? return .None
+    let path = std.text.from_utf8_slice(decoded) ?? return .None
+    if path.contains("\0") { return .None }
+    .Some(move path)
+}

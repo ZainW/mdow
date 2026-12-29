@@ -1,0 +1,75 @@
+namespace mdow
+
+/// Everything a menu item, a key or another window can ask a window to do.
+@derive(Eq, Show)
+pub enum Cmd {
+    Open(Vec<str>)
+    OpenDialog
+    OpenFolderDialog
+    OpenRecent(u64)
+    ClearRecents
+    NewWindow
+    NewTab
+    CloseTab
+    CloseWindow
+    /// Leave the app (Ctrl+Q on Linux; the Mac's menu bar has its own Quit).
+    Quit
+    Reload
+    /// Reload one pane's file, whichever pane has the keyboard.
+    ReloadPane(u64)
+    ShowInFinder
+    OpenInEditor
+    CopyPath
+    Find
+    /// Search the folder's documents, in the sidebar.
+    FindInFolder
+    FindNext
+    FindPrevious
+    UseSelectionForFind
+    ToggleSidebar
+    Sidebar(data.prefs.SidebarMode)
+    ToggleCompanion
+    ToggleSplit
+    ActualSize
+    ZoomIn
+    ZoomOut
+    ReadingWidth(data.prefs.ReadingWidth)
+    ToggleAppearance
+    /// Try themes on the document, from a panel in the sidebar's place.
+    Themes
+    FullScreen
+    Back
+    Forward
+    PreviousHeading
+    NextHeading
+    QuickOpen
+    /// Quick Open, for Notion's pages only.
+    OpenFromNotion
+    /// Settings, where Notion is connected.
+    ConnectNotion
+    NextTab
+    PreviousTab
+    SelectTab(u64)
+    Settings
+    Shortcuts
+    JumpToSelection
+    /// These are the Mac's: WebKit makes the pages, and the system has the voice and the Share menu.
+    ExportPdf
+    PageSetup
+    Print
+    Share
+    StartSpeaking
+    StopSpeaking
+    /// A link pressed in an HTML page: the pane, the address, and whether for a new tab.
+    OpenUrl(u64, str, bool)
+}
+
+fn Cmd.reaches_past_a_layer(c: Cmd) -> bool {
+    c is .Open(_) | .QuickOpen | .OpenFromNotion | .CloseTab | .CloseWindow | .NewWindow | .Quit
+        | .Settings | .Themes | .ConnectNotion | .Shortcuts
+}
+
+pub fn Cmd.repeats(c: Cmd) -> bool {
+    c is .NextTab | .PreviousTab | .NextHeading | .PreviousHeading | .FindNext | .FindPrevious
+        | .ZoomIn | .ZoomOut | .Back | .Forward
+}

@@ -1,0 +1,318 @@
+/// The small pieces `engine.blood` packs boxes with, and what it asks of a node.
+namespace media.tex
+
+priv fn shifted_hpack(move children: Vec<MathBox>) -> MathBox {
+    let width = Dim.zero()
+    let height = Dim.zero()
+    let depth = Dim.zero()
+    for child in children {
+        width = width.add(child.width)
+        height = height.max(child.height.add(child.shift).clamp_nonneg())
+        depth = depth.max(child.depth.sub(child.shift).clamp_nonneg())
+    }
+    MathBox { width, height, depth, italic: Dim.zero(), shift: Dim.zero(), content: .HList(children) }
+}
+
+/// How many cells each row holds, in an environment that takes nothing but cells.
+priv fn data_cells(rows: [EnvRow]) -> Vec<u64> fails { Error } {
+    let out: Vec<u64> = []
+    for r in rows {
+        match r {
+            .Cells { cells, .. } => out.push(cells.len())
+            .Hline => fail Error.Unsupported("hline in this environment")
+            .Intertext(_) => fail Error.Unsupported("intertext in this environment")
+        }
+    }
+    out
+}
+
+@inline(never)
+priv fn sep_row(depth: Dim) -> MathBox {
+    MathBox { width: Dim.zero(), height: Dim.zero(), depth: depth.clone(), italic: Dim.zero(), shift: Dim.zero(), content: .Empty }
+}
+
+/// `children` side by side, as tall and deep as `h` and `d` say.
+@inline(never)
+priv fn packed_as(move children: Vec<MathBox>, move h: Dim, move d: Dim) -> MathBox {
+    let packed = MathBox.hpack(move children)
+    MathBox { width: packed.width.clone(), height: h, depth: d, italic: Dim.zero(), shift: Dim.zero(), content: std.mem.replace(mut packed.content, .Empty) }
+}
+
+priv fn align_in(move inner: MathBox, width: Dim, align: ColSpec) -> MathBox {
+    if align is .VRule || inner.width.eq_dim(width) { return inner }
+    let extra = width.sub(inner.width)
+    let h = inner.height.clone()
+    let d = inner.depth.clone()
+    match align {
+        .Center => center_in(move inner, width)
+        .Left => packed_as([inner, MathBox.kern(extra)], move h, move d)
+        .Right => packed_as([MathBox.kern(extra), inner], move h, move d)
+        .VRule => inner
+    }
+}
+
+priv fn color_wrap(c: Color, move inner: MathBox) -> MathBox {
+    MathBox {
+        width: inner.width.clone()
+        height: inner.height.clone()
+        depth: inner.depth.clone()
+        italic: inner.italic.clone()
+        shift: inner.shift.clone()
+        content: .Color(c, inner)
+    }
+}
+
+priv fn back_color_wrap(c: Color, move inner: MathBox) -> MathBox {
+    MathBox {
+        width: inner.width.clone()
+        height: inner.height.clone()
+        depth: inner.depth.clone()
+        italic: inner.italic.clone()
+        shift: inner.shift.clone()
+        content: .BackColor(c, inner)
+    }
+}
+
+priv fn frame_wrap(move thickness: Dim, stroke: Option<Color>, move inner: MathBox) -> MathBox {
+    MathBox {
+        width: inner.width.clone()
+        height: inner.height.clone()
+        depth: inner.depth.clone()
+        italic: Dim.zero()
+        shift: Dim.zero()
+        content: .Frame { thickness, stroke, inner }
+    }
+}
+
+priv fn pad_box(move inner: MathBox, pad: Dim) -> MathBox {
+    MathBox {
+        width: inner.width.add(pad).add(pad)
+        height: inner.height.add(pad)
+        depth: inner.depth.add(pad)
+        italic: Dim.zero()
+        shift: Dim.zero()
+        content: .HList([MathBox.kern(pad), inner, MathBox.kern(pad)])
+    }
+}
+
+priv fn center_in(move inner: MathBox, width: Dim) -> MathBox {
+    if inner.width.eq_dim(width) { return inner }
+    let extra = width.sub(inner.width)
+    let half = extra.div(two())
+    let h = inner.height.clone()
+    let d = inner.depth.clone()
+    packed_as([MathBox.kern(half), inner, MathBox.kern(extra.sub(half))], move h, move d)
+}
+
+priv fn shift_x(move inner: MathBox, x: Dim) -> MathBox {
+    if x.is_zero() { return inner }
+    let h = inner.height.clone()
+    let d = inner.depth.clone()
+    packed_as([MathBox.kern(x), inner], move h, move d)
+}
+
+priv fn overlay_accent(move base: MathBox, move acc: MathBox, x_off: Dim, raise: Dim) -> MathBox {
+    let origin = x_off.neg().clamp_nonneg()
+    let acc_x = origin.add(x_off)
+    let width = origin.add(base.width).max(acc_x.add(acc.width))
+    let acc_top = acc.height.add(raise)
+    let acc_bot = raise.sub(acc.depth)
+    let height = base.height.max(acc_top)
+    let depth = base.depth.max(acc_bot.neg().clamp_nonneg())
+    MathBox {
+        width
+        height
+        depth
+        italic: Dim.zero()
+        shift: Dim.zero()
+        content: .Overlap([shift_x(move base, origin), shift_x(move acc, acc_x).with_shift(raise)])
+    }
+}
+
+/// The glyphs under `b` in the order latex-rust meets them, or false once there's a box that
+/// can't be looked through.
+priv fn glyph_ids(b: MathBox, overlaps: bool, mut out: Vec<u16>) -> bool {
+    match b.content {
+        .Glyph { glyph_id, .. } => {
+            out.push(glyph_id)
+            true
+        }
+        .HList(children) | .VList(children) => {
+            for child in children {
+                if !overlaps && (child.content is .Empty || child.content is .Kern(_)) { continue }
+                if !glyph_ids(child, overlaps, mut out) { return false }
+            }
+            true
+        }
+        .Overlap(children) => {
+            if !overlaps { return false }
+            for child in children {
+                if !glyph_ids(child, overlaps, mut out) { return false }
+            }
+            true
+        }
+        .Color(_, inner) | .BackColor(_, inner) => glyph_ids(inner, overlaps, mut out)
+        .Frame { inner, .. } => glyph_ids(inner, overlaps, mut out)
+        _ => overlaps
+    }
+}
+
+/// The box's glyph, when it holds exactly one and nothing else that draws.
+priv fn single_glyph_id(b: MathBox) -> Option<u16> {
+    let found: Vec<u16> = []
+    if !glyph_ids(b, false, mut found) || found.len() != 1 { return .None }
+    .Some(found[0])
+}
+
+priv fn first_glyph_id(b: MathBox) -> Option<u16> {
+    let found: Vec<u16> = []
+    let _ = glyph_ids(b, true, mut found)
+    if found.is_empty() { .None } else { .Some(found[0]) }
+}
+
+priv fn is_tex_accent(kind: AccentKind) -> bool {
+    kind is .Hat | .Check | .Breve | .Acute | .Grave | .Tilde | .Bar | .Vec | .Dot | .Ddot | .Dddot | .Ddddot | .Ring | .WideHat
+        | .WideTilde | .Overleftarrow | .Overrightarrow | .Overleftrightarrow | .Underleftarrow | .Underrightarrow
+        | .Underleftrightarrow | .Overbrace | .Underbrace
+}
+
+priv fn is_hat_tilde_accent(kind: AccentKind) -> bool { kind is .Hat | .WideHat | .Tilde | .WideTilde }
+
+// TeX gives hat/tilde accent noads the horizontal width of their
+// nucleus and lets the accent overhang. A direct math-character
+// nucleus includes its MATH italic correction.
+priv fn hat_tilde_nucleus_width(base: MathBox, kind: AccentKind) -> Option<Dim> {
+    if !is_hat_tilde_accent(kind) { return .None }
+    .Some(if base.content is .Glyph { .. } { base.width.add(base.italic) } else { base.width.clone() })
+}
+
+priv fn is_stretchy_accent(kind: AccentKind) -> bool {
+    kind is .WideHat | .WideTilde | .Overleftarrow | .Overrightarrow | .Overleftrightarrow | .Underleftarrow | .Underrightarrow
+        | .Underleftrightarrow | .Overbrace | .Underbrace
+}
+
+priv fn is_diacritic_accent(kind: AccentKind) -> bool {
+    kind is .Hat | .WideHat | .Check | .Breve | .Acute | .Grave | .Tilde | .WideTilde | .Bar | .Dot | .Ddot | .Dddot | .Ddddot | .Ring
+}
+
+priv fn is_under_accent(kind: AccentKind) -> bool { kind is .Underleftarrow | .Underrightarrow | .Underleftrightarrow | .Underbrace }
+
+priv fn accent_candidates(kind: AccentKind) -> Vec<u32> {
+    match kind {
+        .Hat | .WideHat => [0x02C6, 0x0302]
+        .Check => [0x02C7, 0x030C]
+        .Breve => [0x02D8, 0x0306]
+        .Acute => [0x00B4, 0x0301]
+        .Grave => ['`', 0x0300]
+        .Tilde | .WideTilde => [0x02DC, 0x0303]
+        .Bar => [0x00AF, 0x0304]
+        .Vec => [0x2192, 0x20D7]
+        .Dot => [0x02D9, 0x0307]
+        .Ddot => [0x00A8, 0x0308]
+        .Dddot => [0x20DB]
+        .Ddddot => [0x20DC]
+        .Ring => [0x02DA, 0x030A]
+        .Overleftarrow | .Underleftarrow => [0x2190, 0x27F5]
+        .Overrightarrow | .Underrightarrow => [0x2192, 0x27F6]
+        .Overleftrightarrow | .Underleftrightarrow => [0x2194, 0x27F7]
+        .Overbrace => [0x23DE]
+        .Underbrace => [0x23DF]
+        .Not | .Overline | .Underline | .Cancel | .BCancel | .XCancel | .Boxed => []
+    }
+}
+
+priv fn frac_math_style(kind: FracStyle, ambient: MathStyle) -> MathStyle {
+    match kind {
+        .Frac => ambient
+        .Dfrac | .Cfrac => .Display
+        .Tfrac => .Text
+    }
+}
+
+priv fn class_of(n: MathNode) -> Option<AtomKind> {
+    match n {
+        .Atom(_, k) => .Some(k)
+        .Symbol(s) => .Some(symbol_class(s))
+        .Operator(_, _) | .Sum(_, _) | .Product(_, _) | .Integral(_, _, _) | .Limit(_) => .Some(.Op)
+        .Fraction(_, _, _) | .Radical(_, _) | .Matrix(_, _, _) | .Substack(_) | .Delimited(_, _, _) => .Some(.Inner)
+        .SizedDelim(_, _, k) => .Some(k)
+        .Superscript(b, _) | .Subscript(b, _) => class_of(b)
+        .SubSup(b, _, _) => class_of(b)
+        .Accent(b, _) => class_of(b)
+        .OverUnder(b, _, _) => class_of(b)
+        .CancelTo(_, b) => class_of(b)
+        .Tag { body, .. } => class_of(body)
+        .Intertext(b) => class_of(b)
+        .Color(_, b) | .TextColor(_, b) | .ColorBox(_, b) => class_of(b)
+        .FColorBox(_, _, b) => class_of(b)
+        .Phantom(_, b) => class_of(b)
+        .Text(_, _) | .Ref(_) => .Some(.Ord)
+        .Row(v) => if v.len() == 1 { class_of(v[0]) } else { .Some(.Ord) }
+        .Space(_) | .Strut(_, _) | .Label(_) | .NoNumber | .Hline => .None
+    }
+}
+
+priv fn single_glyph(name: str) -> Option<u32> { glyph_char(name) }
+
+priv fn math_char(c: u32) -> u32 { if c == '-' { 0x2212 } else { c } }
+
+priv fn is_default_math_variable(c: u32) -> bool {
+    let lower_greek = c >= 0x03B1 && c <= 0x03C9
+    is_ascii_letter(c) || lower_greek || c == 0x03F5 || c == 0x03D1 || c == 0x03F0 || c == 0x03D5 || c == 0x03F1 || c == 0x03D6
+}
+
+priv fn math_italic(c: u32) -> u32 { if is_default_math_variable(c) { styled_char(c, .It) } else { c } }
+
+// TeX appends a math-character italic correction when a bare variable
+// participates directly in a row. Script attachment already owns the
+// correction needed by scripted nuclei, so row packing must not add it
+// again for Superscript/Subscript/SubSup nodes.
+priv fn row_needs_math_italic_kern(node: MathNode) -> bool {
+    match node {
+        .Atom(ch, class) => class == .Ord && is_default_math_variable(ch)
+        .Symbol(name) => symbol_class(name) == .Ord && single_glyph(name) is .Some(c) && is_default_math_variable(c)
+        _ => false
+    }
+}
+
+priv fn symbol_char(name: str) -> u32 fails { Error } {
+    let .Some(c) = single_glyph(name) else { fail Error.Unsupported("symbol \\$name") }
+    c
+}
+
+priv fn symbol_class(name: str) -> AtomKind { symbol_atom_kind(name) }
+
+priv fn named_delim(n: str) -> u32 fails { Error } {
+    match n {
+        "{" => '{'
+        "}" => '}'
+        "|" | "Vert" | "lVert" | "rVert" => 0x2016
+        "vert" | "lvert" | "rvert" => '|'
+        "langle" => 0x27E8
+        "rangle" => 0x27E9
+        "lfloor" => 0x230A
+        "rfloor" => 0x230B
+        "lceil" => 0x2308
+        "rceil" => 0x2309
+        "backslash" => '\\'
+        "uparrow" => 0x2191
+        "downarrow" => 0x2193
+        "Uparrow" => 0x21D1
+        "Downarrow" => 0x21D3
+        "updownarrow" => 0x2195
+        "Updownarrow" => 0x21D5
+        other => fail Error.Unsupported("delimiter $other")
+    }
+}
+
+priv fn matrix_delims(s: MatrixStyle) -> (Option<u32>, Option<u32>) {
+    match s {
+        .Pmatrix => (.Some('('), .Some(')'))
+        .Bmatrix => (.Some('['), .Some(']'))
+        .Vmatrix => (.Some('|'), .Some('|'))
+        .VVmatrix => (.Some(0x2016), .Some(0x2016))
+        .BBmatrix => (.Some('{'), .Some('}'))
+        .Cases => (.Some('{'), .None)
+        _ => (.None, .None)
+    }
+}

@@ -1,0 +1,58 @@
+/// A pinch on a touchpad: from the host's event to the `on_input` node under the pointer.
+namespace ui.pinch_tests
+
+struct App { outer: Vec<f32>, inner: u32 = 0u32, takes: bool = false, wheels: u32 = 0u32 }
+@derive(Copy)
+enum Msg { Outer(f32), Inner, Wheel }
+
+fn draw(s: App, mut v: ui.View<Msg>) {
+    let takes = s.takes
+    v.col("root", ui.Box { w: .Fixed(300.0), h: .Fixed(200.0) }) { mut v =>
+        v.scroll("page", ui.Box { w: .Fill, h: .Fixed(100.0) }) { mut v =>
+            v.col("outer", ui.Box { w: .Fill, h: .Fixed(400.0) }) { mut v =>
+                v.col("inner", ui.Box { w: .Fixed(50.0), h: .Fixed(50.0) }) { mut v => v.text("word", "in", ui.StyleId.none()) }
+                v.on_input { move e => if takes && e.kind is .Pinch { .. } { .Send(Msg.Inner) } else { .Pass } }
+            }
+            v.on_input { move e => match e.kind {
+                .Pinch { scale } => .Send(Msg.Outer(scale))
+                .Wheel { .. } => .Send(Msg.Wheel)
+                _ => .Pass
+            } }
+        }
+    }
+}
+
+fn on(mut s: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .Outer(by) => s.outer.push(by)
+        .Inner => { s.inner += 1u32 }
+        .Wheel => { s.wheels += 1u32 }
+    }
+    cmds
+}
+
+test "the host's pinch says how much larger, where the pointer is" {
+    let ev = ui.engine.HostEvent { kind: ui.engine.EV_PINCH, mods: 0u32, b: 0, a: 81920, t_ns: 7u64 }
+    assert ev.input(12.0, 24.0) is .Some(ui.Input.Pinch { x, y, scale }) && x == 12.0 && y == 24.0 && scale == 1.25
+    let none = ui.engine.HostEvent { kind: ui.engine.EV_PINCH, mods: 0u32, b: 0, a: 0, t_ns: 7u64 }
+    assert none.input(12.0, 24.0) is .None
+}
+
+test "a pinch is offered down through the nodes under the pointer, and never scrolls" {
+    provide { ui.WindowHost } {
+        for takes in [false, true] {
+            let text = ui.OutlineText {}
+            let sh = ui.Window.headless(.Dark)
+            let app = App { outer: [], takes }
+            let w = ui.Scene.open<Msg>(64u64, 300.0, 200.0)
+            w.prefer(.Instant)
+            let _ = w.step_with(app, mut sh, text, draw)
+            // The second is where no node listens.
+            w.input_with(mut app, .Pinch { x: 10.0, y: 10.0, scale: 1.25 }, draw, on)
+            w.input_with(mut app, .Pinch { x: 10.0, y: 150.0, scale: 1.25 }, draw, on)
+            if takes { assert app.outer.is_empty() && app.inner == 1u32 }
+            else { assert app.outer.len() == 1 && app.outer[0] == 1.25 && app.inner == 0u32 }
+            assert app.wheels == 0u32 && w.scroll_of(ui.key("root").child("page")) == 0.0
+        }
+    }
+}

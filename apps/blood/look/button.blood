@@ -1,0 +1,40 @@
+/// The app's buttons, 24 points high: rune-kit's `Button` as `theme.rs` sets it.
+namespace look
+
+@derive(Copy, Eq)
+pub enum Variant { Ghost, Outline, Default, Submit }
+
+pub fn button_width<Msg>(mut v: ui.View<Msg>, title: str) -> f32 {
+    kit.width_of(mut v, title, kit.sans(13.0, kit.MEDIUM)) + 24.0
+}
+
+pub fn button<Msg>(mut v: ui.View<Msg>, p: Palette, key: str, title: str, kind: Variant, enabled: bool, move msg: Msg) {
+    wide_button(mut v, p, 0.0, p.paper, key, title, kind, enabled, move msg)
+}
+
+/// A button `wide`, or as wide as its title where that's 0, on `ground`.
+pub fn wide_button<Msg>(mut v: ui.View<Msg>, p: Palette, wide: f32, ground: ui.Color, key: str, title: str, kind: Variant, enabled: bool, move msg: Msg) {
+    let c = p.controls()
+    // Mixed here rather than by the row's opacity, which would fade the label over a faded fill.
+    let width = if wide > 0.0 { wide } else { button_width(mut v, title) }
+    let shown: f32 = if enabled { 1.0 } else if kind == .Submit { 0.4 } else { 0.5 }
+    let ink = over(kit.alpha(if kind == .Submit { c.on_submit } else { p.text }, shown), p.elevated)
+    let raised = kit.Pal { paper: p.elevated, ..p.kit() }.layer(1)
+    let skin = kit.Skin {
+        fill: if kind == .Submit { over(kit.alpha(c.submit, shown), p.elevated) } else if kind == .Default { over(kit.alpha(raised, shown), p.paper) } else { ui.Color.clear() }
+        hover: if kind == .Submit { c.submit_hover } else { c.hover }
+        press: c.pressed, ink, border: if kind == .Outline { kit.on(p.text, 0.08, p.elevated) } else { ui.Color.clear() }
+    }
+    let shade = shown * (if p.dark { 0.3 } else { 0.12 })
+    let st = v.style(ui.Style {
+        shadow_dy: 1.0, shadow_blur: 1.5, shadow_alpha: if kind == .Default { kit.on(kit.shade(1.0), shade, ground).a } else { 0.0 }
+        ..skin.style(p.r(6.0), enabled)
+    })
+    v.row(key, ui.Box { w: if wide > 0.0 { .Fixed(wide) } else { .Hug }, h: .Fixed(24.0), align: .Center, justify: .Center, pad: ui.Insets.xy(12.0, 0.0), style: st }) { mut v =>
+        kit.press(mut v, move msg, title, if enabled { 0 } else { ui.DISABLED }, "")
+        if kind == .Default {
+            kit.ringed(mut v, ui.Rect.new(0.0, 0.0, width, 24.0), p.r(6.0), ui.Color.clear(), 0.5, kit.on(p.line, p.line.a * shown, ground))
+        }
+        kit.label(mut v, "label", title, kit.sans(13.0, kit.MEDIUM).lh_pt(20.0), ink)
+    }
+}

@@ -1,0 +1,225 @@
+/// What this package makes, written out to compare with the Rust app's: the counterpart of the
+/// `media-ref` crate kept in `~/.cache/mdow-blood-parity/scratch/media/ref`.
+///
+///     sheet glyphs ASSETS OUT.txt     every glyph of STIX Two Math: advance, bounds, path
+///     sheet chars ASSETS OUT.txt      cmap, italic corrections, accents, variants
+///     sheet gold CORPUS OUT.tsv       each formula's tree or the parser's refusal (`goldsheet.blood`)
+///     sheet formulas ASSETS CORPUS OUT SIZE [COLOR]
+///                                     each line of CORPUS parsed, laid out, drawn as SVG and as PNG
+///     sheet page IN.md PATH TITLE OUT.html [drawn]
+///                                     IN.md, as the document at PATH, as the page `media.export` makes of
+///                                     it; its diagrams as their source, as `exportref` prints them, unless
+///                                     `drawn`, which measures their words with `diagrams.fixed`
+///     sheet draw OUT IN.svg…          each SVG as OUT/<name>.png, and its sizes on standard output
+namespace media.sheet
+
+pub bundle Tools = { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock }
+
+priv fn dec(v: i32) -> str { "${v.to_i64()}.0" }
+
+priv fn glyphs(assets: str, out: str) -> bool needs { std.sys.Fs } {
+    let font = (try media.tex.MathFont.stix_two_math(assets))
+    let .Ok(font) = font else { return false }
+    let text = std.bytes.Bytes.new()
+    for gid in 0..font.glyph_count().to_u64() {
+        let g = gid.to_u16()
+        let m = (try font.glyph_id('x', g))
+        let .Ok(m) = m else { return false }
+        let drawn = font.outline(g)
+        let bounds = if drawn.1 && media.tex.control_bounds(drawn.0) is .Some(b) {
+            "${dec(b.0)} ${dec(b.1)} ${dec(b.2)} ${dec(b.3)}"
+        } else { "none" }
+        text.push_str("$gid\t${m.advance_fu.to_u64()}\t${m.height.to_dec_string()}\t${m.depth.to_dec_string()}\t$bounds\t${if drawn.1 { "drew" } else { "no" }}\t${media.tex.path_d(drawn.0)}\n")
+    }
+    (try std.sys.Fs.write(out, text.into_vec())) is .Ok(_)
+}
+
+priv fn list(xs: Vec<u16>) -> str {
+    let out = "["
+    for i in 0..xs.len() {
+        if i > 0 { out.push(", ") }
+        out.push_u64(xs[i].to_u64())
+    }
+    out.push("]")
+    out
+}
+
+priv fn chars(assets: str, out: str) -> bool needs { std.sys.Fs } {
+    let font = (try media.tex.MathFont.stix_two_math(assets))
+    let .Ok(font) = font else { return false }
+    let text = std.bytes.Bytes.new()
+    let x = if font.x_height_fu() is .Some(h) { "Some(${h.to_i64()})" } else { "None" }
+    text.push_str("font\t${font.units_per_em().to_u64()}\t${font.ascender_fu().to_i64()}\t${font.descender_fu().to_i64()}\t$x\t${font.glyph_count().to_u64()}\n")
+    let cp: u32 = 0
+    while cp < 0x11_0000 {
+        if !(cp >= 0xd800 && cp < 0xe000) && font.glyph_index(cp) is .Some(gid) {
+            text.push_str("c\t${cp.to_u64()}\t${gid.to_u64()}\n")
+        }
+        cp += 1
+    }
+    for gid in 0..font.glyph_count().to_u64() {
+        let g = gid.to_u16()
+        let it = font.italic_correction(g)
+        let ta = font.top_accent_attachment(g)
+        let vv = font.vertical_variants(g)
+        let hv = font.horizontal_variants(g)
+        let parts = font.horizontal_assembly_parts(g)
+        if it.is_zero() && ta is .None && vv.len() == 1 && hv.len() == 1 && parts.is_empty() { continue }
+        let accent = if ta is .Some(d) { d.to_dec_string() } else { "none" }
+        let ps = "["
+        for i in 0..parts.len() {
+            let p = parts[i]
+            if i > 0 { ps.push(", ") }
+            ps.push("(${p.glyph_id.to_u64()}, ${p.start_connector.to_u64()}, ${p.end_connector.to_u64()}, ${p.full_advance.to_u64()}, ${p.extender})")
+        }
+        ps.push("]")
+        text.push_str("g\t$gid\t${it.to_dec_string()}\t$accent\t${list(vv)}\t${list(hv)}\t$ps\n")
+    }
+    (try std.sys.Fs.write(out, text.into_vec())) is .Ok(_)
+}
+
+/// A length as Rust prints `Dim::as_ratio`.
+priv fn ratio(d: media.tex.Dim) -> str {
+    if d.is_nan() { return "None" }
+    "Some((${d.num_str()}, ${d.den_str()}))"
+}
+
+priv fn save(path: str, bytes: [u8]) -> bool needs { std.sys.Fs } { (try std.sys.Fs.write_atomic(path, bytes)) is .Ok(_) }
+
+/// What `media-ref formulas` writes: `gold.tsv` (the parse and the box of each line), `index.tsv`
+/// (pixel size, size in points and depth of each drawing), and an SVG and a PNG of each, set on
+/// its own (`d`) and in a line of text (`i`).
+priv fn formulas(assets: str, corpus: str, out: str, size: f32, color: str) -> bool needs { Tools } {
+    let .Ok(font) = (try media.tex.MathFont.stix_two_math(assets)) else { return false }
+    // How long the font takes to load, which the app does for each formula: the least of ten.
+    let loaded: u64 = u64.MAX
+    for _ in 0..10 {
+        let began = std.sys.Clock.now()
+        let again = (try media.tex.MathFont.stix_two_math(assets))
+        if again is .Ok(_) { loaded = std.num.min(loaded, std.sys.Clock.now() - began) }
+    }
+    let read: Option<str> = try std.sys.Fs.read_text(corpus)
+    let .Some(text) = read else { return false }
+    if (try std.sys.Fs.make_dir_all(out)) is .Err(_) { return false }
+    let index = std.bytes.Bytes.new()
+    let golds = std.bytes.Bytes.new()
+    let typeset: u64 = 0
+    let drawing: u64 = 0
+    let n: u64 = 0
+    for line in media.goldsheet.lines(text) {
+        match (try media.tex.parse("${doc.trim(line)}")) {
+            .Ok(ast) => {
+                golds.push_str("$n\tok\t${ast.gold()}\n")
+                for display in [true, false] {
+                    let name = if display { "d" } else { "i" }
+                    match (try media.tex.layout(ast, font, if display { .Display } else { .Text })) {
+                        .Ok(b) => golds.push_str("$n\tbox$name\t${ratio(b.width)}\t${ratio(b.height)}\t${ratio(b.depth)}\n")
+                        .Err(e) => golds.push_str("$n\tbox$name\terr\t${e.to_str()}\n")
+                    }
+                }
+            }
+            .Err(e) => golds.push_str("$n\terr\t${e.to_str()}\n")
+        }
+        for display in [true, false] {
+            let name = if display { "d" } else { "i" }
+            let set = if display { size } else { (size * 0.92).round() }
+            let from = std.sys.Clock.now()
+            let made = media.math_svg(font, line, color, set, display)
+            typeset += std.sys.Clock.now() - from
+            match made {
+                .Ok((svg, depth)) => {
+                    if !save("$out/$n.$name.svg", svg) { return false }
+                    let from = std.sys.Clock.now()
+                    let drawn = media.draw(svg)
+                    drawing += std.sys.Clock.now() - from
+                    match drawn {
+                        .Ok((w, h, rgba, lsize)) => {
+                            index.push_str("$n\t$name\tok\t$w\t$h\t${lsize[0]}\t${lsize[1]}\t$depth\t${std.text.fmt_hex_u64(depth.to_bits().to_u64(), 8)}\n")
+                            let png = (try image.png_encode(image.Image { w, h, pixels: rgba }))
+                            let .Ok(png) = png else { return false }
+                            if !save("$out/$n.$name.png", png) { return false }
+                        }
+                        .Err(e) => index.push_str("$n\t$name\traster\t$e\n")
+                    }
+                }
+                .Err(e) => index.push_str("$n\t$name\terr\t$e\n")
+            }
+        }
+        n += 1
+    }
+    std.sys.Stdio.eprintln("font ${loaded / 1000} us, typeset ${typeset / 1000} us, raster ${drawing / 1000} us")
+    save("$out/index.tsv", index.into_vec()) && save("$out/gold.tsv", golds.into_vec())
+}
+
+/// Draws each SVG as the app would and says how large it came out, in pixels and in points.
+priv fn draw(out: str, files: [str]) -> bool needs { Tools } {
+    if (try std.sys.Fs.make_dir_all(out)) is .Err(_) { return false }
+    for path in files {
+        let read: Option<Vec<u8>> = try std.sys.Fs.read(path)
+        let .Some(bytes) = read else { return false }
+        let file = std.path.file_name_view(path) ?? "drawing.svg"
+        let name = file[..if file.ends_with(".svg") { file.len() - 4 } else { file.len() }]
+        match media.draw(bytes) {
+            .Ok((w, h, rgba, lsize)) => {
+                let png = (try image.png_encode(image.Image { w, h, pixels: rgba }))
+                let .Ok(png) = png else { return false }
+                if !save("$out/$name.png", png) { return false }
+                if (try std.sys.Stdio.write_out("$name\tok\t$w\t$h\t${lsize[0]}\t${lsize[1]}\n")) is .Err(_) { return false }
+            }
+            .Err(e) => { if (try std.sys.Stdio.write_out("$name\traster\t$e\n")) is .Err(_) { return false } }
+        }
+    }
+    true
+}
+
+pub fn main() -> u8 needs { Tools } {
+    let args = std.os.args()
+    let what = if args.len() > 0 { args[0].clone() } else { "" }
+    let done = if what == "glyphs" && args.len() == 3 {
+        glyphs(args[1], args[2])
+    } else if what == "chars" && args.len() == 3 {
+        chars(args[1], args[2])
+    } else if what == "gold" && args.len() == 3 {
+        media.goldsheet.sheet(args[1], args[2], "")
+    } else if what == "gold" && args.len() == 4 {
+        media.goldsheet.sheet(args[1], args[2], args[3])
+    } else if what == "page" && (args.len() == 5 || args.len() == 6) {
+        page(args[1..], args.len() == 6)
+    } else if what == "draw" && args.len() >= 3 {
+        draw(args[1], args[2..])
+    } else if what == "formulas" && args.len() >= 5 {
+        let read: Option<f32> = try std.num.parse_f32(args[4])
+        let size = read ?? 16.0
+        formulas(args[1], args[2], args[3], size, if args.len() > 5 { args[5] } else { "#1f1d1a" })
+    } else {
+        std.sys.Stdio.eprintln("sheet glyphs|chars ASSETS OUT, gold CORPUS OUT [FLAGS], formulas ASSETS CORPUS OUT SIZE [COLOR], draw OUT IN.svg…, or page IN.md PATH TITLE OUT.html [drawn]")
+        false
+    }
+    if done { 0 } else { 1 }
+}
+
+/// A label's lines as a measurer that knows no fonts gives them: one for each line of its text.
+priv fn rows(run: diagrams.Run) -> Vec<media.export.Line> {
+    let out: Vec<media.export.Line> = []
+    let at: u64 = 0
+    let n: u64 = 0
+    for line in run.text.split("\n") {
+        out.push(media.export.Line { start: at, end: at + line.len(), baseline: run.font.size + n.to_f32() * run.font.line_height })
+        at += line.len() + 1
+        n += 1
+    }
+    out
+}
+
+/// `said` is the document to read, the path it's said to be at, its title, and the page to write.
+priv fn page(said: [str], drawn: bool) -> bool needs { Tools } {
+    let read: Option<str> = try std.sys.Fs.read_text(said[0])
+    let .Some(text) = read else { return false }
+    let document = doc.parse_markdown(text, said[1])
+    let nowhere: f32 = std.f32.NAN
+    // A measure that isn't a number is one `diagrams` refuses, so each diagram prints as its source.
+    let made = media.export.html(document, said[2], "Charter", diagrams.Style.light(), { run =>
+        media.export.Set { size: if drawn { diagrams.fixed(run) } else { diagrams.Size { width: nowhere, height: nowhere } }, lines: rows(run) }
+    })
+    save(said[3], made)
+}

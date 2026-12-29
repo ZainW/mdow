@@ -1,0 +1,12 @@
+/// `kit`: the parts of rune-kit and Rune that Mdow uses, drawn on Blood's `ui`. `README.md` maps
+/// each Rune call to what to write here.
+Package {
+    name: "kit"
+    entry: "kit.entry.main"
+    test_caps: [.Env, .Fs, .Process, .Stdio]
+    deps: [
+        Dep { name: "motion", source: .Blood }
+        Dep { name: "ui", allow_ffi: true }
+    ]
+    test_deps: [Dep { name: "verify", source: .Blood }]
+}

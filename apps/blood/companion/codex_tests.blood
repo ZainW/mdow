@@ -1,0 +1,347 @@
+namespace companion.codex
+
+priv layer Quiet: companion.acp.Wake {
+    fn notify() {}
+}
+
+// The live Rust test starts installed Codex. This server takes up the profile
+// only if it receives the restricted filesystem and no overriding sandbox.
+test "live page permissions" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Quiet } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let env = std.sys.EnvMap.empty().set("HOME", dir.path())?
+        provide { std.sys.Env.Fixed(move env) } {
+            let events = companion.acp.scripted(.Codex, """
+                read -r init
+                echo '{"id":1,"result":{}}'
+                read -r initialized
+                read -r models
+                echo '{"id":2,"result":{"data":[]}}'
+                read -r thread
+                case "$$thread" in *sandbox*) exit 1 ;; esac
+                case "$$thread" in *thread/start*'"default_permissions":"mdow-page"'*'":minimal":"read"'*'":workspace_roots":{".":"read"}'*) ;; *) exit 2 ;; esac
+                echo '{"id":3,"result":{"thread":{"id":"page"},"activePermissionProfile":{"id":"mdow-page"}}}'
+                """, dir.path(), true, [], 1)
+            assert events.len() == 1 && events[0] is .Reply { result: .Ok(v), .. } && companion.json.word(v, "sessionId") == "page"
+        }
+    }
+}
+
+test "models paginate before opening threads and page permissions fail closed" {
+    let c = companion.acp.Client { agent: .Codex }
+    let out = companion.acp.Output {}
+    c.request(.{ to: .{ key: 1, ticket: 7 }, method: "session/new", params: .Null, page: true }, mut out)
+    assert out.lines[0].contains("requestAttestation")
+    let init = c.line(r#"{"id":1,"result":{}}"#)
+    assert init.lines[0].contains("initialized") && init.lines[1].contains("model/list")
+    let page = c.line(r#"{"id":2,"result":{"data":[{"id":"m","displayName":"Model","defaultReasoningEffort":"high","supportedReasoningEfforts":[{"reasoningEffort":"high"}]}],"nextCursor":"more"}}"#)
+    assert page.lines[0].contains("more")
+    c.request(.{ to: .{ key: 2, ticket: 8 }, method: "session/new", params: .Null }, mut out)
+    let threads = c.line(r#"{"id":3,"result":{"data":[{"model":"hidden","hidden":true}],"nextCursor":null}}"#)
+    assert threads.lines.len() == 2 && threads.lines[0].contains("mdow-page") && threads.lines[1].contains("workspace-write")
+    let refused = c.line(r#"{"id":4,"result":{"thread":{"id":"unsafe"},"model":"m"}}"#)
+    assert refused.landed[0] is .Reply { key: 1, result: .Err(error), .. } && error.contains("can’t be kept to one page")
+    assert c.route("unsafe").is_none()
+    let ok = c.line(r#"{"id":5,"result":{"thread":{"id":"docs"},"model":"m"}}"#)
+    assert ok.landed[0] is .Reply { key: 2, result: .Ok(r), .. } && companion.acp.models_in(r) == [("m", "Model")]
+    assert c.codex.threads.get(2)?.effort == "high"
+    c.request(.{ to: .{ key: 2, ticket: 9 }, method: "session/prompt",
+        params: std.json.Value.parse(r#"{"sessionId":"docs","prompt":[{"text":"a"},{"text":"b"}]}"#)? }, mut out)
+    assert out.lines[1].contains("a\\n\\nb") && out.lines[1].contains("high")
+    assert c.expire(companion.acp.PATIENCE).landed[0] is .Reply { ticket: 9, result: .Err("Codex didn’t answer."), .. }
+}
+
+test "closing the first chat mid-list keeps the next chat waiting for every model" {
+    let c = companion.acp.Client { agent: .Codex, ready: true }
+    let out = companion.acp.Output {}
+    c.request(.{ to: .{ key: 1, ticket: 1 }, method: "session/new", params: .Null }, mut out)
+    assert c.line(r#"{"id":1,"result":{"data":[{"id":"a"}],"nextCursor":"more"}}"#).lines.len() == 1
+    c.cancel(1, true, mut out)
+    c.request(.{ to: .{ key: 2, ticket: 2 }, method: "session/new", params: .Null }, mut out)
+    assert out.lines.len() == 1
+    assert c.line(r#"{"id":2,"result":{"data":[{"id":"b"}]}}"#).lines.len() == 1
+    let opened = c.line(r#"{"id":3,"result":{"thread":{"id":"second"}}}"#)
+    assert opened.landed.len() == 1 && opened.landed[0] is .Reply { key: 2, result: .Ok(v), .. } && companion.acp.models_in(v).len() == 2
+}
+
+test "a page is read with permissions of its own" {
+    let page = thread_params("/n/a", "", true)
+    assert page.get_view("sandbox").is_none()
+    let config = page.get("config")?
+    assert companion.acp.string(config, "default_permissions") == PAGE_PROFILE
+    assert config.get("permissions")?.get(PAGE_PROFILE)?.get("filesystem")? ==
+        std.json.Value.parse(r#"{":minimal":"read",":workspace_roots":{".":"read"}}"#)?
+    let document = thread_params("/docs", "", false)
+    assert companion.acp.string(document, "sandbox") == "workspace-write"
+    assert document.get("config")? == std.json.Value.parse(r#"{"mcp_servers":{}}"#)?
+    assert keeps_to_page(std.json.Value.parse(r#"{"activePermissionProfile":{"id":"mdow-page"}}"#)?)
+    assert !keeps_to_page(std.json.Value.parse("{}")?)
+    assert !keeps_to_page(std.json.Value.parse(r#"{"activePermissionProfile":{"id":":workspace"}}"#)?)
+}
+
+test "hunks apply" {
+    let old = "# Note\n\nTeh cat sat on the mat.\n"
+    let diff = "@@ -2,2 +2,2 @@\n \n-Teh cat sat on the mat.\n+The cat sat on the mat.\n"
+    assert apply(old, diff) == .Some("# Note\n\nThe cat sat on the mat.\n")
+    let two = "a\nb\nc\nd\ne\n"
+    let more = "@@ -1,2 +1,2 @@\n-a\n+A\n b\n@@ -4,2 +4,3 @@\n d\n-e\n+E\n+F\n"
+    assert apply(two, more) == .Some("A\nb\nc\nd\nE\nF\n")
+    assert apply("", "@@ -0,0 +1,2 @@\n+hi\n+there\n") == .Some("hi\nthere\n")
+    assert apply("a\n", "@@ -9 +9 @@\n-b\n").is_none()
+}
+
+test "commands read only inside the folder" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let d = dir.path()
+        let note = "$d/note.md"
+        let read = std.json.Value.parse("""
+            {"id":"x","command":"cat note.md","commandActions":[{"type":"read","command":"cat note.md","name":"note.md","path":${std.json.encode(note)}}]}
+            """)?
+        let c = command_call(read, d)
+        assert companion.acp.string(c, "kind") == "read"
+        assert companion.acp.string(c.get("rawInput")?, "path") == note
+        let other = std.json.Value.parse(r#"{"id":"x","commandActions":[{"type":"read","command":"cat /etc/hosts","name":"hosts","path":"/etc/hosts"}]}"#)?
+        assert companion.acp.string(command_call(other, d), "kind") == "execute"
+        let write = std.json.Value.parse(r#"{"id":"x","commandActions":[{"type":"unknown","command":"rm note.md"}]}"#)?
+        assert companion.acp.string(command_call(write, d), "kind") == "execute"
+        let search = std.json.Value.parse(r#"{"id":"x","commandActions":[{"type":"search","command":"rg cat","query":"cat","path":null}]}"#)?
+        assert companion.acp.string(command_call(search, d), "title") == "Search for cat"
+        let delete = "{\"path\":${std.json.encode(note)},\"kind\":{\"type\":\"delete\"},\"diff\":\"\"}"
+        assert companion.acp.string(change_call("x", std.json.Value.parse("[$delete]")?, d), "kind") == "delete"
+        let outside = std.json.Value.parse("""
+            [{"path":"/etc/hosts","kind":{"type":"update"},"diff":"@@ -1 +1 @@\\n-a\\n+b\\n"},$delete]
+            """)?
+        let denied = change_call("x", outside, d)
+        assert companion.acp.string(denied, "kind") == "other" && !denied.encode().contains("localhost")
+    }
+}
+
+priv fn quoted(word: str) -> str {
+    if word.contains("\\") || word.contains("'") {
+        return "\"${word.replace("\\", "\\\\").replace("\"", "\\\"")}\""
+    }
+    "'$word'"
+}
+
+test "only powershell that reads the folder runs" {
+    assert powershell_words("Get-Content 'notes.md'\\secret.txt").is_none()
+    assert powershell_words("Get-Content notes.md \\secret.txt").is_none()
+    assert powershell_words("Get-Content notes.md | Select-Object -First 20").is_some()
+    if std.os.windows() {
+        provide { std.sys.Host } {
+            let dir = std.r#test.TempDir.new()?
+            defer std.r#test.TempDir.close_quiet(move dir)
+            let d = dir.path()
+            let ps = quoted(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe")
+            let pwsh = quoted(r"C:\Program Files\PowerShell\7\pwsh.exe")
+            assert reads_only("$pwsh -Command 'Get-Content notes.md'", d)
+            for ok in ["Get-Content notes.md", "cat 'my notes.md'", "gci -Recurse -Filter *.md",
+                "Get-Content notes.md | Select-Object -First 20", "Select-String -Pattern teh -Path guide/intro.md",
+                "Get-Content '$d\\guide\\intro.md'"] {
+                assert reads_only("$ps -NoProfile -Command ${quoted(ok)}", d)
+            }
+            for no in [r"Get-Content C:\Users\me\.ssh\id_rsa", r"Get-Content -Path:C:\secret.txt",
+                r"Get-Content \\server\share\a.md", r"Get-Content \secret.txt", r"Get-Content ..\..\secret.txt",
+                "Get-Content env:TOKEN", r"Get-Content 'notes.md'\secret.txt", "Get-Content notes.md\rRemove-Item notes.md",
+                "Get-Content notes.md \\secret.txt", r"Get-Content notes.md,C:\secret.txt", "Get-Content ~/.zshrc",
+                "Get-Content notes.md > copy.md", "Get-Content notes.md | Set-Content copy.md", "Remove-Item notes.md",
+                "Get-ChildItem; Remove-Item notes.md", "Get-Content (Remove-Item notes.md)", "iex notes.md"] {
+                assert !reads_only("$ps -NoProfile -Command ${quoted(no)}", d)
+            }
+            for no in [r"cat 'C:\Users\me\.ssh\id_rsa'", r"cat '\\server\share\a'", "cat 'C:secret'"] {
+                assert !reads_only(no, d)
+            }
+        }
+    }
+}
+
+priv fn client() -> companion.acp.Client {
+    let c = companion.acp.Client { agent: .Codex, ready: true }
+    c.sessions.insert(4, "mdow-test-thread")
+    c.codex.threads.insert(4, .{ directory: "/docs", turn: .Some("old") })
+    c
+}
+
+test "a stopped turns end doesnt end the next" {
+    let c = client()
+    let out = companion.acp.Output {}
+    c.request(.{ to: .{ key: 4, ticket: 42 }, method: "session/prompt",
+        params: std.json.Value.parse(r#"{"sessionId":"mdow-test-thread","prompt":[{"text":"hi"}]}"#)? }, mut out)
+    assert out.lines[0].contains("turn/start")
+    let _ = c.line(r#"{"method":"turn/started","params":{"threadId":"mdow-test-thread","turn":{"id":"new"}}}"#)
+    assert c.line(r#"{"method":"item/agentMessage/delta","params":{"threadId":"mdow-test-thread","turnId":"old","delta":"late"}}"#).landed.is_empty()
+    let old = c.line(r#"{"method":"turn/completed","params":{"threadId":"mdow-test-thread","turn":{"id":"old","status":"interrupted"}}}"#)
+    assert old.landed.is_empty()
+    let new = c.line(r#"{"method":"turn/completed","params":{"threadId":"mdow-test-thread","turn":{"id":"new","status":"completed"}}}"#)
+    assert new.landed[0] is .Reply { key: 4, ticket: 42, result: .Ok(r) } && companion.json.word(r, "stopReason") == "end_turn"
+}
+
+priv fn asked(ticket: u64) -> companion.acp.Request {
+    .{ to: .{ key: 4, ticket }, method: "session/prompt", params: companion.json.object([("sessionId", .Str("mdow-test-thread"))]) }
+}
+
+test "a turn stopped before Codex names it is stopped once it does" {
+    let c = client()
+    let out = companion.acp.Output {}
+    c.request(asked(1), mut out)
+    c.cancel(4, false, mut out)
+    let named = c.line(r#"{"id":1,"result":{"turn":{"id":"one"}}}"#)
+    assert named.lines.len() == 1 && named.lines[0].contains("turn/interrupt") && named.lines[0].contains("\"one\"")
+    // It says so twice, and is told once.
+    assert c.line(r#"{"method":"turn/started","params":{"threadId":"mdow-test-thread","turn":{"id":"one"}}}"#).lines.is_empty()
+}
+
+test "a turn stopped before Codex names it stays out of the next, edits and end and all" {
+    provide { std.sys.Host } {
+        let c = client()
+        let out = companion.acp.Output {}
+        c.request(asked(1), mut out)
+        c.cancel(4, false, mut out)
+        c.request(asked(2), mut out)
+        let named = c.line(r#"{"id":1,"result":{"turn":{"id":"one"}}}"#)
+        assert named.lines.len() == 2 && named.lines[0].contains("turn/interrupt") && named.lines[1].contains("turn/start")
+        assert c.line(r#"{"method":"turn/started","params":{"threadId":"mdow-test-thread","turn":{"id":"one"}}}"#).landed.is_empty()
+        assert c.line(r#"{"method":"item/agentMessage/delta","params":{"threadId":"mdow-test-thread","turnId":"one","delta":"late"}}"#).landed.is_empty()
+        let edit = c.line(r#"{"id":12,"method":"item/fileChange/requestApproval","params":{"threadId":"mdow-test-thread","turnId":"one","itemId":"p"}}"#)
+        let said = companion.acp.Output {}
+        c.inspect(edit.checks[0], mut said)
+        assert said.landed.is_empty() && said.lines == [r#"{"id":12,"result":{"decision":"decline"}}"#]
+        assert c.line(r#"{"method":"turn/completed","params":{"threadId":"mdow-test-thread","turn":{"id":"one","status":"completed"}}}"#).landed.is_empty()
+        let _ = c.line(r#"{"id":3,"result":{"turn":{"id":"two"}}}"#)
+        let end = c.line(r#"{"method":"turn/completed","params":{"threadId":"mdow-test-thread","turn":{"id":"two","status":"completed"}}}"#)
+        assert end.landed[0] is .Reply { ticket: 2, result: .Ok(_), .. }
+    }
+}
+
+test "a review is answered once, and closing the chat declines what's left" {
+    provide { std.sys.Host } {
+        let c = client()
+        let out = companion.acp.Output {}
+        let start = c.line(r#"{"method":"item/started","params":{"threadId":"mdow-test-thread","item":{"id":"p","type":"fileChange","changes":[{"path":"a.md","kind":{"type":"add"},"diff":"hello"}]}}}"#)
+        c.inspect(start.checks[0], mut out)
+        for id in 12..14 {
+            let edit = c.line("{\"id\":$id,\"method\":\"item/fileChange/requestApproval\",\"params\":{\"threadId\":\"mdow-test-thread\",\"itemId\":\"p\"}}")
+            c.inspect(edit.checks[0], mut out)
+        }
+        assert c.asks.len() == 2
+        let first = c.asks[0].id.clone()
+        c.settle(first, true, mut out)
+        c.settle(first, false, mut out)
+        c.cancel(4, true, mut out)
+        assert out.lines.count({ l => l.contains("accept") }) == 1 && out.lines.count({ l => l.contains("decline") }) == 1
+    }
+}
+
+test "paragraphs and summaries stream once" {
+    let c = client()
+    let a = c.line(r#"{"method":"item/agentMessage/delta","params":{"threadId":"mdow-test-thread","itemId":"a","delta":"First"}}"#)
+    assert a.landed[0] is .Event { key: 4, event: .Update(v) } && v.encode().contains("First")
+    assert c.line(r#"{"method":"item/completed","params":{"threadId":"mdow-test-thread","item":{"id":"a","type":"agentMessage","text":"First"}}}"#).landed.is_empty()
+    let b = c.line(r#"{"method":"item/completed","params":{"threadId":"mdow-test-thread","item":{"id":"b","type":"agentMessage","text":"Second"}}}"#)
+    assert b.landed[0] is .Event { key: 4, event: .Update(v) } && v.encode().contains("\\n\\nSecond")
+    let thought = c.line(r#"{"method":"item/reasoning/summaryTextDelta","params":{"threadId":"mdow-test-thread","itemId":"r","delta":"Thinking"}}"#)
+    assert thought.landed[0] is .Event { key: 4, event: .Update(v) } && v.encode().contains("agent_thought_chunk")
+    assert c.line(r#"{"method":"item/completed","params":{"threadId":"mdow-test-thread","item":{"id":"r","type":"reasoning","summary":["Thinking"]}}}"#).landed.is_empty()
+}
+
+test "a command described as a search can still be denied and a patch waits for approval" {
+    provide { std.sys.Host } {
+        let c = client()
+        let check = c.line(r#"{"id":"r","method":"item/commandExecution/requestApproval","params":{"threadId":"mdow-test-thread","command":"find . -delete","commandActions":[{"type":"search"}]}}"#)
+        let out = companion.acp.Output {}
+        c.inspect(check.checks[0], mut out)
+        assert out.lines[0] == r#"{"id":"r","result":{"decision":"decline"}}"#
+        assert out.landed[0] is .Event { event: .Update(v), .. } && v.encode().contains("mdow_declined")
+        let start = c.line(r#"{"method":"item/started","params":{"threadId":"mdow-test-thread","item":{"id":"p","type":"fileChange","changes":[{"path":"a.md","kind":{"type":"add"},"diff":"hello"}]}}}"#)
+        c.inspect(start.checks[0], mut out)
+        let edit = c.line(r#"{"id":12,"method":"item/fileChange/requestApproval","params":{"threadId":"mdow-test-thread","itemId":"p"}}"#)
+        c.inspect(edit.checks[0], mut out)
+        assert out.lines.len() == 1 && out.landed[2] is .Event { event: .Permission { call, .. }, .. } && call.encode().contains("hello")
+        c.respond(std.json.Value.parse(r#"{"rpc":12}"#)?, [], true, mut out)
+        assert out.lines[1] == r#"{"id":12,"result":{"decision":"accept"}}"#
+    }
+}
+
+test "one outside path rules out the whole edit including symlinks" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let d = dir.join("docs")?
+        std.sys.Fs.make_dir_all(d)?
+        std.sys.write_text(dir.join("outside")?, "hidden text")?
+        std.sys.Fs.symlink(dir.join("outside")?, "$d/escape")?
+        for path in ["../outside", "$d/escape", "escape"] {
+            let patch = std.json.Value.parse("""
+                [{"path":"$path","kind":{"type":"update"},"diff":"text"},{"path":"file.md","kind":{"type":"delete"}}]
+                """)?
+            let call = change_call("p", patch, d)
+            assert companion.json.word(call, "kind") == "other" && !call.encode().contains("hidden text")
+        }
+        assert !reads_only("cat $d/escape", d)
+        let moved = std.json.Value.parse(r#"[{"path":"file.md","kind":{"type":"update","move_path":"next.md"}}]"#)?
+        assert companion.json.word(change_call("m", moved, d), "kind") == "move"
+    }
+}
+
+test "only commands that read the folder run" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let d = dir.path()
+        for ok in ["/usr/bin/bash -lc 'cat notes.md'", "rg -n 'cat|dog' . | head -20",
+            "sed -n '1,80p' notes.md", "find . -name '*.md'", "ls -la", "grep -rn \"Teh\" .",
+            r#"grep -n "costs \$5" notes.md"#] {
+            assert reads_only(ok, d)
+        }
+        for no in ["find . -name '*.md' -delete", "find . -exec rm {} ;", "bash -lc 'cat notes.md > copy.md'",
+            "cat /etc/hosts", "cat ../../.zshrc", "cat ~/.zshrc", "rg --pre=sh x .", "sed -i 's/a/b/' notes.md",
+            "sed -n 'w out' notes.md", "cat notes.md && rm notes.md", "echo \"$(rm -rf .)\"",
+            r#"cat "\\/etc/hosts\n""#, "rm notes.md", "python3 -c 'print(1)'", "cat 'unterminated"] {
+            assert !reads_only(no, d)
+        }
+    }
+}
+
+
+priv fn nameless(ticket: u64, text: str) -> companion.acp.Request {
+    .{ to: .{ key: 4, ticket }, method: "session/prompt",
+        params: companion.json.object([("sessionId", .Str("mdow-test-nameless")),
+            ("prompt", companion.acp.list([companion.json.object([("text", .Str(text.clone()))])]))]) }
+}
+
+test "a turn stopped before it has a name is stopped once it does" {
+    provide { std.sys.Host } {
+    let c = companion.acp.Client { agent: .Codex, ready: true }
+    c.sessions.insert(4, "mdow-test-nameless")
+    c.codex.threads.insert(4, .{ directory: "/d" })
+    let out = companion.acp.Output {}
+    c.request(nameless(1, "one"), mut out)
+    assert out.lines.len() == 1 && out.lines[0].contains("turn/start")
+    c.cancel(4, false, mut out)
+    assert out.lines.len() == 1
+    // The next question waits: asked now, it would join the turn being stopped.
+    c.request(nameless(2, "two"), mut out)
+    assert out.landed.len() == 1 && out.landed[0] is .Reply { ticket: 1, result: .Err(_), .. }
+    assert out.lines.len() == 1
+    let said = c.line(r#"{"method":"item/agentMessage/delta","params":{"threadId":"mdow-test-nameless","turnId":"first","itemId":"first","delta":"first"}}"#)
+    assert said.landed.is_empty()
+    let edit = c.line(r#"{"id":70,"method":"item/fileChange/requestApproval","params":{"threadId":"mdow-test-nameless","turnId":"first","itemId":"e"}}"#)
+    let declined = companion.acp.Output {}
+    c.inspect(edit.checks[0], mut declined)
+    assert declined.landed.is_empty() && declined.lines == [r#"{"id":70,"result":{"decision":"decline"}}"#]
+    let named = c.line(r#"{"id":1,"result":{"turn":{"id":"first"}}}"#)
+    assert named.lines.len() == 2 && named.lines[0].contains("turn/interrupt") && named.lines[0].contains("\"first\"")
+    assert named.lines[1].contains("turn/start") && named.lines[1].contains("\"two\"")
+    let started = c.line(r#"{"id":3,"result":{"turn":{"id":"second"}}}"#)
+    assert started.lines.is_empty()
+    assert c.line(r#"{"method":"item/agentMessage/delta","params":{"threadId":"mdow-test-nameless","turnId":"first","itemId":"first","delta":"first"}}"#).landed.is_empty()
+    let word = c.line(r#"{"method":"item/agentMessage/delta","params":{"threadId":"mdow-test-nameless","turnId":"second","itemId":"second","delta":"second"}}"#)
+    assert word.landed.len() == 1 && word.landed[0] is .Event { key: 4, turn: 2, event: .Update(u), .. } && companion.acp.string(companion.acp.field(u, "content"), "text").contains("second")
+    let _ = c.line(r#"{"method":"turn/completed","params":{"threadId":"mdow-test-nameless","turn":{"id":"first","status":"interrupted"}}}"#)
+    let done = c.line(r#"{"method":"turn/completed","params":{"threadId":"mdow-test-nameless","turn":{"id":"second","status":"completed"}}}"#)
+    assert done.landed.len() == 1 && done.landed[0] is .Reply { ticket: 2, result: .Ok(r), .. } && companion.json.word(r, "stopReason") == "end_turn"
+    }
+}

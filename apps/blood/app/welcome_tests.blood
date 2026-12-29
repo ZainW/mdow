@@ -1,0 +1,45 @@
+namespace mdow
+
+test "a_launch_opens_the_paths_that_exist" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        sidebar_fixture(temp.path())?
+        let readme = temp.join("README.md")?
+        let args = ["--flag", "README.md", "gone.md", "-NSDocumentRevisionsDebugMode", "guide"]
+        assert paths_in(args, temp.path()) == [readme.clone()]
+        assert paths_in([readme.clone()], "/") == [readme]
+    }
+}
+
+test "welcome_stacks_the_actions_and_opens_a_recent_document" {
+    provide { std.sys.Host, ui.WindowHost, SidebarWork } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        sidebar_fixture(temp.path())?
+        let path = temp.join("README.md")?
+        let r = sidebar_rig([path.clone()], 460.0, 640.0)?
+        defer r.close()
+        r.side_msg(.Run(.NewTab))
+        r.frame(0.0)
+        r.frame(1.0)
+        assert r.side_rect("welcome-folder").y > r.side_rect("welcome-open").y
+        assert r.click("welcome-recent-0")
+        assert r.state().here().path() == .Some(path)
+    }
+}
+
+test "a_recent_card_says_its_path" {
+    provide { std.sys.Host, ui.WindowHost, SidebarWork } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        sidebar_fixture(temp.path())?
+        let path = temp.join("README.md")?
+        let r = sidebar_rig([path.clone()])?
+        defer r.close()
+        r.side_msg(.Run(.NewTab))
+        r.frame(0.0)
+        r.frame(1.0)
+        assert r.side_says("welcome-recent-0").contains(path)
+    }
+}

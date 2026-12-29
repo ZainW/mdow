@@ -1,0 +1,35 @@
+/// What the kit's tests draw with.
+namespace kit.tests
+
+fn glow(a: f32) -> ui.Color { ui.Color { r: 1.0, g: 1.0, b: 1.0, a } }
+fn brown(a: f32) -> ui.Color { kit.alpha(kit.hex(0x3C2D1E), a) }
+
+/// A light or dark palette.
+fn pal(dark: bool) -> kit.Pal {
+    if dark {
+        kit.Pal {
+            dark: true
+            chrome: kit.hex(0x131313), paper: kit.hex(0x1B1B1B), elevated: kit.hex(0x242424), well: kit.hex(0x161616)
+            text: kit.hex(0xECECEC), secondary: kit.hex(0xA3A3A3), tertiary: kit.hex(0x8E8E8E)
+            line: glow(0.08), strong_line: glow(0.14), hover: glow(0.05), selected: glow(0.12)
+            accent: kit.hex(0xE08A66), accent_soft: kit.alpha(kit.hex(0xE08A66), 0.16)
+            green: kit.hex(0x7BC48D), red: kit.hex(0xF16F87), amber: kit.hex(0xD9AE5C), blue: kit.hex(0x86AEDB)
+            added_line: kit.alpha(kit.hex(0x5FBF77), 0.11), removed: kit.hex(0xE5847A), removed_line: kit.alpha(kit.hex(0xE5655A), 0.11)
+            added_word: kit.alpha(kit.hex(0x5FBF77), 0.22), removed_word: kit.alpha(kit.hex(0xE5655A), 0.22)
+        }
+    } else {
+        kit.Pal {
+            dark: false
+            chrome: kit.hex(0xF3F1EB), paper: kit.hex(0xFDFCF9), elevated: kit.hex(0xFFFFFF), well: kit.hex(0xF5F3ED)
+            text: kit.hex(0x1E1C19), secondary: kit.hex(0x5E5951), tertiary: kit.hex(0x716B62)
+            line: brown(0.1), strong_line: brown(0.16), hover: brown(0.05), selected: brown(0.12)
+            accent: kit.hex(0xA64B26), accent_soft: kit.alpha(kit.hex(0xB95A33), 0.12)
+            green: kit.hex(0x3F7D4E), red: kit.hex(0xB34157), amber: kit.hex(0x9A6B12), blue: kit.hex(0x3C6A9E)
+            added_line: kit.alpha(kit.hex(0x3F9A55), 0.11), removed: kit.hex(0xB4443A), removed_line: kit.alpha(kit.hex(0xC9483C), 0.09)
+            added_word: kit.alpha(kit.hex(0x3F9A55), 0.22), removed_word: kit.alpha(kit.hex(0xC9483C), 0.2)
+        }
+    }
+}
+
+fn item(id: u32, title: str) -> kit.MenuItem { kit.MenuItem { id, title: title.clone() } }
+fn choice(id: u32, title: str, ticked: bool) -> kit.MenuItem { kit.MenuItem { id, title: title.clone(), tickable: true, ticked } }

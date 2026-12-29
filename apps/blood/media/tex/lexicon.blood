@@ -1,0 +1,93 @@
+/// Unicode atoms that are always on, and the optional lexicons.
+///
+/// A bare word is one maximal run of ASCII letters. The parser accepts the
+/// run only when the whole word is in this table, so `sinh` is not `sin`
+/// plus `h` and `xsin` stays letters. The rule is documented on
+/// `ParseOptions.with_bare_operators`.
+namespace media.tex
+
+priv fn is_superscript_char(c: u32) -> bool { superscript_base(c) is .Some(_) }
+
+/// Each superscript digit, letter, or minus with the ASCII character it stands for.
+priv const SUPERSCRIPTS: [(u32, u8); 37] = [
+    (0x2070, '0'),
+    (0x00B9, '1'),
+    (0x00B2, '2'),
+    (0x00B3, '3'),
+    (0x2074, '4'),
+    (0x2075, '5'),
+    (0x2076, '6'),
+    (0x2077, '7'),
+    (0x2078, '8'),
+    (0x2079, '9'),
+    (0x207B, '-'),
+    (0x1D43, 'a'),
+    (0x1D47, 'b'),
+    (0x1D9C, 'c'),
+    (0x1D48, 'd'),
+    (0x1D49, 'e'),
+    (0x1DA0, 'f'),
+    (0x1D4D, 'g'),
+    (0x02B0, 'h'),
+    (0x2071, 'i'),
+    (0x02B2, 'j'),
+    (0x1D4F, 'k'),
+    (0x02E1, 'l'),
+    (0x1D50, 'm'),
+    (0x207F, 'n'),
+    (0x1D52, 'o'),
+    (0x1D56, 'p'),
+    (0x107A5, 'q'),
+    (0x02B3, 'r'),
+    (0x02E2, 's'),
+    (0x1D57, 't'),
+    (0x1D58, 'u'),
+    (0x1D5B, 'v'),
+    (0x02B7, 'w'),
+    (0x02E3, 'x'),
+    (0x02B8, 'y'),
+    (0x1DBB, 'z'),
+]
+
+/// Map a superscript digit, letter, or minus back to the ASCII character
+/// `atom_kind` classifies.
+priv fn superscript_base(c: u32) -> Option<u32> {
+    for pair in SUPERSCRIPTS {
+        if pair.0 == c { return .Some(pair.1.to_u32()) }
+    }
+    .None
+}
+
+priv fn unicode_symbol(c: u32) -> Option<str> {
+    // α Γ π ≤ ≥ ≠ ∞ × · ⋅
+    if c == 0x03B1 { return .Some("alpha") }
+    if c == 0x0393 { return .Some("Gamma") }
+    if c == 0x03C0 { return .Some("pi") }
+    if c == 0x2264 { return .Some("leq") }
+    if c == 0x2265 { return .Some("geq") }
+    if c == 0x2260 { return .Some("neq") }
+    if c == 0x221E { return .Some("infty") }
+    if c == 0x00D7 { return .Some("times") }
+    if c == 0x00B7 || c == 0x22C5 { return .Some("cdot") }
+    .None
+}
+
+/// `in_cases` makes the identifier `otherwise` a text node. Every other word
+/// is the operator table or `\zeta`.
+priv fn bare_identifier(word: str, in_cases: bool) -> Option<MathNode> {
+    if in_cases && word == "otherwise" { return .Some(.Text(TextRun.plain("otherwise"), .Text)) }
+    if word == "zeta" { return .Some(.Symbol("zeta")) }
+    let limits = operator_limits(word)?
+    .Some(.Operator(word.clone(), limits))
+}
+
+priv fn operator_limits(word: str) -> Option<bool> {
+    match word {
+        "sin" | "cos" | "tan" | "cot" | "sec" | "csc" | "arcsin" | "arccos" | "arctan" | "sinh" | "cosh" | "tanh"
+            | "coth" | "log" | "ln" | "lg" | "exp" | "limsup" | "liminf" | "sup" | "inf" | "max" | "min" | "det"
+            | "dim" | "ker" | "deg" | "gcd" | "lcm" | "Pr" | "arg" => .Some(false)
+        "coprod" | "bigcup" | "bigcap" | "bigsqcup" | "bigvee" | "bigwedge" | "bigoplus" | "bigotimes"
+            | "biguplus" => .Some(true)
+        _ => .None
+    }
+}

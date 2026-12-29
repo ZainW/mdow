@@ -1,0 +1,104 @@
+/// A document as a pane holds it.
+namespace reader
+
+pub struct LoadedDoc {
+    pub path: str
+    pub doc: doc.Doc = doc.Doc {}
+    /// Gaps above each row, in units of the body size.
+    pub gaps: Vec<f64> = []
+    /// An HTML file, shown by WebKit as the page itself. Without WebKit it's read as a document:
+    /// turned into markdown and drawn like any other.
+    pub html: bool = false
+    pub error: Option<data.files.ErrorKind> = .None
+    /// Bumped on every reload, so rows rebuild.
+    pub version: u64
+    pub modified: Option<i64> = .None
+    /// The `<details>` the reader opened or closed, by id: the rest are as the document has them.
+    pub toggled: Set<u64> = Set.new<u64>()
+    /// Names each row to the list, which keeps the place in the page by them. A reload keeps the
+    /// names of the rows it leaves alone or edits, wherever they move to.
+    pub rows: Vec<u32> = []
+    /// Each row's texts as find searches them, made once the find bar first opens on it.
+    pub find_texts: Option<Vec<Vec<str>>> = .None
+    /// The diagrams drawn so far, laid out, oldest first.
+    pub diagrams: Vec<reader.diagram.Laid> = []
+    /// Whether each block may be memoized: a diagram asks to be laid out and a linked image
+    /// captures the tip state, both through messages a memo replay would repeat.
+    pub memo_ok: Vec<bool> = []
+}
+
+priv fn memo_ok_block(b: doc.Block) -> bool {
+    match b {
+        // A diagram tells the page its layout on every draw; a linked image captures the tip's
+        // state; a table hides lines far from the view by its row's place on the screen.
+        .Mermaid(_) | .Table(_) => return false
+        .Images(images) => for i in images { if i.link.is_some() { return false } }
+        _ => {}
+    }
+    let ok = true
+    b.children { list => for inner in list { if !memo_ok_block(inner) { ok = false } } }
+    ok
+}
+
+/// The most diagrams a document keeps laid out: more than can be on screen, or a draw would lay
+/// some out again each frame.
+priv const DIAGRAMS: u64 = 64
+
+/// Keeps a diagram a draw laid out, for the next one. Those in other colours won't be drawn again.
+pub fn LoadedDoc.keep_diagram(mut d: LoadedDoc, move l: reader.diagram.Laid) {
+    if d.diagrams.any({ k => k.of == l.of && k.src == l.src }) { return }
+    d.diagrams.retain { k => k.of.palette == l.of.palette }
+    let spare = d.diagrams.len() >= DIAGRAMS
+    d.diagrams.retain { _ => !std.mem.replace(mut spare, false) }
+    d.diagrams.push(move l)
+}
+
+/// When the file was last written, or none if it can't be read.
+pub fn modified(path: str) -> Option<i64> needs { std.sys.Fs } {
+    let .Ok(info) = try data.paths.metadata(path) else { return .None }
+    .Some(info.modified.ns)
+}
+
+pub fn LoadedDoc.load(path: str, version: u64) -> LoadedDoc needs { std.sys.Fs } {
+    let full = data.files.normalize(path)
+    let d = LoadedDoc { modified: modified(full), path: full, version }
+    d.html = data.platform.MAC && data.files.is_html(d.path)
+    let text = try { data.files.read_document(d.path)? } catch {
+        data.files.Unread { kind } => {
+            d.error = .Some(kind)
+            return d
+        }
+    }
+    d.set(doc.parse(text, d.path))
+    d
+}
+
+fn LoadedDoc.set(mut d: LoadedDoc, move parsed: doc.Doc) {
+    d.gaps = doc.gaps(parsed.blocks)
+    d.rows = []
+    d.memo_ok = []
+    for b in parsed.blocks {
+        d.rows.push(d.rows.len().to_u32())
+        d.memo_ok.push(memo_ok_block(b))
+    }
+    d.doc = move parsed
+}
+
+/// A frontmatter or HTML title, falling back to the file's name.
+pub fn LoadedDoc.title(d: LoadedDoc) -> str {
+    if d.doc.title is .Some(title) { return title.clone() }
+    data.files.display_name(d.path)
+}
+
+/// What the page is called where it's announced: its first heading too, before the file's name.
+fn LoadedDoc.label(d: LoadedDoc) -> str {
+    if d.doc.title.is_none() && !d.doc.headings.is_empty() { return d.doc.headings[0].text.clone() }
+    d.title()
+}
+
+pub fn LoadedDoc.keeping(move d: LoadedDoc, move old: Option<LoadedDoc>) -> LoadedDoc {
+    let .Some(was) = old else { return d }
+    d.rows = kept_rows(was, d)
+    if was.doc.details == d.doc.details { d.toggled = std.mem.take(mut was.toggled) }
+    d
+}

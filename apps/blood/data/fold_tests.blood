@@ -1,0 +1,12 @@
+namespace data.fold
+
+test "case folding keeps the bytes of whole graphemes in mixed text" {
+    let f = Fold {}
+    let words = "ñ CAFe\u{301} I"
+    assert f.find(words, "cafe") == [Range { start: 3, end: 9 }]
+    assert f.find(words, "CAFÉ") == [Range { start: 3, end: 9 }]
+    assert f.find(words, "i") == [Range { start: 10, end: 11 }]
+    let tr = Fold.for_language("tr")
+    assert tr.find(words, "i").is_empty()
+    assert tr.find(words, "ı") == [Range { start: 10, end: 11 }]
+}
