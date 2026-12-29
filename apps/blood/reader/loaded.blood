@@ -24,6 +24,47 @@ pub struct LoadedDoc {
     pub diagrams: Vec<reader.diagram.Laid> = []
     /// The document mentions a keyboard symbol, which always looks among the fallback faces.
     pub keyboard: bool = false
+    /// What each top-level row holds, worked out once from its block tree: `ROW_MEDIA`,
+    /// `ROW_DETAILS`, `ROW_MERMAID`, `ROW_LINKED_IMAGE`, `ROW_CODE`.
+    pub row_flags: Vec<u8> = []
+    /// How many tables each top-level row holds.
+    pub row_tables: Vec<u32> = []
+}
+
+pub const ROW_MEDIA: u8 = 1u8
+pub const ROW_DETAILS: u8 = 2u8
+pub const ROW_MERMAID: u8 = 4u8
+pub const ROW_LINKED_IMAGE: u8 = 8u8
+pub const ROW_CODE: u8 = 16u8
+
+priv fn inline_media(xs: [doc.Inline]) -> bool {
+    for x in xs {
+        match x {
+            .Image { .. } | .Math(_) => return true
+            _ => {}
+        }
+        let found = false
+        x.children { cs => if inline_media(cs) { found = true } }
+        if found { return true }
+    }
+    false
+}
+
+priv fn block_scan(b: doc.Block, mut flags: u8, mut tables: u32) {
+    match b {
+        .Details { .. } => flags = flags | ROW_DETAILS
+        .Mermaid(_) => flags = flags | ROW_MERMAID
+        .Table(_) => tables += 1
+        .Images(images) => {
+            flags = flags | ROW_MEDIA
+            for i in images { if i.link.is_some() { flags = flags | ROW_LINKED_IMAGE } }
+        }
+        .Math(_) => flags = flags | ROW_MEDIA
+        .Code(_) => flags = flags | ROW_CODE
+        _ => {}
+    }
+    b.inlines { xs => if inline_media(xs) { flags = flags | ROW_MEDIA } }
+    b.children { cs => for c in cs { block_scan(c, mut flags, mut tables) } }
 }
 
 /// The most diagrams a document keeps laid out: more than can be on screen, or a draw would lay
@@ -84,7 +125,16 @@ fn mentions_key(text: str) -> bool {
 fn LoadedDoc.set(mut d: LoadedDoc, move parsed: doc.Doc) {
     d.gaps = doc.gaps(parsed.blocks)
     d.rows = []
-    for _ in parsed.blocks { d.rows.push(d.rows.len().to_u32()) }
+    d.row_flags = []
+    d.row_tables = []
+    for b in parsed.blocks {
+        d.rows.push(d.rows.len().to_u32())
+        let flags: u8 = 0u8
+        let tables: u32 = 0u32
+        block_scan(b, mut flags, mut tables)
+        d.row_flags.push(flags)
+        d.row_tables.push(tables)
+    }
     d.doc = move parsed
 }
 
