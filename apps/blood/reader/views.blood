@@ -192,6 +192,9 @@ priv fn row(d: LoadedDoc, page: Page, i: u64, side: f32, st: ReadStyle, p: look.
 pub fn document(d: LoadedDoc, page: Page, p: look.Palette, mut v: ui.View<Msg>) {
     let (side, column) = measure(page.prefs, page.width)
     let st = ReadStyle { column, ..page.style }
+    // A document that uses keyboard symbols will need the machine's symbol faces; warming their
+    // one-time lookup now keeps it out of the first scroll frame that brings one into view.
+    if d.keyboard { let _ = v.measure_text("\u{2318}", kit.reading(st.size, 400.0).font()) }
     let ink = kit.PageInk {
         selection: p.selection, selecting: p.selecting, ground: p.paper, radius: p.r(4.0), hit: p.find_match, hit_ink: p.text, current: p.find_current, current_ink: p.on_find_current
         link: p.accent_text, thumb: p.thumb, thumb_rest: p.line

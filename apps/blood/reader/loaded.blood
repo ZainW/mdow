@@ -22,6 +22,8 @@ pub struct LoadedDoc {
     pub find_texts: Option<Vec<Vec<str>>> = .None
     /// The diagrams drawn so far, laid out, oldest first.
     pub diagrams: Vec<reader.diagram.Laid> = []
+    /// The document mentions a keyboard symbol, which always looks among the fallback faces.
+    pub keyboard: bool = false
 }
 
 /// The most diagrams a document keeps laid out: more than can be on screen, or a draw would lay
@@ -53,8 +55,30 @@ pub fn LoadedDoc.load(path: str, version: u64) -> LoadedDoc needs { std.sys.Fs }
             return d
         }
     }
+    d.keyboard = mentions_key(text)
     d.set(doc.parse(text, d.path))
     d
+}
+
+/// The keyboard's symbols, which the type never draws from its own face alone.
+priv fn key_symbol(c: u32) -> bool {
+    match c {
+        0x2318 | 0x21E7 | 0x2325 | 0x2303 | 0x23CE | 0x21A9 | 0x21B5 | 0x232B | 0x2326 | 0x238B | 0x21E5
+        | 0x21E4 | 0x21EA | 0x21DE | 0x21DF | 0x2324 | 0x2327 | 0x23CF => true
+        _ => false
+    }
+}
+
+fn mentions_key(text: str) -> bool {
+    let i: u64 = 0
+    let n = text.len()
+    while i < n {
+        if text.byte(i) < 0x80u8 { i += 1; continue }
+        let (c, next) = kit.char_at(text, i)
+        if key_symbol(c) { return true }
+        i = next
+    }
+    false
 }
 
 fn LoadedDoc.set(mut d: LoadedDoc, move parsed: doc.Doc) {
