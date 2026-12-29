@@ -718,6 +718,7 @@ priv fn htm_scratch_reset(mut sc: HtmScratch) {
     sc.blk.inl.html_tags.mode = .Html
     sc.blk.inl.html_tags.compact = false
     sc.blk.inl.pool.clear()
+    sc.blk.inl.pool_meta.clear()
     sc.blk.cell_buf.clear()
     sc.blk.cell_unesc.clear()
     sc.blk.dspans.clear()

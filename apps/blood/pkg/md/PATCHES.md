@@ -24,6 +24,8 @@ the event stream.
   next line, keeping the title out of tables and setext headings.
 - `md.blood` marks `out_repeat` `@inline(never)` to keep the generated code small.
 - `casefold` (`reference.blood`) lets footnote labels match with the folding references already have.
-- In reader mode the GFM email pass scans source spans only, not entity- or escape-decoded text, so
-  `reader&#64;example.com` stays plain text as Rust's reader shows it; `to_html`/`github` keep
-  upstream 0.0.26's decoded-email matching.
+- In reader mode the GFM email pass follows comrak's literal-span rule: a candidate must be all
+  literal source bytes, so entities and escapes never join one (`reader&#64;example.com` stays
+  plain) and escapes split text nodes; unmatched `[` depth suppresses `@`, and local/protocol/domain
+  bounds plus the final alphabetic byte match comrak. `to_html`/`github` keep upstream 0.0.26's
+  decoded-email matching.

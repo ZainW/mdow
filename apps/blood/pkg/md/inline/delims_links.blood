@@ -319,16 +319,20 @@ priv fn dstack_cut_slow(mut s: DStack, len: u64) {
 }
 
 @overflow(wrap)
-priv fn tr_push_src_pool(mut tr: TextRun, mut pool: Vec<u8>, sb: [u8], st: u64, en: u64) {
+priv fn tr_push_src_pool(mut tr: TextRun, mut pool: Vec<u8>, mut meta: Vec<u8>, sb: [u8], st: u64, en: u64) {
     match tr {
         TextRun.Src { st: s0, en: e0 } => {
             let pst: u64 = pool.len()
+            let added: u64 = (e0 - s0) + (en - st)
             pool.push_bytes(sb[s0..e0])
             pool.push_bytes(sb[st..en])
+            if added > 0u64 { meta.resize_u8(meta.len() + added, 0u8) }
             tr = TextRun.Pool { st: pst, en: pool.len() }
         }
         TextRun.Pool { st: pst, en: _ } => {
+            let added: u64 = en - st
             pool.push_bytes(sb[st..en])
+            if added > 0u64 { meta.resize_u8(meta.len() + added, 0u8) }
             tr = TextRun.Pool { st: pst, en: pool.len() }
         }
         TextRun.Empty => { tr = TextRun.Src { st, en } }
@@ -336,7 +340,7 @@ priv fn tr_push_src_pool(mut tr: TextRun, mut pool: Vec<u8>, sb: [u8], st: u64, 
 }
 
 @inline(always) @overflow(wrap)
-priv fn tr_push_src(mut tr: TextRun, mut pool: Vec<u8>, sb: [u8], st: u64, en: u64) {
+priv fn tr_push_src(mut tr: TextRun, mut pool: Vec<u8>, mut meta: Vec<u8>, sb: [u8], st: u64, en: u64) {
     if st >= en { return }
     if tr is TextRun.Empty {
         tr = TextRun.Src { st, en }
@@ -346,27 +350,40 @@ priv fn tr_push_src(mut tr: TextRun, mut pool: Vec<u8>, sb: [u8], st: u64, en: u
         tr = TextRun.Src { st: s0, en }
         return
     }
-    tr_push_src_pool(mut tr, mut pool, sb, st, en)
+    tr_push_src_pool(mut tr, mut pool, mut meta, sb, st, en)
 }
 
 @inline @overflow(wrap)
-priv fn tr_push_byte(mut tr: TextRun, mut pool: Vec<u8>, sb: [u8], b: u8) {
+priv fn tr_push_byte(mut tr: TextRun, mut pool: Vec<u8>, mut meta: Vec<u8>, sb: [u8], b: u8) {
     let pst: u64 = match tr {
         TextRun.Empty => pool.len(),
-        TextRun.Src { st: s0, en: e0 } => { let p: u64 = pool.len(); pool.push_bytes(sb[s0..e0]); p }
+        TextRun.Src { st: s0, en: e0 } => {
+            let p: u64 = pool.len()
+            let n: u64 = e0 - s0
+            pool.push_bytes(sb[s0..e0])
+            if n > 0u64 { meta.resize_u8(meta.len() + n, 0u8) }
+            p
+        }
         TextRun.Pool { st: p, en: _ } => p,
     }
     pool.push(b)
+    meta.push(2u8)
     tr = TextRun.Pool { st: pst, en: pool.len() }
 }
 
 /// Flushes a pending `Src` run into `pool` and returns the offset that run now starts at, so
 /// bytes decoded from a character reference can join the same text run.
 @inline @overflow(wrap)
-priv fn tr_open_pool(mut tr: TextRun, mut pool: Vec<u8>, sb: [u8]) -> u64 {
+priv fn tr_open_pool(mut tr: TextRun, mut pool: Vec<u8>, mut meta: Vec<u8>, sb: [u8]) -> u64 {
     match tr {
         TextRun.Empty => pool.len(),
-        TextRun.Src { st, en } => { let p: u64 = pool.len(); pool.push_bytes(sb[st..en]); p }
+        TextRun.Src { st, en } => {
+            let p: u64 = pool.len()
+            let n: u64 = en - st
+            pool.push_bytes(sb[st..en])
+            if n > 0u64 { meta.resize_u8(meta.len() + n, 0u8) }
+            p
+        }
         TextRun.Pool { st, en: _ } => st,
     }
 }
@@ -609,7 +626,13 @@ priv fn inline_target(s: [u8], at: u64, mut pool: Vec<u8>, reader: bool) -> Opti
 
 priv fn resolve_target(s: [u8], open: u64, close: u64, mut sc: InlScratch) -> Option<(Target, u64)> {
     if close + 1 < s.len && s[close + 1] == '(' {
-        if inline_target(s, close + 1, mut sc.pool, sc.reader) is .Some(found) { return .Some(found) }
+        let before = sc.pool.len()
+        let found = inline_target(s, close + 1, mut sc.pool, sc.reader)
+        if found is .Some(target) {
+            let added = sc.pool.len() - before
+            if added > 0u64 { sc.pool_meta.resize_u8(sc.pool_meta.len() + added, 1u8) }
+            return .Some(target)
+        }
     }
     let .Some(found) = ref_resolve(sc.refs, s, open, close) else { return .None }
     if sc.reader {

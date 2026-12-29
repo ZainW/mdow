@@ -57,6 +57,93 @@ test "encoded_at_sign_does_not_make_a_link" {
     assert d.blocks[0] is .Paragraph(xs) && xs == [.Text("reader@example.com")]
 }
 
+priv fn inline_shape(xs: [Inline]) -> str {
+    let out = ""
+    for x in xs {
+        match x {
+            .Text(t) => { out.push("T("); out.push(t); out.push(")") }
+            .Link { url, children } => {
+                out.push("L("); out.push(url); out.push("|")
+                out.push(inline_text(children)); out.push(")")
+            }
+            _ => out.push("?")
+        }
+    }
+    out
+}
+
+test "reader_links_only_literal_email_addresses_next_to_entities_and_escapes" {
+    let cases: [(str, str); 12] = [
+        ("a&nbsp;b mail@example.org",
+            "T(a\u{a0}b )L(mailto:mail@example.org|mail@example.org)"),
+        ("mail@example.org a&nbsp;b",
+            "L(mailto:mail@example.org|mail@example.org)T( a\u{a0}b)"),
+        ("a\\*b mail@example.org",
+            "T(a*b )L(mailto:mail@example.org|mail@example.org)"),
+        ("<foo&amp;bar@example.com>",
+            "T(<foo&)L(mailto:bar@example.com|bar@example.com)T(>)"),
+        ("xmpp:a\\_b@c.de/r",
+            "T(xmpp:a_)L(mailto:b@c.de|b@c.de)T(/r)"),
+        ("a\\_b@c.de", "T(a_)L(mailto:b@c.de|b@c.de)"),
+        ("a&#95;b@c.de", "T(a_b@c.de)"),
+        ("a@b.c&#46;d", "T(a@b.c.d)"),
+        ("a@b.c\\.d", "L(mailto:a@b.c|a@b.c)T(.d)"),
+        ("reader&#64;example.com", "T(reader@example.com)"),
+        ("a&nbsp;b a\\.b@c.de", "T(a\u{a0}b a.)L(mailto:b@c.de|b@c.de)"),
+        ("a\\_b@c.de x", "T(a_)L(mailto:b@c.de|b@c.de)T( x)"),
+    ]
+    for (src, want) in cases {
+        let d = read(src)
+        assert d.blocks[0] is .Paragraph(xs) && inline_shape(xs) == want
+    }
+}
+
+test "reader_email_boundaries_follow_comrak_literals_and_delimiters" {
+    let cases: [(str, str); 22] = [
+        ("a.b-c_d@a.b_", "T(a.b-c_d@a.b_)"),
+        ("a.b-c_d@a.b-", "T(a.b-c_d@a.b-)"),
+        ("a.b-c_d@a.b.", "L(mailto:a.b-c_d@a.b|a.b-c_d@a.b)T(.)"),
+        ("mailto:a.b-c_d@a.b_", "T(mailto:a.b-c_d@a.b_)"),
+        ("_url.test@url.test", "L(mailto:_url.test@url.test|_url.test@url.test)"),
+        ("a@b.c_", "T(a@b.c_)"),
+        ("\\.1@x.orga_b", "T(.)L(mailto:1@x.orga_b|1@x.orga_b)"),
+        (" a.b@url.test\\.www.", "L(mailto:a.b@url.test|a.b@url.test)T(.www.)"),
+        ("/_@a.bmailto:~~", "T(/)L(mailto:_@a.bmailto|_@a.bmailto)T(:~~)"),
+        ("www.@url.test_\\@é", "T(www.@url.test_@é)"),
+        ("\\@www.@a_ba.b\\@", "T(@)L(mailto:www.@a_ba.b|www.@a_ba.b)T(@)"),
+        ("mailto:@1@x.org\\.", "T(mailto:@)L(mailto:1@x.org|1@x.org)T(.)"),
+        ("_@a.b*&#46;+", "L(mailto:_@a.b|_@a.b)T(*.+)"),
+        ("&#64;&commat;x.org@a.ba-b", "T(@@)L(mailto:x.org@a.ba-b|x.org@a.ba-b)"),
+        ("/:a.b@a.b/@me&#64;", "T(/:)L(mailto:a.b@a.b|a.b@a.b)T(/@me@)"),
+        ("\\@/_@url.test", "T(@/)L(mailto:_@url.test|_@url.test)"),
+        ("+@url.test\\@  //@me", "L(mailto:+@url.test|+@url.test)T(@  //@me)"),
+        ("[a@b.de]", "T([a@b.de])"),
+        ("a[foo]@b.de", "T(a[foo]@b.de)"),
+        ("[x] a@b.de", "T([x] )L(mailto:a@b.de|a@b.de)"),
+        ("a@b.de]", "L(mailto:a@b.de|a@b.de)T(])"),
+        ("[x] https://e.test/a@b.de", "T([x] )L(https://e.test/a@b.de|https://e.test/a@b.de)"),
+    ]
+    for (src, want) in cases {
+        let d = read(src)
+        assert d.blocks[0] is .Paragraph(xs) && inline_shape(xs) == want
+    }
+}
+
+test "reader_email_protocol_and_domain_follow_comrak" {
+    let cases: [(str, str); 6] = [
+        ("a@b.c9", "T(a@b.c9)"),
+        ("_mailto:a@b.com", "L(_mailto:a@b.com|_mailto:a@b.com)"),
+        ("a_mailto:b@c.com", "L(a_mailto:b@c.com|a_mailto:b@c.com)"),
+        ("xmpp:a@b.com/", "T(xmpp:a@b.com/)"),
+        ("a@b.c._", "L(mailto:a@b.c|a@b.c)T(._)"),
+        ("a@b.c..d", "L(mailto:a@b.c|a@b.c)T(..d)"),
+    ]
+    for (src, want) in cases {
+        let d = read(src)
+        assert d.blocks[0] is .Paragraph(xs) && inline_shape(xs) == want
+    }
+}
+
 test "recognizes_each_task_marker_on_its_own" {
     for pair in [(" ", false), ("x", true), ("X", true)] {
         let d = read("- [${pair.0}] task")
