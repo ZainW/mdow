@@ -384,7 +384,14 @@ fn a_folder_deleted_and_made_again_still_reloads_the_document() {
     rt.state.watcher.setup(std::sync::Arc::new(|| {}));
     rt.poll = Some(|s, now, tx| s.poll(now, tx));
     rt.frame(0.0);
-    std::thread::sleep(std::time::Duration::from_millis(100));
+    // The watch is installed on another thread. Wait for an edit to reach it before deleting it.
+    let real_doc = crate::files::real(&doc);
+    let installed = (0..250).any(|_| {
+        std::fs::write(&doc, "# One\n").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        rt.state.watcher.changes().iter().any(|path| crate::files::real(path) == real_doc)
+    });
+    assert!(installed);
     std::fs::remove_dir_all(&folder).unwrap();
     for _ in 0..10 {
         std::thread::sleep(std::time::Duration::from_millis(20));
