@@ -241,3 +241,54 @@ All changes are under `apps/blood`. Changes outside `pkg/ui`, `pkg/md` and `pkg/
 - The nested UI package tests are green when run directly but need separate `tools/test.sh
   ui.tokens|ui.doc|ui.authority|ui.handoff|ui.render_plan` invocations until a single target covers
   them under Blood 0.0.26.
+
+## Merge follow-up after `d4bfa223` (`9f866590`, `474cd7cd`)
+
+The `md` reader email pass is now matched to comrak 1.3.0's literal-span rules instead of
+scanning `.TextSrc` tokens only. Upstream 0.0.26 moved email detection after inline parsing, over
+decoded text, while still requiring the whole candidate to be literal source bytes. The port now
+keeps per-byte origin in the paragraph pool (`0` source, `1` entity, `2` escape), splits reader
+text runs at escapes, rejects candidates moved onto entities, applies comrak's unmatched `[`
+depth, and matches its local-part/`mailto:`/`xmpp:` and final-alphabetic domain rules. Non-reader
+`to_html`/`github` email matching is unchanged.
+
+`doc/parity/compare.py` on the fresh 0.0.25 build and the fixed 0.0.26 build:
+
+| group | 0.0.25 | 0.0.26 before | 0.0.26 after |
+| --- | ---: | ---: | ---: |
+| generated | 0 | 127 | 0 |
+| addresses | 48 | 66 | 29 |
+| md-examples | 8 | 10 | 8 |
+| commonmark-spec | 1 | 1 | 1 |
+| gfm-spec | 1 | 3 | 1 |
+| **failures** | **58** | **207** | **39** |
+
+All 39 remaining failures were already failing on 0.0.25 (0 new mismatches against that pass mark);
+19 pre-existing address mismatches also went away. The 8 md-example failures are the same
+pre-existing cases on 0.0.25 and 0.0.26: `-\n  \n  \n  foo`, reference definitions followed by
+`---` (paragraph/rule/setext cases in `reference_tests`), the definition before a table, and
+`<a href="/bar\/)">` in `commonmark-spec`/`gfm-spec`. The 29 remaining address failures are the same
+pre-existing bare `www.`/scheme autolink and emphasis cases as 0.0.25.
+
+Other comparators against the same 0.0.25 build:
+
+- **media**: `media/tools/compare.py` on both corpora is byte-identical for 0.0.25 and 0.0.26:
+  289/289 formulas parse, 458/458 boxes, 452 SVG/PNG drawings equal in SVG and sizes (61 raster
+  differences, max 57/255); 1190/1190 parse, 1928/1928 boxes, 1794 drawings equal in SVG and sizes
+  (172 raster differences, max 56/255). Those are the unchanged resvg-vs-Blood edge differences.
+- **reader gallery**: `reader/tools/parity.py` for all 10 scenes × light/dark prints identical rows
+  for 0.0.25 and 0.0.26 (residual page-3 missing labels, page-4 dark pixels, page-5 `↩` unchanged).
+- **diagrams**: the README workflow passes `fixtures.py` (153 records, 208,090 bytes) and
+  `tools/test.sh diagrams --all-reaching` passes on both (546 on 0.0.26, 541 on 0.0.25; the extra
+  five are newly reachable tests on this branch, `pkg/diagrams` source unchanged). `timing.py` ran
+  with both toolchain 0.0.25 and 0.0.26; no fixture/scene differences.
+- **parser timing**: paired alternating 16-round `compare.py` bench on 1 MB / 5 MB `features.md`
+  (identical outputs, 7003/35022 rows): 0.0.25 3.75 ms (3.35–4.54) / 19.80 ms (18.63–20.64), 0.0.26
+  3.91 ms (3.46–4.57) / 20.49 ms (19.05–21.03), 1.041× / 1.035×. `compare.py --bench-only` against
+  Rust `ref-doc`: 1 MB 4.29 ms vs 7.38 ms; 5 MB 21.00 ms vs 54.95 ms.
+
+Final checks after the fix: `blood check` ok; `blood lint` on the four touched Blood files rc 0
+(advice-only existing `opts` names in `stream.blood`); suites `md` 123 (122 executed + 1 cached),
+`doc` 41, `reader` 40, `notion` 59, `mdow` 284, `svg` 126, `diagrams --all-reaching` 546, `media`
+39, all 0 failed. `resolved/md` was resynced and `REBUILD=1 merge.sh md` reproduces the worktree
+(including `PATCHES.md`); `REBUILD=1 merge.sh ui` still cleanly reproduces `resolved/ui`.
