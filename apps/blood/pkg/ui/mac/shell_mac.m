@@ -1577,21 +1577,6 @@ static void dispatch_edit_action(NSView *view, uint64_t handle, SEL action) {
     [super otherMouseDown:e];
 }
 
-// The Edit menu's items picked with the pointer: the field with the keyboard takes them as the keys
-// they stand for, which reach it without the menu (menu_bar_perform_key skips Edit).
-- (void)pressCommand:(int32_t)key shift:(bool)shift {
-    BORROW_SHELL(s, self.shellHandle);
-    if (!s) return;
-    inbox_push(s, (HostEvent){ .kind = 7u, .mods = 1u | (shift ? 2u : 0u), .a = key, .t_ns = shell_now_ns(s) });
-    if (!s->headless) post_wakeup_event();
-}
-- (void)undo:(id)sender { (void)sender; [self pressCommand:'z' shift:false]; }
-- (void)redo:(id)sender { (void)sender; [self pressCommand:'z' shift:true]; }
-- (void)cut:(id)sender { (void)sender; [self pressCommand:'x' shift:false]; }
-- (void)copy:(id)sender { (void)sender; [self pressCommand:'c' shift:false]; }
-- (void)paste:(id)sender { (void)sender; [self pressCommand:'v' shift:false]; }
-- (void)selectAll:(id)sender { (void)sender; [self pressCommand:'a' shift:false]; }
-
 - (void)updateTrackingAreas {
     [super updateTrackingAreas];
     if (_trackingArea) {
