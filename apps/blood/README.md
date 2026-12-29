@@ -51,7 +51,6 @@ own toolkit with the patches in `pkg/ui/PATCHES.md`.
 
 **Different**
 
-- When a link or a folder can't be opened, it says so. Rust says nothing.
 - Text can sit up to half a point from where Rust has it.
 - On a Mac, a file dropped on an HTML page opens. Rust does nothing with it.
 - On a Mac, a sign the document's font lacks, such as ⇧, comes from the Mac's fonts and keeps its own width in code.

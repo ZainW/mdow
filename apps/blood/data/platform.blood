@@ -144,8 +144,10 @@ priv fn run(program: str, args: [str]) -> bool needs { std.sys.Process } {
     let child = try { std.sys.spawn_io(command, options)? } catch { std.sys.IoError { .. } => return false }
     let ended = try { child.wait_within(HANDOVER)? } catch { std.sys.IoError { .. } => .None }
     if ended is .Some(_) {
-        let _ = try child.wait()
-        return true
+        return match (try child.wait()) {
+            .Ok(exit) => exit is .Code(0),
+            .Err(_) => false,
+        }
     }
     match child.detach() {
         .Ok(_) => {}

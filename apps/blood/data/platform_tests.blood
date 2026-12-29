@@ -108,6 +108,14 @@ test "a document isn't edited by opening it in Mdow again" {
     assert editors("/a.md", .Some("com.zain.mdow.desktop"), .Some("com.zain.mdow-blood.desktop")).is_empty()
 }
 
+test "a helper that fails is a failure" {
+    provide { std.sys.Host } {
+        assert run("sh", ["-c", "exit 0"])
+        assert !run("sh", ["-c", "exit 3"])
+        assert !run("sh", ["-c", r#"kill -TERM $$"#])
+    }
+}
+
 test "a helper is started, or said not to be there, and isn't waited out" {
     provide { std.sys.Host } {
         let dir = std.r#test.TempDir.with_prefix("mdow-run")?

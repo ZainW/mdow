@@ -48,7 +48,6 @@ folder search. No views. Paths are `str`; anything that reads or starts somethin
   never from Rust Mdow's `Mdow` folder.
 - Omarchy's rounding comes from Hyprland's socket with a 5 second cap, where Rust runs `hyprctl` without a timeout. A change
   that leaves the same palette (a comment, `light.mode` that doesn't change the mode) still bumps the revision and redraws.
-- `Desktop` says when an editor, file or folder couldn't be opened. Rust ignores it.
 - Search keeps its cache in the jobs instead of behind a lock. Rust's timing notes (`perf`) aren't written.
 - `texts` and `reader.texts` say the same twice, because `reader` depends on `data`. `reader/search_tests.blood` holds
   them together.
