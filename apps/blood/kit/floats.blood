@@ -283,6 +283,42 @@ pub fn tip<Msg>(mut v: ui.View<Msg>, t: kit.Tips, text: str, keys: [str], wrap: 
     v.on_input { move e => if tip_act(t, id, text, keys, e) is .Some(act) { ui.Reply.Send(wrap(move act)) } else { ui.Reply.Pass } }
 }
 
+/// Like `tip`, with its keycaps parsed only when the tip is shown: `keys` turns the shortcut
+/// `spec` into one string a cap. A control whose shortcut is written as its spec saves parsing it
+/// every frame.
+pub fn tip_lazy_keys<Msg>(mut v: ui.View<Msg>, t: kit.Tips, text: str, spec: str, keys: fn(str) -> Vec<str>, wrap: |move kit.TipAct| -> Msg) {
+    let id = closed_id(v).bits
+    v.on_input { move e => if tip_lazy_keys_act(t, id, text, spec, keys, e) is .Some(act) { ui.Reply.Send(wrap(move act)) } else { ui.Reply.Pass } }
+}
+
+/// Like `tip_lazy_keys`, for a tip with one string such as "Ctrl+K".
+pub fn tip_lazy_words<Msg>(mut v: ui.View<Msg>, t: kit.Tips, text: str, spec: str, keys: fn(str) -> str, wrap: |move kit.TipAct| -> Msg) {
+    let id = closed_id(v).bits
+    v.on_input { move e => if tip_lazy_words_act(t, id, text, spec, keys, e) is .Some(act) { ui.Reply.Send(wrap(move act)) } else { ui.Reply.Pass } }
+}
+
+priv fn tip_lazy_keys_act(t: kit.Tips, id: u64, text: str, spec: str, keys: fn(str) -> Vec<str>, e: ui.InputEvent) -> Option<kit.TipAct> {
+    let mine = t.target == id
+    match e.kind {
+        .Move if !mine => .Some(.Show { id, anchor: e.rect, text: text.clone(), keys: if spec.is_empty() { [] } else { keys(spec) }, at_ns: e.time_ns, focus: false })
+        .Focus if !mine => .Some(.Show { id, anchor: e.rect, text: text.clone(), keys: if spec.is_empty() { [] } else { keys(spec) }, at_ns: e.time_ns, focus: true })
+        .Leave if mine && !t.by_focus => .Some(.Hide { id, at_ns: e.time_ns })
+        .Blur if mine => .Some(.Hide { id, at_ns: e.time_ns })
+        _ => .None
+    }
+}
+
+priv fn tip_lazy_words_act(t: kit.Tips, id: u64, text: str, spec: str, keys: fn(str) -> str, e: ui.InputEvent) -> Option<kit.TipAct> {
+    let mine = t.target == id
+    match e.kind {
+        .Move if !mine => .Some(.Show { id, anchor: e.rect, text: text.clone(), keys: if spec.is_empty() { [] } else { [keys(spec)] }, at_ns: e.time_ns, focus: false })
+        .Focus if !mine => .Some(.Show { id, anchor: e.rect, text: text.clone(), keys: if spec.is_empty() { [] } else { [keys(spec)] }, at_ns: e.time_ns, focus: true })
+        .Leave if mine && !t.by_focus => .Some(.Hide { id, at_ns: e.time_ns })
+        .Blur if mine => .Some(.Hide { id, at_ns: e.time_ns })
+        _ => .None
+    }
+}
+
 /// `tip` and `opens` for one control. A node keeps only the first handler it is given, so a
 /// control that has both takes them together.
 pub fn opens_with_tip<Msg>(mut v: ui.View<Msg>, t: kit.Tips, text: str, wrap: |move kit.TipAct| -> Msg, open: |ui.Rect| -> Msg) {

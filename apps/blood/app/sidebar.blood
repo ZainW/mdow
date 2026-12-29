@@ -457,15 +457,17 @@ priv fn tabs(s: mdow.App, p: look.Palette, mut v: ui.View<mdow.Msg>) {
     }
 }
 
+fn keys_of(spec: str) -> str { data.platform.keys(spec) }
+
 priv fn footer(s: mdow.App, p: look.Palette, mut v: ui.View<mdow.Msg>) {
     v.row("footer", ui.Box { pad: ui.Insets.all(8.0), gap: 4.0, align: .Center }) { mut v =>
         let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, s.sidebar_width(), 0.5), fill: p.line })
-        let keys = data.platform.keys("mod+comma")
+        let keys = if v.heard() { data.platform.keys("mod+comma") } else { "" }
         let pal = p.kit()
         kit.chrome_button(mut v, pal, "settings", kit.ChromeButton {
-            icon: .Some(kit.icons.GEAR), icon_size: 17.0, title: "Settings", keys_said: keys.clone()
+            icon: .Some(kit.icons.GEAR), icon_size: 17.0, title: "Settings", keys_said: keys
         }, .Run(.Settings))
-        kit.tip(mut v, s.tips, "Settings", [keys]) { move act => mdow.Msg.Tip(move act) }
+        kit.tip_lazy_words(mut v, s.tips, "Settings", "mod+comma", keys_of) { move act => mdow.Msg.Tip(move act) }
         v.spacer("gap", .Fill, .Fixed(1.0))
         let title = if p.dark { "Switch to Light" } else { "Switch to Dark" }
         kit.chrome_button(mut v, pal, "appearance", kit.ChromeButton {

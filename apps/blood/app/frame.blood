@@ -220,8 +220,9 @@ pub struct Button {
 }
 
 /// A button of the window's own: a 17 point icon, quiet until the pointer comes or it's `on`.
+fn keycaps_of(spec: str) -> Vec<str> { data.platform.keycaps(spec) }
+
 pub fn chrome_button(tips: kit.Tips, p: look.Palette, key: str, b: Button, move msg: mdow.Msg, mut v: ui.View<mdow.Msg>) {
-    let caps: Vec<str> = if b.keys.is_empty() { [] } else { data.platform.keycaps(b.keys) }
     let on = b.on
     let enabled = b.enabled
     let ground = if b.floats { p.on_elevated } else { p.on_chrome }
@@ -234,11 +235,14 @@ pub fn chrome_button(tips: kit.Tips, p: look.Palette, key: str, b: Button, move 
     v.row(key, ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), align: .Center, justify: .Center, style: st }) { mut v =>
         kit.press(mut v, move msg, b.label, (if on { ui.SELECTED } else { 0u8 }) | (if enabled { 0u8 } else { ui.DISABLED }), "")
         v.traits((if b.menu { ui.OPENS } else { 0u16 }) | (if b.toggles { ui.TOGGLES } else { 0u16 }))
-        if !caps.is_empty() && v.heard() { v.fact(.Keys, said(caps)) }
+        if v.heard() && !b.keys.is_empty() {
+            let caps = data.platform.keycaps(b.keys)
+            if !caps.is_empty() { v.fact(.Keys, said(caps)) }
+        }
         let rest = if !enabled { kit.on(p.secondary, 0.5, if b.floats { p.elevated } else { p.chrome }) } else if on { p.text } else { p.secondary }
         kit.icon_lit(mut v, "icon", b.glyph, 17.0, rest, if enabled { p.text } else { rest })
     }
-    kit.tip(mut v, tips, b.label, caps) { move act => mdow.Msg.Tip(move act) }
+    kit.tip_lazy_keys(mut v, tips, b.label, b.keys, keycaps_of) { move act => mdow.Msg.Tip(move act) }
 }
 
 /// A shortcut as a screen reader hears it: "Ctrl+K".
