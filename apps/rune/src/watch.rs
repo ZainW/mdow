@@ -13,6 +13,8 @@ enum Update {
     Stop,
     Set(Watches),
     Seen(PathBuf),
+    /// A watch ended with an error, which doesn't say whose.
+    Failed,
 }
 
 /// The folders to watch for `desired`: each one that exists, or its nearest existing ancestor
@@ -80,7 +82,14 @@ impl Watcher {
         let events = tx.clone();
         let wake = waker.clone();
         let watcher = rune_fs_watch::Watcher::new(move |res: rune_fs_watch::Result<Event>| {
-            let Ok(event) = res else { return };
+            let Ok(event) = res else {
+                // On Windows a deleted folder's watch can end like this instead of with an event,
+                // and a new one there costs a handle. Elsewhere the watches outlive an error.
+                if cfg!(windows) {
+                    let _ = seen.send(Update::Failed);
+                }
+                return;
+            };
             for path in event.paths {
                 let _ = seen.send(Update::Seen(path.clone()));
                 let _ = tx.send(path);
@@ -101,6 +110,10 @@ impl Watcher {
                     match update {
                         Update::Stop => return,
                         Update::Set(map) => (desired, look) = (map, true),
+                        Update::Failed => {
+                            (from_event, look) = (true, true);
+                            forced.extend(watched.keys().cloned());
+                        }
                         Update::Seen(path) => {
                             from_event = true;
                             look |= missing;
