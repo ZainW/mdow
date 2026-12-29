@@ -476,8 +476,8 @@ fn unread(id: &str, title: &str, pane: u64, p: &Palette) -> El {
                 .child(
                     rune_kit::Button::new("Open in Notion")
                         .variant(rune_kit::ButtonVariant::Ghost)
-                        .on_press(move |_: &mut App, tx: &mut rune::Tx| {
-                            let _ = tx.open_url(&url);
+                        .on_press(move |s: &mut App, tx: &mut rune::Tx| {
+                            s.open_url(&url, tx);
                         })
                         .build(&p.kit())
                         .key("open-in-notion"),

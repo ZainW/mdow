@@ -35,6 +35,10 @@ pub struct Watcher {
     priv numbers: Map<str, i32> = Map.new<str, i32>()
     /// The folders with a number: two names of one folder share it.
     priv folders: Map<i32, Vec<str>> = Map.new<i32, Vec<str>>()
+    /// The folders the app asked to watch.
+    priv wanted: Set<str> = Set.new<str>()
+    /// A wanted folder is missing: anything that happens may be it coming back.
+    priv recheck: bool = false
     /// What to report that no event of this one's said.
     priv found: Vec<str> = []
     /// The folders to watch changed since the app's host was told.
@@ -46,6 +50,17 @@ pub fn Watcher.new() -> Watcher { Watcher {} }
 /// One that never watches, for a test that says itself what changed.
 pub fn Watcher.off() -> Watcher { Watcher { refused: true } }
 
+/// `dir`, or while it's missing the nearest folder above it that's there.
+priv fn nearest(dir: str) -> Option<str> needs { std.sys.Fs } {
+    let at = dir.clone()
+    while !data.paths.is_dir(at) {
+        let up = data.paths.parent(at)?
+        if up == at { return .None }
+        at = up
+    }
+    .Some(at)
+}
+
 /// Watches exactly these files (by their folders) and dirs (on their own, not what's in the
 /// folders in them).
 pub fn Watcher.set(mut w: Watcher, move files: Set<str>, move dirs: Set<str>) needs { std.sys.Fs } {
@@ -55,7 +70,8 @@ pub fn Watcher.set(mut w: Watcher, move files: Set<str>, move dirs: Set<str>) ne
     }
     if w.refused { return }
     if data.platform.MAC { w.want(wanted); return }
-    if w.ifd < 0 && wanted.len() == 0 { return }
+    w.wanted = wanted
+    if w.ifd < 0 && w.wanted.len() == 0 { return }
     if w.ifd < 0 {
         let handles = try { std.sys.pal_watch_linux_open()? } catch {
             std.sys.IoError { .. } => {
@@ -66,33 +82,58 @@ pub fn Watcher.set(mut w: Watcher, move files: Set<str>, move dirs: Set<str>) ne
         w.ifd = handles.ifd
         w.ep = handles.ep
     }
+    w.reconcile(false)
+}
+
+/// Brings the watches in line with the wanted folders. While one is missing, the nearest folder
+/// above it is watched instead, to see it come back; `back` says it may have, with things in it.
+priv fn Watcher.reconcile(mut w: Watcher, back: bool) needs { std.sys.Fs } {
+    let fresh: Vec<str> = []
+    for dir in w.wanted.items_view() { if !w.numbers.contains(dir) { fresh.push(dir.clone()) } }
+    w.add(fresh, back)
+    w.recheck = false
+    let above = Set.new<str>()
+    for dir in fresh {
+        if w.numbers.contains(dir) { continue }
+        loop {
+            let .Some(up) = nearest(dir) else { break }
+            // It came back meanwhile, or it can't be watched, and then looking again won't help.
+            if up == dir { w.add([dir.clone()], true); break }
+            if !w.numbers.contains(up) { w.add([up.clone()], false) }
+            let _ = above.insert(up.clone())
+            // Nothing said so if more of the way to it turned up before this was watched.
+            if nearest(dir) == .Some(up) { w.recheck = true; break }
+        }
+    }
     let gone: Vec<str> = []
     for dir in w.numbers.keys_view() {
-        if !wanted.contains(dir) { gone.push(dir.clone()) }
+        if !w.wanted.contains(dir) && !above.contains(dir) { gone.push(dir.clone()) }
     }
-    let fresh: Vec<str> = []
+    // Last, so that a folder also known by a new name keeps its watch.
+    for dir in gone { w.forget(dir) }
+}
+
+/// Watches these folders too, those that can be.
+priv fn Watcher.add(mut w: Watcher, dirs: [str], back: bool) needs { std.sys.Fs } {
+    if dirs.is_empty() || w.ifd < 0 { return }
     let paths: Vec<std.bytes.Bytes> = []
-    for dir in wanted.items_view() {
-        if w.numbers.contains(dir) { continue }
-        fresh.push(dir.clone())
+    for dir in dirs {
         let path = std.bytes.Bytes.with_capacity(dir.len())
         path.push_str(dir)
         paths.push(move path)
     }
     let numbers: Vec<i32> = []
-    if !fresh.is_empty() { std.sys.pal_watch_linux_add_watch_batch(w.ifd, paths, MASK, mut numbers) }
-    for i in 0..fresh.len() {
+    std.sys.pal_watch_linux_add_watch_batch(w.ifd, paths, MASK, mut numbers)
+    for i in 0..dirs.len() {
         if i >= numbers.len() || numbers[i] < 0 { continue }
-        let dir = fresh[i].clone()
+        let dir = dirs[i].clone()
         // A folder that turned up in a watched one may have been filled before it was watched.
-        if data.paths.parent(dir) is .Some(up) && w.numbers.contains(up) && !fresh.contains(up) { w.list(dir) }
+        if w.wanted.contains(dir) && (back || (data.paths.parent(dir) is .Some(up) && w.numbers.contains(up) && !dirs.any({ d => d == up }))) { w.list(dir) }
         let names = w.folders.lookup(numbers[i]) ?? []
         names.push(dir.clone())
         w.folders.insert(numbers[i], names)
         w.numbers.insert(dir, numbers[i])
     }
-    // Last, so that a folder also known by a new name keeps its watch.
-    for dir in gone { w.forget(dir) }
 }
 
 /// Has the app's host watch these folders.
@@ -155,9 +196,11 @@ pub fn Watcher.changes(mut w: Watcher) -> Vec<str> needs { std.sys.Fs } {
     }
     let buffer: Vec<u8> = Vec.filled(BUFFER, 0u8)
     let lost = false
+    let read_any = false
     for _ in 0..MAX_READS {
         let n = std.sys.pal_watch_linux_read(w.ifd, mut buffer.items.slice_mut(0, BUFFER))
         if n <= 0 { break }
+        read_any = true
         let end = n.to_u64()
         let at: u64 = 0
         while at + 16 <= end {
@@ -174,6 +217,7 @@ pub fn Watcher.changes(mut w: Watcher) -> Vec<str> needs { std.sys.Fs } {
                 continue
             }
             let folders = w.folders.lookup(number) ?? continue
+            if mask & (IGNORED | DELETE_SELF | MOVE_SELF) != 0 { w.recheck = true }
             if mask & IGNORED != 0 {
                 // The folder is gone, and its watch with it.
                 let _ = w.folders.remove(number)
@@ -184,8 +228,11 @@ pub fn Watcher.changes(mut w: Watcher) -> Vec<str> needs { std.sys.Fs } {
                 let path = if name.is_empty() { dir.clone() } else { data.paths.join(dir, name) }
                 if seen.insert(path.clone()) { out.push(path) }
             }
+            // Its watch goes with it, and another folder may have its name by now.
+            if mask & MOVE_SELF != 0 { for dir in folders { w.forget(dir) } }
         }
     }
+    if read_any && w.recheck { w.reconcile(true) }
     if lost { w.lost() }
     for path in std.mem.take(mut w.found) {
         if seen.insert(path.clone()) { out.push(path.clone()) }

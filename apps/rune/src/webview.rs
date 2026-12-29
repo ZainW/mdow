@@ -479,7 +479,7 @@ mod imp {
 }
 
 #[cfg(target_os = "macos")]
-pub use imp::{attach, find, found, page_setup, print, reload, retain_panes, reveal, show};
+pub use imp::{attach, find, found, page_setup, print, retain_panes, reveal, show};
 
 #[cfg(not(target_os = "macos"))]
 mod stub {
@@ -500,4 +500,25 @@ mod stub {
 }
 
 #[cfg(not(target_os = "macos"))]
-pub use stub::*;
+pub use stub::{attach, find, found, page_setup, print, retain_panes, reveal, show};
+
+#[cfg(test)]
+thread_local! {
+    /// Panes whose web views were asked to reload, for tests with no WebKit.
+    static RELOADED: std::cell::RefCell<Vec<(String, u64)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+pub fn reload(window: &str, pane: u64) {
+    #[cfg(test)]
+    RELOADED.with_borrow_mut(|seen| seen.push((window.to_string(), pane)));
+    #[cfg(target_os = "macos")]
+    imp::reload(window, pane);
+    #[cfg(not(target_os = "macos"))]
+    stub::reload(window, pane);
+}
+
+#[cfg(test)]
+pub fn take_reloaded() -> Vec<(String, u64)> {
+    RELOADED.with_borrow_mut(|seen| std::mem::take(&mut *seen))
+}

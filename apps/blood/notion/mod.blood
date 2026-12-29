@@ -84,6 +84,13 @@ priv struct Page {
     priv fetching: u64 = 0
 }
 
+@derive(std.Default)
+priv struct Waiting {
+    priv list: bool = false
+    priv search: Option<str> = .None
+    priv reads: Vec<(str, bool)> = []
+}
+
 priv struct Listing {
     priv full: bool
     priv since: i64
@@ -97,6 +104,9 @@ priv struct State {
     priv status: Status = .Off
     priv before: Status = .Off
     priv way: Option<api.Way> = .None
+    priv unverified: bool = false
+    priv checking: bool = false
+    priv waiting: Waiting = Waiting {}
     priv resting: Option<api.Way> = .None
     priv login: Option<ntn.Login> = .None
     priv sent: bool = false
@@ -155,6 +165,7 @@ priv enum Work {
     Connect(str)
     ConnectNtn(str)
     Approve(ntn.Ntn)
+    Check(api.Way)
     List(api.Way, Listing, Option<str>)
     Search(api.Way, str)
     Read(api.Way, str)
@@ -178,6 +189,7 @@ priv enum Answer {
     Looked(bool)
     Login(ntn.Ntn, ntn.Login)
     Connected(Result<(api.Way, api.Identity), api.Error>)
+    Checked(Result<api.Identity, api.Error>)
     Listed(api.Way, Listing, Result<api.Found, api.Error>)
     Found(str, Result<api.Found, api.Error>)
     Read(str, Result<(library.Entry, str), api.Error>)
@@ -249,6 +261,9 @@ priv fn Notion.resume(mut n: Notion) {
     n.st.way = std.mem.take(mut n.st.resting)
     if n.st.way.is_some() {
         n.st.status = .On
+        n.st.unverified = n.st.way is .Some(w) && w is .Token(_)
+        n.st.checking = false
+        n.st.waiting = Waiting {}
         n.list()
         return
     }
@@ -300,7 +315,7 @@ pub fn Notion.titles(n: Notion) -> library.Library {
 pub fn Notion.account(n: Notion) -> Account {
     Account {
         status: n.st.status, workspace: n.library.name.clone(), pages: n.library.pages().len(),
-        listing: n.st.listing, listed: n.library.listed > 0, problem: n.st.problem.clone(),
+        listing: n.st.listing || n.st.waiting.list, listed: n.library.listed > 0, problem: n.st.problem.clone(),
         kept: n.st.kept, has_ntn: n.has_ntn, by_ntn: n.library.ntn, trying_ntn: n.st.trying_ntn,
         code: if n.st.login is .Some(login) { .Some(login.code.clone()) } else { .None },
     }
@@ -314,6 +329,9 @@ priv fn Notion.begin(mut n: Notion, by_ntn: bool) needs { std.sys.Fs } {
     n.st.problem = .None
     n.st.login = .None
     n.st.listing = false
+    n.st.unverified = false
+    n.st.checking = false
+    n.st.waiting = Waiting {}
     n.st.searching = .None
     n.st.found = .None
     // The old workers can no longer finish these reads, even if login is cancelled.
@@ -365,6 +383,14 @@ pub fn Notion.login_to_open(mut n: Notion, again: bool) -> Option<str> {
 
 pub fn Notion.list(mut n: Notion) {
     if n.st.status != .On || n.st.listing { return }
+    if n.st.unverified {
+        if !n.st.waiting.list {
+            n.st.waiting.list = true
+            n.revision += 1
+        }
+        n.check_resume()
+        return
+    }
     if n.st.listed is .Some(at) && n.now - at < FRESH { return }
     let .Some(way) = n.st.way else { return }
     let listing = Listing {
@@ -391,6 +417,14 @@ pub fn Notion.search(mut n: Notion, query: str) {
     if n.st.found is .Some(pair) && pair.0 == query { return }
     if n.st.searching is .Some(q) && q == query { return }
     let .Some(way) = n.st.way else { return }
+    if n.st.unverified {
+        if n.st.waiting.search != .Some(query.clone()) {
+            n.st.waiting.search = .Some(query.clone())
+            n.revision += 1
+        }
+        n.check_resume()
+        return
+    }
     n.st.searching = .Some(query.clone())
     n.revision += 1
     n.push(.Search(way.clone(), query.clone()))
@@ -421,6 +455,20 @@ pub fn Notion.read(mut n: Notion, id: str, force: bool) {
     if n.st.pages.get_view(id) is .Some(page) {
         if page.busy { return }
         if page.done is .Some(at) && !force && n.now - at < FRESH { return }
+    }
+    if n.st.unverified {
+        let known = for i in 0..n.st.waiting.reads.len() {
+            if n.st.waiting.reads[i].0 == id {
+                if force { n.st.waiting.reads[i].1 = true }
+                break true
+            }
+        } else { false }
+        if !known {
+            n.st.waiting.reads.push((id.clone(), force))
+            n.revision += 1
+        }
+        n.check_resume()
+        return
     }
     n.st.pages.insert(id.clone(), Page { busy: true })
     n.revision += 1
@@ -456,8 +504,8 @@ pub fn Notion.holds(n: Notion, path: str) -> bool { data.paths.starts_with(path,
 pub fn Notion.awaits(n: Notion, path: str) -> bool needs { std.sys.Fs } {
     let .Some(rest) = data.paths.strip_prefix(path, n.root) else { return false }
     let id = rest[..rest.find("/") ?? rest.len()].clone()
-    if n.st.pages.get_view(id) is .Some(p) && p.busy { return !data.paths.is_file(path) }
-    false
+    let asked = (n.st.pages.get_view(id) is .Some(p) && p.busy) || n.st.waiting.reads.any({ r => r.0 == id })
+    asked && !data.paths.is_file(path)
 }
 
 pub fn Notion.arrived(n: Notion, path: str) -> bool needs { std.sys.Fs } {
@@ -677,7 +725,9 @@ priv fn key_read(root: str, account: str) -> (Option<api.Way>, bool)
 
 priv fn key_write(account: str, token: str) -> bool needs { secrets.Store } {
     let bytes = std.bytes.of_str(token)
-    (try secrets.Store.write(SERVICE, account, bytes.view_of())).is_ok()
+    if (try secrets.Store.write(SERVICE, account, bytes.view_of())).is_ok() { return true }
+    forget_key()
+    false
 }
 
 priv fn forget_key() needs { secrets.Store } {
@@ -725,6 +775,7 @@ pub fn run(move job: Job, mut out: Vec<Landed>) needs { std.sys.Fs, api.Transpor
                 .Err(e) => .Connected(.Err(e)),
             },
         },
+        .Check(way) => .Checked(try client.identity(way)),
         .List(way, listing, cursor) => {
             let got = ours(way, workspace, owner, try client.search(way, "", cursor))
             .Listed(way, listing, got)
@@ -798,6 +849,9 @@ priv fn Notion.commit_adopt(mut n: Notion, kept_token: bool) needs { std.sys.Fs 
     n.library.pinned = way is .Ntn(program) && program.workspace.is_some()
     n.st.status = .On
     n.st.kept = if way is .Token(_) { kept_token } else { true }
+    n.st.unverified = false
+    n.st.checking = false
+    n.st.waiting = Waiting {}
     if way is .Ntn(program) {
         let connected = program.clone()
         connected.pending = .None
@@ -814,8 +868,66 @@ priv fn failed(mut n: Notion, e: api.Error) {
         n.revision += 1
         n.st.status = .Expired
         n.st.way = .None
+        n.st.unverified = false
+        n.st.checking = false
+        n.st.waiting = Waiting {}
         n.st.problem = if e is .Changed { .Some(e.to_string()) }
             else if n.library.ntn { .Some(TURNED_DOWN) } else { .None }
+    }
+}
+
+priv fn Notion.check_resume(mut n: Notion) {
+    if !n.st.unverified || n.st.checking { return }
+    let .Some(way) = n.st.way.clone() else { return }
+    if !(way is .Token(_)) { return }
+    n.st.checking = true
+    n.revision += 1
+    n.push(.Check(way))
+}
+
+priv fn Notion.checked(mut n: Notion, move result: Result<api.Identity, api.Error>) needs { std.sys.Fs } {
+    n.st.checking = false
+    match move result {
+        .Ok(who) => {
+            if n.library.matches_resume(who) {
+                let recorded = n.library.owner == "" && who.owner != ""
+                if recorded { n.library.owner = who.owner.clone() }
+                n.st.unverified = false
+                let waiting = std.mem.take(mut n.st.waiting)
+                if recorded { save_library(n) }
+                if waiting.list { n.list() }
+                if waiting.search is .Some(query) { n.search(query) }
+                for (id, force) in move waiting.reads { n.read(id, force) }
+            } else {
+                n.st.status = .Expired
+                n.st.way = .None
+                n.st.problem = .None
+                n.st.unverified = false
+                n.st.waiting = Waiting {}
+                n.st.listing = false
+            }
+        },
+        .Err(e) => {
+            if e is .Token | .Changed {
+                n.st.status = .Expired
+                n.st.way = .None
+                n.st.problem = .None
+                n.st.unverified = false
+                n.st.waiting = Waiting {}
+                n.st.listing = false
+            } else {
+                let waiting = std.mem.take(mut n.st.waiting)
+                for (id, _) in move waiting.reads {
+                    n.st.pages.insert(id, Page { done: .Some(n.now), error: .Some(e.clone()) })
+                }
+                if waiting.search is .Some(query) {
+                    n.st.searching = .None
+                    n.st.found = .Some((query, []))
+                    n.st.search_failed = true
+                }
+                failed(mut n, e)
+            }
+        },
     }
 }
 
@@ -944,7 +1056,11 @@ pub fn Notion.land(mut n: Notion, move landed: Landed) needs { std.sys.Fs } {
                     if way.is_none() && n.library.ntn { n.st.problem = .Some(NO_NTN) }
                     n.st.trying_ntn = n.library.ntn
                     n.st.kept = kept
+                    let unverified = way is .Some(w) && w is .Token(_)
                     n.st.way = way
+                    n.st.unverified = unverified
+                    n.st.checking = false
+                    n.st.waiting = Waiting {}
                     n.list()
                 }
                 n.next_key()
@@ -990,7 +1106,11 @@ pub fn Notion.land(mut n: Notion, move landed: Landed) needs { std.sys.Fs } {
             if way.is_none() && n.library.ntn { n.st.problem = .Some(NO_NTN) }
             n.st.trying_ntn = n.library.ntn
             n.st.kept = kept
+            let unverified = way is .Some(w) && w is .Token(_)
             n.st.way = way
+            n.st.unverified = unverified
+            n.st.checking = false
+            n.st.waiting = Waiting {}
             n.list()
         },
         .Login(program, login) => {
@@ -1011,6 +1131,7 @@ pub fn Notion.land(mut n: Notion, move landed: Landed) needs { std.sys.Fs } {
                 n.st.problem = .Some(if n.st.trying_ntn && e is .Token { TURNED_DOWN } else { e.to_string() })
             }
         },
+        .Checked(result) => n.checked(move result),
         .Listed(way, listing, result) => n.listed(move way, move listing, move result),
         .Found(query, result) => n.searched(move query, move result),
         .Read(id, .Err(e)) => n.finished(id, .Some(e)),

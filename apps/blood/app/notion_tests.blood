@@ -94,6 +94,7 @@ priv fn NotionWindow.read(mut w: NotionWindow) needs { std.sys.Fs, notion.api.Tr
     w.poll()
     w.work()
     w.poll()
+    w.poll()
 }
 
 priv fn NotionWindow.show(mut w: NotionWindow) needs { std.sys.Fs } {

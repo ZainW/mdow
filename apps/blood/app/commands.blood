@@ -331,8 +331,9 @@ priv fn App.reload_pane(mut s: App, mut g: Shared, id: u64) needs { std.sys.Fs }
     let fresh = reader.LoadedDoc.load(path, s.id())
     if s.place_of(id) is .Some((ti, pi)) {
         let old = std.mem.take(mut s.tabs[ti].panes[pi].doc)
-        if fresh.html && fresh.error.is_none() { s.web.reload.push(id) }
-        s.tabs[ti].panes[pi].doc = .Some(fresh.keeping(move old))
+        let kept = fresh.keeping(move old)
+        if kept.html && kept.error.is_none() { s.web.reload.push(id) }
+        s.tabs[ti].panes[pi].doc = .Some(move kept)
     }
     s.hold_place(id)
     s.assets_dirty = true

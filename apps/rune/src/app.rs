@@ -83,6 +83,8 @@ pub enum Cmd {
     StopSpeaking,
     /// A link clicked in an HTML page: (pane, URL, ⌘ held).
     OpenUrl(u64, String, bool),
+    /// A message for the window from another thread or callback.
+    Toast(String),
 }
 
 impl Cmd {
@@ -185,9 +187,10 @@ impl LoadedDoc {
     pub fn keeping(self, old: Option<LoadedDoc>) -> LoadedDoc {
         let Some(old) = old else { return self };
         let rows = reader::kept_rows(&old, &self);
+        let html = self.html || old.html;
         let toggled =
             if old.doc.details == self.doc.details { old.toggled } else { HashSet::new() };
-        LoadedDoc { rows, toggled, ..self }
+        LoadedDoc { rows, toggled, html, ..self }
     }
 }
 
@@ -729,7 +732,7 @@ impl App {
             changed |= q.poll(self.clock, tx);
         }
         if let Some(url) = notion::login_to_open(false) {
-            let _ = tx.open_url(&url);
+            self.open_url(&url, tx);
         }
         let ids = self.tab().panes.iter().filter_map(|p| notion::page_id(p.path()?));
         let front = (ids.collect::<Vec<_>>(), self.focused);
@@ -970,7 +973,8 @@ impl App {
             .iter()
             .flat_map(|t| t.panes.iter())
             .filter_map(Pane::path)
-            .filter(|path| changes.contains(&real(path)))
+            // A folder that changed may have been swapped for one without the document.
+            .filter(|path| real(path).ancestors().any(|at| changes.iter().any(|c| c == at)))
             .map(Path::to_path_buf)
             .collect();
         for path in open {
@@ -1033,16 +1037,24 @@ impl App {
             for id in stale {
                 self.hold_place(id, tx);
                 let version = self.id();
-                if let Some(p) = self.pane_mut(id) {
+                let reload = if let Some(p) = self.pane_mut(id) {
                     let doc = LoadedDoc::load(&r.path, version);
                     // A Notion page, opened before it was saved here.
                     let arrived =
                         doc.error.is_none() && p.doc.as_ref().is_some_and(|d| d.error.is_some());
-                    p.doc = Some(doc.keeping(p.doc.take()));
+                    let doc = doc.keeping(p.doc.take());
+                    let reload = doc.html && doc.error.is_none();
+                    p.doc = Some(doc);
                     if arrived && notion::page_id(&r.path).is_some() {
                         self.prefs = prefs::update(|p| p.note_recent(&r.path));
                         self.watch_dirty = true;
                     }
+                    reload
+                } else {
+                    false
+                };
+                if reload {
+                    crate::webview::reload(&self.key, id);
                 }
             }
             self.assets_dirty = true;
@@ -1267,7 +1279,7 @@ impl App {
                     tx.focus(reader::scroll_key(self.tab().pane().id), false);
                     return;
                 }
-                let _ = tx.open_url(&url);
+                self.open_url(&url, tx);
             }
             LinkTarget::Document(target, anchor) => {
                 if !target.exists() {
@@ -1283,7 +1295,7 @@ impl App {
             }
             LinkTarget::File(target) => {
                 if target.exists() {
-                    crate::platform::open_with_default_app(&target, tx);
+                    crate::platform::open_with_default_app(&target, tx, &self.key);
                 } else {
                     self.show_missing(&target);
                 }
@@ -1330,6 +1342,18 @@ impl App {
 
     pub fn show_toast(&mut self, text: String) {
         self.toast_for(text, TOAST);
+    }
+
+    pub fn open_url(&mut self, url: &str, tx: &mut Tx) {
+        const FAILED: &str = "Couldn’t open the link.";
+        let asked = tx.open_url_then(url, |s: &mut App, opened, _| {
+            if opened.is_err() {
+                s.show_toast(FAILED.into());
+            }
+        });
+        if asked.is_err() {
+            self.show_toast(FAILED.into());
+        }
     }
 
     pub fn show_missing(&mut self, path: &Path) {
@@ -1732,6 +1756,13 @@ impl App {
     }
 
     pub fn run(&mut self, cmd: Cmd, tx: &mut Tx) {
+        let cmd = match cmd {
+            Cmd::Toast(text) => {
+                self.show_toast(text);
+                return;
+            }
+            cmd => cmd,
+        };
         if self.panel.is_some() {
             match cmd {
                 Cmd::CloseTab | Cmd::CloseWindow => tx.close_window(),
@@ -1833,20 +1864,23 @@ impl App {
             }
             Cmd::ReloadPane(id) => self.reload_pane(id, tx),
             Cmd::ShowInFinder | Cmd::OpenInEditor if self.notion_page().is_some() => {
-                let _ = tx.open_url(&notion::page_url(&self.notion_page().unwrap_or_default()));
+                let url = notion::page_url(&self.notion_page().unwrap_or_default());
+                self.open_url(&url, tx);
             }
             Cmd::CopyPath if self.notion_page().is_some() => {
                 tx.copy(notion::page_url(&self.notion_page().unwrap_or_default()));
                 self.show_toast("Link copied".into());
             }
             Cmd::ShowInFinder => {
-                if let Some(p) = self.tab().pane().path() {
-                    let _ = tx.reveal_path(p);
+                if let Some(p) = self.tab().pane().path()
+                    && tx.reveal_path(p).is_err()
+                {
+                    self.show_toast("Couldn’t open the folder.".into());
                 }
             }
             Cmd::OpenInEditor => {
                 if let Some(p) = self.tab().pane().path() {
-                    crate::platform::open_in_editor(p, tx);
+                    crate::platform::open_in_editor(p, &self.key);
                 }
             }
             Cmd::CopyPath => {
@@ -2122,6 +2156,7 @@ impl App {
                     crate::open_panel(kind);
                 }
             }
+            Cmd::Toast(_) => {}
         }
     }
 
@@ -2185,8 +2220,8 @@ impl App {
                 }
                 Some("google") => {
                     if let Some(t) = &selected {
-                        let _ =
-                            tx.open_url(&format!("https://www.google.com/search?q={}", encode(t)));
+                        let url = format!("https://www.google.com/search?q={}", encode(t));
+                        s.open_url(&url, tx);
                     }
                 }
                 Some("all") => {
@@ -2238,10 +2273,13 @@ impl App {
                 Some("tab") => s.open_in_front(&path, true, tx),
                 Some("finder") => match &page {
                     Some(url) => {
-                        let _ = tx.open_url(url);
+                        let url = url.clone();
+                        s.open_url(&url, tx);
                     }
                     None => {
-                        let _ = tx.reveal_path(&path);
+                        if tx.reveal_path(&path).is_err() {
+                            s.show_toast("Couldn’t open the folder.".into());
+                        }
                     }
                 },
                 Some("path") => tx.copy(page.clone().unwrap_or(path.display().to_string())),
@@ -2263,7 +2301,7 @@ impl App {
     /// A link clicked in an HTML page: other documents open in Mdow, the rest in their apps.
     fn open_url_from_page(&mut self, pane: u64, url: &str, new_tab: bool, tx: &mut Tx) {
         let Some(path) = url.strip_prefix("file://") else {
-            let _ = tx.open_url(url);
+            self.open_url(url, tx);
             return;
         };
         let (path, anchor) = match path.split_once('#') {
@@ -2273,7 +2311,7 @@ impl App {
         let path = PathBuf::from(doc::percent_decode(files::file_url_path(path)));
         if !files::is_document(&path) {
             if path.exists() {
-                crate::platform::open_with_default_app(&path, tx);
+                crate::platform::open_with_default_app(&path, tx, &self.key);
             }
             return;
         }

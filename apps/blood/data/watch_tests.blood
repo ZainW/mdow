@@ -109,9 +109,84 @@ test "a folder deleted and made again is watched again" {
         assert heard(mut w).contains(sub)
         std.sys.Fs.make_dir_all(sub)?
         assert heard(mut w) == [sub.clone()]
-        w.set(set([]), set([root.clone(), sub.clone()]))
         std.sys.write_text(file, "one")?
         assert heard(mut w) == [file.clone()]
+        w.close()
+    }
+}
+
+test "several missing folders come back and are watched again" {
+    if !(std.os.target() is .Linux) { return }
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("mdow-watch")?
+        let root = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let deep = data.paths.join(root, "a/b/c")
+        let file = data.paths.join(deep, "doc.md")
+        std.sys.Fs.make_dir_all(deep)?
+        std.sys.write_text(file, "one")?
+        let w = Watcher {}
+        w.set(set([file.clone()]), set([]))
+        assert heard(mut w).is_empty()
+        std.sys.Fs.remove_tree(data.paths.join(root, "a"))?
+        let _ = heard(mut w)
+        std.sys.Fs.make_dir_all(deep)?
+        std.sys.write_text(file, "two")?
+        let _ = heard(mut w)
+        std.sys.write_text(file, "three")?
+        assert heard(mut w).contains(file)
+        w.close()
+    }
+}
+
+test "a folder renamed into place is watched again" {
+    if !(std.os.target() is .Linux) { return }
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("mdow-watch")?
+        let root = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let sub = data.paths.join(root, "sub")
+        let file = data.paths.join(sub, "doc.md")
+        let fresh = data.paths.join(root, "fresh")
+        std.sys.Fs.make_dir_all(sub)?
+        std.sys.write_text(file, "one")?
+        std.sys.Fs.make_dir_all(fresh)?
+        std.sys.write_text(data.paths.join(fresh, "doc.md"), "two")?
+        let w = Watcher {}
+        w.set(set([file.clone()]), set([]))
+        assert heard(mut w).is_empty()
+        std.sys.Fs.remove_tree(sub)?
+        let _ = heard(mut w)
+        std.sys.Fs.rename(fresh, sub)?
+        let renamed = heard(mut w)
+        assert renamed.contains(file)
+        std.sys.write_text(file, "three")?
+        assert heard(mut w).contains(file)
+        w.close()
+    }
+}
+
+test "a folder swapped for another is watched, and the old one isn't" {
+    if !(std.os.target() is .Linux) { return }
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("mdow-watch")?
+        let root = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let (sub, old, fresh) = (data.paths.join(root, "sub"), data.paths.join(root, "old"), data.paths.join(root, "fresh"))
+        let file = data.paths.join(sub, "doc.md")
+        std.sys.Fs.make_dir_all(sub)?
+        std.sys.Fs.make_dir_all(fresh)?
+        std.sys.write_text(data.paths.join(fresh, "doc.md"), "two")?
+        let w = Watcher {}
+        w.set(set([file.clone()]), set([]))
+        // Both before anything is heard, as `mv` twice in a script does it.
+        std.sys.Fs.rename(sub, old)?
+        std.sys.Fs.rename(fresh, sub)?
+        assert heard(mut w).contains(file)
+        std.sys.write_text(file, "three")?
+        assert heard(mut w) == [file.clone()]
+        std.sys.write_text(data.paths.join(old, "doc.md"), "four")?
+        assert heard(mut w).is_empty()
         w.close()
     }
 }

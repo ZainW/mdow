@@ -312,6 +312,136 @@ fn an_html_hit_waits_for_its_page_and_another_document_cancels_it() {
 }
 
 #[test]
+fn a_reloaded_html_page_reloads_every_pane_showing_it() {
+    let dir = fixture();
+    let page = crate::files::normalize(&dir.join("page.html"));
+    std::fs::write(&page, "<p>One</p>").unwrap();
+    let mut rt = runtime(vec![page.clone()]);
+    rt.update(|s, _| {
+        for tab in &mut s.tabs {
+            for pane in &mut tab.panes {
+                if let Some(doc) = pane.doc.as_mut() {
+                    doc.html = true;
+                }
+            }
+        }
+    });
+    rt.update(|s, tx| s.run(Cmd::ToggleSplit, tx));
+    rt.frame(1.0 / 60.0);
+    rt.update(|s, tx| s.open_in_front(&page, true, tx));
+    rt.frame(1.0 / 60.0);
+    rt.update(|s, _| {
+        for tab in &mut s.tabs {
+            for pane in &mut tab.panes {
+                if let Some(doc) = pane.doc.as_mut() {
+                    doc.html = true;
+                }
+            }
+        }
+    });
+    let mut ids: Vec<u64> =
+        rt.state.tabs.iter().flat_map(|t| t.panes.iter()).map(|p| p.id).collect();
+    ids.sort();
+    assert_eq!(ids.len(), 3);
+    let _ = crate::webview::take_reloaded();
+    std::fs::write(&page, "<p>Two</p>").unwrap();
+    rt.update(|s, tx| {
+        s.handle_changes(std::slice::from_ref(&page), tx);
+    });
+    for dt in [0.12, 0.05, 0.05, 0.02] {
+        rt.frame(dt);
+    }
+    let mut reloaded: Vec<u64> = crate::webview::take_reloaded()
+        .into_iter()
+        .filter(|(window, _)| window == "test")
+        .map(|(_, id)| id)
+        .collect();
+    reloaded.sort();
+    assert_eq!(reloaded, ids);
+
+    std::fs::remove_file(&page).unwrap();
+    rt.update(|s, tx| {
+        s.handle_changes(std::slice::from_ref(&page), tx);
+    });
+    for dt in [0.12, 0.4, 0.05, 0.05] {
+        rt.frame(dt);
+    }
+    assert!(crate::webview::take_reloaded().is_empty(), "a failed reload isn't shown");
+}
+
+#[test]
+fn a_folder_deleted_and_made_again_still_reloads_the_document() {
+    let dir = TempDir::new("watch-reload");
+    let folder = dir.join("sub");
+    let doc = folder.join("doc.md");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(&doc, "# One\n").unwrap();
+    let env = Env { system_dark: false, scale: 2.0 };
+    let init = || App::new("test".into(), Vec::new());
+    let spec = rune::AppSpec::new("test", (1100.0, 800.0), init, crate::ui::view);
+    let mut rt = crate::ui::draw_menus(rune::App::new(spec)).headless_runtime((1100.0, 800.0), env);
+    rt.state = App::new("test".into(), vec![doc.clone()]);
+    rt.state.watcher.setup(std::sync::Arc::new(|| {}));
+    rt.poll = Some(|s, now, tx| s.poll(now, tx));
+    rt.frame(0.0);
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    std::fs::remove_dir_all(&folder).unwrap();
+    for _ in 0..10 {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        rt.update(|s, tx| {
+            let now = s.clock + 0.2;
+            s.poll(now, tx);
+        });
+    }
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(&doc, "# Two\n").unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let mut seen = false;
+    while std::time::Instant::now() < deadline {
+        rt.update(|s, tx| {
+            let now = s.clock + 0.2;
+            s.poll(now, tx);
+        });
+        if let Some(d) = rt.state.tab().pane().doc.as_ref()
+            && d.error.is_none()
+            && crate::reader::plain_text(&d.doc).contains("Two")
+        {
+            seen = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(seen, "the recreated folder is watched again");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_folder_swapped_for_one_without_the_document_shows_why() {
+    let dir = TempDir::new("watch-swap-empty");
+    let folder = dir.join("sub");
+    let doc = folder.join("doc.md");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::create_dir_all(dir.join("empty")).unwrap();
+    std::fs::write(&doc, "# One\n").unwrap();
+    let mut rt = runtime(Vec::new());
+    rt.state = App::new("test".into(), vec![doc]);
+    rt.state.watcher.setup(std::sync::Arc::new(|| {}));
+    let mut step = || {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        rt.update(|s, tx| {
+            let now = s.clock + 0.2;
+            s.poll(now, tx);
+        });
+        rt.state.tab().pane().doc.as_ref().is_some_and(|d| d.error.is_some())
+    };
+    // The watches are set on another thread.
+    (0..10).for_each(|_| assert!(!step()));
+    std::fs::rename(&folder, dir.join("old")).unwrap();
+    std::fs::rename(dir.join("empty"), &folder).unwrap();
+    assert!((0..100).any(|_| step()));
+}
+
+#[test]
 fn an_html_page_fills_its_pane_below_the_find_bar_and_hides_behind_a_layer() {
     let dir = fixture();
     std::fs::write(dir.join("page.html"), "<p>A page.</p>").unwrap();

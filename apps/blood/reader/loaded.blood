@@ -176,5 +176,6 @@ pub fn LoadedDoc.keeping(move d: LoadedDoc, move old: Option<LoadedDoc>) -> Load
     let .Some(was) = old else { return d }
     d.rows = kept_rows(was, d)
     if was.doc.details == d.doc.details { d.toggled = std.mem.take(mut was.toggled) }
+    d.html = d.html || was.html
     d
 }

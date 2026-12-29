@@ -1,6 +1,7 @@
 namespace notion
 
 priv const TOKEN: str = "ntn_secret"
+priv const ALT: str = "ntn_old"
 priv const PROPOSAL: str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 priv const HIDDEN: str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 priv const TEAM: str = "cccccccccccccccccccccccccccccccc"
@@ -11,9 +12,11 @@ priv fn page_json(id: str, title: str, parent: str) -> str {
     "{\"object\":\"page\",\"id\":\"$id\",\"parent\":$above,\"last_edited_time\":\"2026-12-20T10:00:00.000Z\",\"properties\":{\"title\":{\"type\":\"title\",\"title\":[{\"plain_text\":\"$title\"}]}}}"
 }
 
-priv fn member(owner: str) -> str {
-    "{\"bot\":{\"workspace_id\":\"w-1\",\"workspace_name\":\"Acme\",\"owner\":{\"user\":{\"id\":\"$owner\"}}}}"
+priv fn member_named(owner: str, name: str) -> str {
+    "{\"bot\":{\"workspace_id\":\"w-1\",\"workspace_name\":\"$name\",\"owner\":{\"user\":{\"id\":\"$owner\"}}}}"
 }
+
+priv fn member(owner: str) -> str { member_named(owner, "Acme") }
 
 priv fn answer(json: str) -> api.Reply fails { api.Error } {
     api.Reply { status: 200, json: std.json.Value.parse(json) ?? (fail .Offline) }
@@ -21,10 +24,17 @@ priv fn answer(json: str) -> api.Reply fails { api.Error } {
 
 priv layer Server(dir: str): api.Transport needs { std.sys.Fs } {
     fn send(token: str, path: str, body: Option<str>) -> api.Reply fails { api.Error } {
+        let log = std.sys.Fs.read_text("$dir/requests") ?? ""
+        std.sys.write_text("$dir/requests", "$log$path\n") ?? (fail .Offline)
+        if data.paths.is_file("$dir/offline") { fail .Offline }
         if data.paths.is_file("$dir/down") { return api.Reply { status: 404 } }
-        if token != TOKEN { return api.Reply { status: 401 } }
+        if token != TOKEN && token != ALT { return api.Reply { status: 401 } }
         let proposal = page_json(PROPOSAL, "Move ingest to queues", TEAM)
-        if path == "/v1/users/me" { return answer(member(std.sys.Fs.read_text("$dir/owner") ?? "u1"))? }
+        if path == "/v1/users/me" {
+            let owner = if token == ALT { std.sys.Fs.read_text("$dir/alt_owner") ?? "u2" } else { std.sys.Fs.read_text("$dir/owner") ?? "u1" }
+            let name = if token == ALT { std.sys.Fs.read_text("$dir/alt_name") ?? "Other" } else { std.sys.Fs.read_text("$dir/name") ?? "Acme" }
+            return answer(member_named(owner, name))?
+        }
         if path == "/v1/search" {
             let req = std.json.Value.parse(body ?? "") ?? (fail .Offline)
             let size = req.get("page_size") ?? (fail .Offline)
@@ -311,6 +321,134 @@ test "a_connection_outlives_the_app_until_it_is_ended" {
             let recents: Vec<str> = [expired.page_path(PROPOSAL), "/notes"]
             expired.forget_recents(mut recents)
             assert recents.len() == 1 && recents[0] == "/notes"
+        }
+    }
+}
+
+test "a_failed_keychain_write_deletes_the_old_token" {
+    provide { std.sys.Host, secrets.Store.Memory, ntn.Program.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let key = "com.zain.mdow-blood.notion"
+        provide { Server(dir.path()), Script(dir.path()) } {
+            let n = connected(dir.path())?
+            assert secrets.Store.read(key)? is .Some(_)
+            std.sys.write_text(dir.join("alt_owner")?, "u2")?
+            secrets.MemoryControl.fail_next(.Write, .Failed("no keychain"))
+            n.connect(ALT)
+            settle(mut n)?
+            assert n.status() == .On && !n.account().kept
+            assert n.library().owner == "u2"
+            assert secrets.Store.read(key)? == .None
+            let next = scenario(dir.path())
+            next.start(true)
+            settle(mut next)?
+            assert next.status() == .Expired
+            assert next.reading(PROPOSAL) == .Disconnected
+        }
+    }
+}
+
+test "a_resumed_token_is_checked_against_the_saved_workspace_and_owner" {
+    provide { std.sys.Host, secrets.Store.Memory, ntn.Program.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let key = "com.zain.mdow-blood.notion"
+        provide { Server(dir.path()), Script(dir.path()) } {
+            let n = connected(dir.path())?
+            read_now(mut n)?
+            let page = n.page_path(PROPOSAL)
+            let saved = std.sys.Fs.read_text(page)?
+            std.sys.write_text(dir.join("alt_owner")?, "u2")?
+            secrets.Store.write(key, "Other", std.bytes.of_str(ALT).view_of())?
+            std.sys.write_text(dir.join("requests")?, "")?
+            let next = scenario(dir.path())
+            next.start(true)
+            settle(mut next)?
+            assert next.status() == .Expired
+            let asked = std.sys.Fs.read_text(dir.join("requests")?) ?? ""
+            assert asked.contains("/v1/users/me")
+            assert !asked.contains("/v1/search") && !asked.contains("/v1/pages")
+            assert next.library().owner == "u1" && next.library().get(PROPOSAL) is .Some(_)
+            assert std.sys.Fs.read_text(page)? == saved
+            assert next.reading(PROPOSAL) == .Disconnected
+        }
+    }
+}
+
+test "an_offline_resume_checks_the_token_once_when_online" {
+    provide { std.sys.Host, secrets.Store.Memory, ntn.Program.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        provide { Server(dir.path()), Script(dir.path()) } {
+            let n = connected(dir.path())?
+            read_now(mut n)?
+            let page = n.page_path(PROPOSAL)
+            let saved = std.sys.Fs.read_text(page)?
+            std.sys.write_text(dir.join("offline")?, "")?
+            std.sys.write_text(dir.join("requests")?, "")?
+            let next = scenario(dir.path())
+            next.start(true)
+            settle(mut next)?
+            assert next.status() == .On
+            let asked = std.sys.Fs.read_text(dir.join("requests")?) ?? ""
+            assert asked.contains("/v1/users/me")
+            assert !asked.contains("/v1/search") && !asked.contains("/v1/pages")
+            assert std.sys.Fs.read_text(page)? == saved
+            // The page in front asks on every change here. It's let try, and then not again at once.
+            next.read(PROPOSAL, false)
+            settle(mut next)?
+            std.sys.write_text(dir.join("requests")?, "")?
+            next.read(PROPOSAL, false)
+            settle(mut next)?
+            assert std.sys.Fs.read_text(dir.join("requests")?)? == ""
+            next.read(PROPOSAL, true)
+            settle(mut next)?
+            assert std.sys.Fs.read_text(dir.join("requests")?)? == "/v1/users/me\n"
+            std.sys.Fs.remove(dir.join("offline")?)?
+            std.sys.write_text(dir.join("requests")?, "")?
+            next.list()
+            settle(mut next)?
+            let asked = std.sys.Fs.read_text(dir.join("requests")?) ?? ""
+            let lines = asked.split("\n")
+            let check = lines.find_index({ p => p == "/v1/users/me" }) ?? 99
+            let search = lines.find_index({ p => p == "/v1/search" }) ?? 99
+            assert check < search
+            read_now(mut next)?
+            next.search("plan")
+            settle(mut next)?
+            assert next.found("plan").is_some()
+            let asked = std.sys.Fs.read_text(dir.join("requests")?) ?? ""
+            let checks: u64 = 0
+            for p in asked.split("\n") { if p == "/v1/users/me" { checks += 1 } }
+            assert checks == 1
+        }
+    }
+}
+
+test "a_library_without_an_owner_resumes_in_its_workspace" {
+    provide { std.sys.Host, secrets.Store.Memory, ntn.Program.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        provide { Server(dir.path()), Script(dir.path()) } {
+            let n = connected(dir.path())?
+            let library_file = "${n.root}/library.json"
+            std.sys.write_text(library_file, "{\"workspace\":\"w-1\",\"name\":\"Acme\",\"entries\":[],\"listed\":0}")?
+            std.sys.write_text(dir.join("requests")?, "")?
+            let next = scenario(dir.path())
+            next.start(true)
+            settle(mut next)?
+            assert next.status() == .On && next.library().owner == "u1"
+            let asked = std.sys.Fs.read_text(dir.join("requests")?) ?? ""
+            assert asked.contains("/v1/users/me") && asked.contains("/v1/search")
+            std.sys.write_text(library_file, "{\"workspace\":\"other\",\"name\":\"Acme\",\"entries\":[],\"listed\":0}")?
+            std.sys.write_text(dir.join("requests")?, "")?
+            let other = scenario(dir.path())
+            other.start(true)
+            settle(mut other)?
+            assert other.status() == .Expired
+            let asked = std.sys.Fs.read_text(dir.join("requests")?) ?? ""
+            assert !asked.contains("/v1/search") && !asked.contains("/v1/pages")
         }
     }
 }

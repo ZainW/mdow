@@ -131,9 +131,9 @@ fn ntn_row(account: &Account, p: &Palette, k: &rune_kit::Kit) -> El {
     if let Some(code) = &account.code {
         let again = rune_kit::Button::new("Open Again")
             .variant(rune_kit::ButtonVariant::Outline)
-            .on_press(|_: &mut App, tx: &mut Tx| {
+            .on_press(|s: &mut App, tx: &mut Tx| {
                 if let Some(url) = super::login_to_open(true) {
-                    let _ = tx.open_url(&url);
+                    s.open_url(&url, tx);
                 }
             })
             .build(k)
@@ -203,8 +203,8 @@ fn token_row(s: &App, account: &Account, p: &Palette, k: &rune_kit::Kit) -> El {
     };
     let make = rune_kit::Button::new("Get a Token…")
         .variant(rune_kit::ButtonVariant::Outline)
-        .on_press(|_: &mut App, tx: &mut Tx| {
-            let _ = tx.open_url(super::TOKENS_URL);
+        .on_press(|s: &mut App, tx: &mut Tx| {
+            s.open_url(super::TOKENS_URL, tx);
         })
         .build(k)
         .key("notion-get-token");

@@ -402,8 +402,8 @@ fn setup_message(
         )
         .child(
             pill(&format!("{} Docs", agent.name()), Pill::Quiet, p)
-                .on_press(move |_s: &mut App, tx: &mut Tx| {
-                    let _ = tx.open_url(docs);
+                .on_press(move |s: &mut App, tx: &mut Tx| {
+                    s.open_url(docs, tx);
                 })
                 .build(k)
                 .key("companion-docs"),
@@ -1324,7 +1324,7 @@ fn open_reply_link(s: &mut App, href: &str, tx: &mut Tx) {
     let directory = s.companion.directory.clone().unwrap_or_else(logic::home);
     match reply_link(href, &directory) {
         Some(LinkTarget::External(url)) => {
-            let _ = tx.open_url(&url);
+            s.open_url(&url, tx);
         }
         Some(LinkTarget::Document(path, anchor)) if path.exists() => {
             s.open_paths(std::slice::from_ref(&path), tx);
