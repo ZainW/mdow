@@ -1,7 +1,7 @@
 //! Live reload: watches the open documents and each tab's folder with Rune's file watcher, and
 //! reports changed paths to the window's `poll`.
 
-use rune_fs_watch::{Event, RecursiveMode};
+use rune_fs_watch::{Event, EventKind, RecursiveMode};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -12,8 +12,8 @@ type Watches = HashMap<PathBuf, RecursiveMode>;
 enum Update {
     Stop,
     Set(Watches),
-    Seen(PathBuf),
-    /// A watch ended with an error, which doesn't say whose.
+    Seen(PathBuf, EventKind),
+    /// A watch ended with an error or needs a rescan, which doesn't say whose.
     Failed,
 }
 
@@ -27,6 +27,13 @@ fn targets_for(desired: &Watches) -> Watches {
         } else {
             (nearest_existing(path), RecursiveMode::NonRecursive)
         };
+        // A Windows watch can end without a notification when its own folder is deleted.
+        // Watch the folders above it too, so their children going away or coming back are seen.
+        if cfg!(windows) {
+            for up in target.ancestors().skip(1).filter(|p| !p.as_os_str().is_empty()) {
+                out.entry(up.to_path_buf()).or_insert(RecursiveMode::NonRecursive);
+            }
+        }
         if !matches!(out.get(&target), Some(RecursiveMode::Recursive)) {
             out.insert(target, mode);
         }
@@ -90,8 +97,11 @@ impl Watcher {
                 }
                 return;
             };
+            if cfg!(windows) && event.rescan {
+                let _ = seen.send(Update::Failed);
+            }
             for path in event.paths {
-                let _ = seen.send(Update::Seen(path.clone()));
+                let _ = seen.send(Update::Seen(path.clone(), event.kind));
                 let _ = tx.send(path);
             }
             waker();
@@ -100,7 +110,8 @@ impl Watcher {
         std::thread::spawn(move || {
             let mut desired = Watches::new();
             let mut watched = Watches::new();
-            // A wanted folder is missing: anything that happens may be it coming back.
+            // A wanted folder is missing (or its Windows watch failed to start): anything that
+            // happens may be it coming back.
             let mut missing = false;
             while let Ok(first) = wanted_rx.recv() {
                 let mut from_event = false;
@@ -114,14 +125,22 @@ impl Watcher {
                             (from_event, look) = (true, true);
                             forced.extend(watched.keys().cloned());
                         }
-                        Update::Seen(path) => {
+                        Update::Seen(path, kind) => {
                             from_event = true;
                             look |= missing;
                             // It was deleted, moved or replaced, and its watch may be gone.
-                            if watched.contains_key(&path) {
+                            if cfg!(windows) {
+                                // A change to a folder's contents can also change its attributes.
+                                // Only replacing the folder can invalidate the watches inside it.
+                                if kind != EventKind::Modify {
+                                    forced.extend(
+                                        watched.keys().filter(|p| p.starts_with(&path)).cloned(),
+                                    );
+                                }
+                            } else if watched.contains_key(&path) {
                                 forced.insert(path);
-                                look = true;
                             }
+                            look |= !forced.is_empty();
                         }
                     }
                 }
@@ -142,7 +161,12 @@ impl Watcher {
                         }
                     }
                     let mut came = Vec::new();
-                    for (path, mode) in &targets {
+                    let mut order: Vec<_> = targets.iter().collect();
+                    if cfg!(windows) {
+                        // Start the watches above a folder before watching the folder itself.
+                        order.sort_unstable_by_key(|(path, _)| path.components().count());
+                    }
+                    for (path, mode) in order {
                         let had = old.get(path) == Some(mode);
                         if had || w.watch(path, *mode).is_ok() {
                             watched.insert(path.clone(), *mode);
@@ -162,7 +186,8 @@ impl Watcher {
                     }
                     // Nothing said so if a folder turned up before the one above it was watched.
                     if targets_for(&desired) == targets {
-                        missing = desired.keys().any(|path| !targets.contains_key(path));
+                        let present = if cfg!(windows) { &watched } else { &targets };
+                        missing = desired.keys().any(|path| !present.contains_key(path));
                         break;
                     }
                     from_event = true;
@@ -214,6 +239,19 @@ impl Watcher {
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_is_watched_from_above_too() {
+        let dir = crate::tests::TempDir::new("watch-parents");
+        let folder = dir.join("a/b");
+        std::fs::create_dir_all(&folder).unwrap();
+        let desired = [(folder.clone(), RecursiveMode::Recursive)].into_iter().collect();
+        let targets = targets_for(&desired);
+        assert_eq!(targets.get(&folder), Some(&RecursiveMode::Recursive));
+        assert_eq!(targets.get(&dir.join("a")), Some(&RecursiveMode::NonRecursive));
+        assert_eq!(targets.get(&*dir), Some(&RecursiveMode::NonRecursive));
+    }
+
     #[test]
     fn reports_a_changed_file() {
         let dir = crate::tests::TempDir::new("watch");
@@ -244,7 +282,7 @@ mod tests {
         false
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     #[test]
     fn several_missing_folders_come_back_and_are_watched_again() {
         let dir = crate::tests::TempDir::new("watch-recreate");
@@ -258,7 +296,7 @@ mod tests {
         let installed = (0..100).any(|i| {
             std::fs::write(&file, format!("probe {i}")).unwrap();
             std::thread::sleep(std::time::Duration::from_millis(50));
-            !w.changes().is_empty()
+            w.changes().contains(&file)
         });
         assert!(installed);
         std::fs::remove_dir_all(dir.join("a")).unwrap();
