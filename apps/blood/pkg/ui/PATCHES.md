@@ -35,6 +35,19 @@ order.
   and memoised rows replay inside app scopes; `View.scope` still marks child memos uncached. A test covers
   a replay and a rebuild when the stamp changes. Row memoisation took scroll Minstr/s from 709 to 566
   (long), 234 to 216 (features) and 58 to 48 (hover) against r25-start.
+- `slab/memo.blood`: memo capture and replay copy node column tails and sidecar records in bulk before
+  patching indices in the placed slice, instead of pushing each item individually; declarations and
+  sidecars are unchanged. Tests cover replay and sidecar placement through `ui` memo tests.
+- `slab/slab.blood`, `gpu/abi.blood`: `ui.Style` and `ui.Color` hash through fixed-lane mixes over exact
+  canonical float bits (four multiply lanes for `Style`, two packed words for `Color`) instead of derived
+  serial FNV chains. Equality stays exact; the intern tables hold the same values.
+- `routing/authority.blood`: membership tagging takes node roles from the draggable and input-handler flags
+  already stored in `mark_paths` rather than binary-searching `Decl.marks` for every node.
+- `routing/projection.blood`, `slab/motion.blood`, `motion/style.blood`: projection reads each active
+  motion property and style-surface id once per frame instead of probing every node for every lane, and
+  `Tracks.style_change` skips lane probes for nodes with no track (`Tracks.has_any`). Restoring morphs
+  and active style tracks, including returning fill ghosts, keep the original work; `ui` motion tests cover
+  both.
 - `step.blood`: `Scene.preference` reads what `Scene.prefer` set, so a list that eases by itself can stop.
 - `pump.blood`: let Mdow's offscreen window route secondary clicks through the same input driver as the host.
 - `step.blood`: apply a focus request between frames, after the target has been drawn and the input pump has finished.
