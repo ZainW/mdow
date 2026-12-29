@@ -408,7 +408,6 @@ priv fn ink_end(text: str, from: u64, to: u64, last: bool) -> u64 {
 }
 
 fn needs_bidi(text: str) -> bool {
-    if std.text.is_ascii(text) { return false }
     let i: u64 = 0
     while i < text.len() {
         let b = text.byte(i)
