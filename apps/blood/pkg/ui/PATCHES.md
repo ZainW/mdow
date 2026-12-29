@@ -392,7 +392,7 @@ Mdow's screens are compared with the Rust app's pixel by pixel (`parity/PIXELS.m
 
 - **Colours are mixed as the bytes on the screen are** (`shaders.wgsl.inc`, `wgpu_linux.c`, `paint_linux.c`), as Rune,
   Skia and browsers mix them, and not in linear light: the target is a plain 8-bit one and `shown` encodes each
-  colour. A letter's coverage gets Rune's own correction. Metal and HLSL still mix linear light, and
+  colour. A letter's coverage gets Rune's own correction. Metal does the same (`blend_srgb`). HLSL still mixes linear light, and
   `build-shaders.sh --check` knows the difference.
 - **Boxes meet the pixels** (`routing/grid.blood`, `slab/slab.blood`, `gpu/`). Layout stays fractional. What a row
   paints goes to the nearest whole pixels, one centred in a box that paints keeps equal gaps, and one that moves
@@ -661,6 +661,10 @@ the 0.0.26 run picks 1,918 tests where 0.0.25 picked 1,961 (see `perf/round26.md
   their weight, slant and features, and colour emoji. `#italic` and `#fallback` are read from a font's name here too.
 - `ui_metal_measure_box` answers `View.font_box`, `font_routes` and `route_box`, as the Linux host does. Without it text
   stood too high in its line.
+- A line is placed once, from the box's middle, and to a whole pixel (`single_line_origin`).
+- Colours are mixed in sRGB (`blend_srgb`), as on Linux.
+- Icons are drawn without font smoothing (`draws_icons`), and an emoji is as wide as its text is tall (`copy_emoji_font`).
+  Upstream's tests of its own renderer's insides (subpixel bins, stem weight by polarity, `ui_metal_test_*`) are left out.
 - `shell_mac.m` has the calls Mdow makes beside the toolkit's own (`Wake` in `app/run.blood`).
 - `desk_mac.m` and `web_mac.m` are Mdow's own (`PORTING.md`, "Platforms"). While they run, the app's menu bar takes the
   toolkit's place (`ui_shell_own_menus`), keys go to the menus inside Edit too, and AppKit doesn't save windows.

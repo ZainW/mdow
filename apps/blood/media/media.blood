@@ -30,7 +30,7 @@ pub enum Job {
     File { key: str, path: str }
     Remote { key: str, url: str }
     /// A formula in `color` (`#rrggbb`), set at `size` points; `depth` when its reach below the
-    /// baseline is wanted too. `weights` is `look.Palette.weights`: Blood blends in linear light,
+    /// baseline is wanted too. `weights` is `look.Palette.weights`: Blood on Windows blends in linear light,
     /// where thin dark strokes come out fainter than Rune's.
     Math { key: str, tex: str, color: str, size: f32, display: bool, weights: Vec<u8> }
 }

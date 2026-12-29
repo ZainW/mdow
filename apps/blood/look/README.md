@@ -20,7 +20,7 @@ Mdow's colours, type and syntax colouring: `theme.rs`, `highlight.rs` and the pa
 
 ## What differs
 
-- **Washes.** Rune blends in sRGB and Blood's toolkit in linear light. The palettes given out have their translucent colours
+- **Washes.** Rune blends in sRGB, as Blood's toolkit does here on Linux and a Mac but not on Windows. There the palettes given out have their translucent colours
   solved so that a wash over its usual surface comes to what Rune shows. The colours as Rust has them are `written`,
   `build` and `build_omarchy`, private to this package. Over some other surface a wash can be slightly off: use
   `p.wash(c, a)` for one on paper.
