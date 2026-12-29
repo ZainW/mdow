@@ -1074,7 +1074,7 @@ pub fn account() -> Account {
         status: st.status,
         workspace: st.library.name.clone(),
         pages: st.library.pages().count(),
-        listing: st.listing,
+        listing: st.listing || st.waiting.list,
         listed: st.library.listed > 0,
         problem: st.problem.clone(),
         kept: st.kept,
@@ -1206,7 +1206,10 @@ pub fn awaits(path: &Path) -> bool {
     let n = shared();
     let Ok(rest) = path.strip_prefix(&n.root) else { return false };
     let id = rest.iter().next().unwrap_or_default().to_string_lossy();
-    let busy = n.lock().pages.get(&*id).is_some_and(|p| p.busy);
+    let st = n.lock();
+    let busy = st.pages.get(&*id).is_some_and(|p| p.busy)
+        || st.waiting.reads.iter().any(|(read, _)| *read == *id);
+    drop(st);
     busy && !path.is_file()
 }
 

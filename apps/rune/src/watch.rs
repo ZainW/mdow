@@ -81,60 +81,27 @@ impl Watcher {
         std::thread::spawn(move || {
             let mut desired = Watches::new();
             let mut watched = Watches::new();
-            let mut needs_repair = false;
+            // A wanted folder is missing: anything that happens may be it coming back.
+            let mut missing = false;
             while let Ok(first) = wanted_rx.recv() {
-                let mut changed_desired = false;
                 let mut from_event = false;
+                let mut look = false;
                 let mut forced = HashSet::new();
-                let mut should_reconcile = false;
-                let handle = |update: Update,
-                              desired: &mut Watches,
-                              watched: &Watches,
-                              needs_repair: bool,
-                              forced: &mut HashSet<PathBuf>,
-                              changed_desired: &mut bool,
-                              from_event: &mut bool,
-                              should_reconcile: &mut bool| {
+                for update in std::iter::once(first).chain(wanted_rx.try_iter()) {
                     match update {
-                        Update::Set(map) => {
-                            *desired = map;
-                            *changed_desired = true;
-                            *should_reconcile = true;
-                        }
+                        Update::Set(map) => (desired, look) = (map, true),
                         Update::Seen(path) => {
-                            *from_event = true;
+                            from_event = true;
+                            look |= missing;
+                            // It was deleted, moved or replaced, and its watch may be gone.
                             if watched.contains_key(&path) {
                                 forced.insert(path);
-                                *should_reconcile = true;
-                            } else if needs_repair {
-                                *should_reconcile = true;
+                                look = true;
                             }
                         }
                     }
-                };
-                handle(
-                    first,
-                    &mut desired,
-                    &watched,
-                    needs_repair,
-                    &mut forced,
-                    &mut changed_desired,
-                    &mut from_event,
-                    &mut should_reconcile,
-                );
-                while let Ok(later) = wanted_rx.try_recv() {
-                    handle(
-                        later,
-                        &mut desired,
-                        &watched,
-                        needs_repair,
-                        &mut forced,
-                        &mut changed_desired,
-                        &mut from_event,
-                        &mut should_reconcile,
-                    );
                 }
-                if !should_reconcile && !changed_desired {
+                if !look {
                     continue;
                 }
                 for path in &forced {
@@ -142,39 +109,40 @@ impl Watcher {
                         let _ = w.unwatch(path);
                     }
                 }
-                let targets = targets_for(&desired);
-                let old = std::mem::take(&mut watched);
-                for (path, mode) in &old {
-                    if targets.get(path) != Some(mode) {
-                        let _ = w.unwatch(path);
+                loop {
+                    let targets = targets_for(&desired);
+                    let old = std::mem::take(&mut watched);
+                    for (path, mode) in &old {
+                        if targets.get(path) != Some(mode) {
+                            let _ = w.unwatch(path);
+                        }
                     }
-                }
-                let mut newly_desired = Vec::new();
-                for (path, mode) in &targets {
-                    if old.get(path) != Some(mode) {
-                        if w.watch(path, *mode).is_ok() {
+                    let mut came = Vec::new();
+                    for (path, mode) in &targets {
+                        let had = old.get(path) == Some(mode);
+                        if had || w.watch(path, *mode).is_ok() {
                             watched.insert(path.clone(), *mode);
-                            if desired.get(path) == Some(mode) {
-                                newly_desired.push(path.clone());
+                            if !had && desired.contains_key(path) {
+                                came.push(path);
                             }
                         }
-                    } else {
-                        watched.insert(path.clone(), *mode);
                     }
-                }
-                let mut listed = false;
-                for path in newly_desired {
-                    let parent_watched = path.parent().is_some_and(|parent| {
-                        old.contains_key(parent) && targets.contains_key(parent)
-                    });
-                    if from_event || parent_watched {
-                        listed |= list_dir(&path, &events);
+                    for path in came {
+                        // It may have been filled before it was watched.
+                        let up = path.parent();
+                        if (from_event || up.is_some_and(|up| old.contains_key(up)))
+                            && list_dir(path, &events)
+                        {
+                            wake();
+                        }
                     }
+                    // Nothing said so if a folder turned up before the one above it was watched.
+                    if targets_for(&desired) == targets {
+                        missing = desired.keys().any(|path| !targets.contains_key(path));
+                        break;
+                    }
+                    from_event = true;
                 }
-                if listed {
-                    wake();
-                }
-                needs_repair = desired.iter().any(|(path, mode)| watched.get(path) != Some(mode));
             }
         });
         self.wanted = Some(wanted_tx);
@@ -316,5 +284,35 @@ mod tests {
         assert!(wait_seen(&mut w, std::slice::from_ref(&file)));
         std::fs::write(&file, "three").unwrap();
         assert!(wait_seen(&mut w, std::slice::from_ref(&file)));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_folder_swapped_for_another_is_watched_and_the_old_one_isnt() {
+        let dir = crate::tests::TempDir::new("watch-swap");
+        let (sub, old, fresh) = (dir.join("sub"), dir.join("old"), dir.join("fresh"));
+        let file = sub.join("doc.md");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::create_dir_all(&fresh).unwrap();
+        std::fs::write(fresh.join("doc.md"), "two").unwrap();
+        let mut w = Watcher::default();
+        w.setup(std::sync::Arc::new(|| {}));
+        w.set([file.clone()].into_iter().collect(), HashSet::new(), HashSet::new());
+        let installed = (0..100).any(|i| {
+            std::fs::write(sub.join("other.md"), format!("probe {i}")).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            !w.changes().is_empty()
+        });
+        assert!(installed);
+        std::fs::rename(&sub, &old).unwrap();
+        std::fs::rename(&fresh, &sub).unwrap();
+        assert!(wait_seen(&mut w, std::slice::from_ref(&file)));
+        std::fs::write(&file, "three").unwrap();
+        assert!(wait_seen(&mut w, std::slice::from_ref(&file)));
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let _ = w.changes();
+        std::fs::write(old.join("doc.md"), "four").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(w.changes().is_empty());
     }
 }

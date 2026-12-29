@@ -18,8 +18,8 @@ pub fn home() -> PathBuf {
     std::env::home_dir().unwrap_or_default()
 }
 
-/// Runs a helper on a thread of its own and says whether it succeeded. A helper still running
-/// after the handover is left detached.
+/// Runs a helper and says whether it succeeded. One still running after [`HANDOVER`] has, and is
+/// left to it. Not for the main thread: it waits.
 fn run(program: &str, args: &[&std::ffi::OsStr]) -> bool {
     let mut child = match Command::new(program)
         .args(args)
