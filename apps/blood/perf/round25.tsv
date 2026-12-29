@@ -22,3 +22,5 @@ motion page-end / reader tests / mdow outline tests
 row_rev without placement; outline without settled
 page-end .91 (matches 45bc4e48); targeted tests pass
 yes
+Memoise table, diagram and linked image rows	Rows with a table, a Mermaid diagram or a linked image rebuilt and reshaped every frame; key them on the table's near line range, the matching diagram layout, and the tip target/by_focus	bench.py scroll Minstr/s (1 round, load 1; r25-end -> this)	long 647.2, features 183.1, hover 64.3	long 494.1, features 182.7, hover 62.6	yes
+Skip redraws for no-op wheel events at a list end	Repeated finger wheels at a page end rebuilt the whole window and redrew the same frame; return Pass when the list would not move and the tip, keyboard ring and ease/ask state would not change	bench.py scroll Minstr/s (1 round, load 4; r25-end -> this)	features 184.2, long 657.0, hover 63.7	features 121.4, long 511.0, hover 61.5 (features idle gaps: 155 frames, 2 hitches)	yes
