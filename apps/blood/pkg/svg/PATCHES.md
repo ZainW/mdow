@@ -1,9 +1,10 @@
 # Local SVG changes
 
-A copy of `pkg/svg` from Blood v0.0.25 (`427981f4d5a53da52eaa1f70b75170bd23c2de46`), changed to draw
+A copy of `pkg/svg` from Blood v0.0.26 (`5e39bf1df33b6f948a10ad29dc8060682bf0233d`), changed to draw
 what the Rust app's Rune draws.
 
-- `package.blood`: `color`, `image` and `xml` come from the toolchain.
+- `package.blood`: `color`, `image` and `xml` come from the toolchain; `verify` is a test dependency
+  for the random tests.
 - `css.blood`, `props.blood`: `<style>` stylesheets, with the selectors and the limits Rune has. An
   element's properties are resolved to one value each before any is applied, where Blood's applied
   each as it was read. Inline declarations use upstream's comment, quoting and `!important` parser;

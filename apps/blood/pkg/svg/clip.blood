@@ -192,7 +192,7 @@ priv fn clip_child(
             node = target
             continue
         }
-        if !st.visible || !build_shape_into(data, tag, attrs, st, mut ctx.path, mut ctx.entity_buf) { return true }
+        if !st.visible || !build_shape_into(data, tag, attrs, st, mut ctx.path) { return true }
         if ctx.path.is_empty() || !spend(mut ctx, ctx.path.cmds.len() * 8) { return true }
         let inner = find_ref(data, events, st.clip, "clipPath", ctx)
         let box = path_bbox(ctx.path)
