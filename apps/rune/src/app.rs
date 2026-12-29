@@ -185,9 +185,10 @@ impl LoadedDoc {
     pub fn keeping(self, old: Option<LoadedDoc>) -> LoadedDoc {
         let Some(old) = old else { return self };
         let rows = reader::kept_rows(&old, &self);
+        let html = self.html || old.html;
         let toggled =
             if old.doc.details == self.doc.details { old.toggled } else { HashSet::new() };
-        LoadedDoc { rows, toggled, ..self }
+        LoadedDoc { rows, toggled, html, ..self }
     }
 }
 
@@ -1033,16 +1034,24 @@ impl App {
             for id in stale {
                 self.hold_place(id, tx);
                 let version = self.id();
-                if let Some(p) = self.pane_mut(id) {
+                let reload = if let Some(p) = self.pane_mut(id) {
                     let doc = LoadedDoc::load(&r.path, version);
                     // A Notion page, opened before it was saved here.
                     let arrived =
                         doc.error.is_none() && p.doc.as_ref().is_some_and(|d| d.error.is_some());
-                    p.doc = Some(doc.keeping(p.doc.take()));
+                    let doc = doc.keeping(p.doc.take());
+                    let reload = doc.html && doc.error.is_none();
+                    p.doc = Some(doc);
                     if arrived && notion::page_id(&r.path).is_some() {
                         self.prefs = prefs::update(|p| p.note_recent(&r.path));
                         self.watch_dirty = true;
                     }
+                    reload
+                } else {
+                    false
+                };
+                if reload {
+                    crate::webview::reload(&self.key, id);
                 }
             }
             self.assets_dirty = true;

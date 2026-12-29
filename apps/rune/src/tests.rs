@@ -312,6 +312,69 @@ fn an_html_hit_waits_for_its_page_and_another_document_cancels_it() {
 }
 
 #[test]
+fn a_reloaded_html_page_reloads_every_pane_showing_it() {
+    let dir = fixture();
+    let page = crate::files::normalize(&dir.join("page.html"));
+    std::fs::write(&page, "<p>One</p>").unwrap();
+    let mut rt = runtime(vec![page.clone()]);
+    rt.update(|s, _| {
+        for tab in &mut s.tabs {
+            for pane in &mut tab.panes {
+                if let Some(doc) = pane.doc.as_mut() {
+                    doc.html = true;
+                }
+            }
+        }
+    });
+    rt.update(|s, tx| s.run(Cmd::ToggleSplit, tx));
+    rt.frame(1.0 / 60.0);
+    rt.update(|s, tx| s.open_in_front(&page, true, tx));
+    rt.frame(1.0 / 60.0);
+    rt.update(|s, _| {
+        for tab in &mut s.tabs {
+            for pane in &mut tab.panes {
+                if let Some(doc) = pane.doc.as_mut() {
+                    doc.html = true;
+                }
+            }
+        }
+    });
+    let mut ids: Vec<u64> = rt
+        .state
+        .tabs
+        .iter()
+        .flat_map(|t| t.panes.iter())
+        .map(|p| p.id)
+        .collect();
+    ids.sort();
+    assert_eq!(ids.len(), 3);
+    let _ = crate::webview::take_reloaded();
+    std::fs::write(&page, "<p>Two</p>").unwrap();
+    rt.update(|s, tx| {
+        s.handle_changes(std::slice::from_ref(&page), tx);
+    });
+    for dt in [0.12, 0.05, 0.05, 0.02] {
+        rt.frame(dt);
+    }
+    let mut reloaded: Vec<u64> = crate::webview::take_reloaded()
+        .into_iter()
+        .filter(|(window, _)| window == "test")
+        .map(|(_, id)| id)
+        .collect();
+    reloaded.sort();
+    assert_eq!(reloaded, ids);
+
+    std::fs::remove_file(&page).unwrap();
+    rt.update(|s, tx| {
+        s.handle_changes(std::slice::from_ref(&page), tx);
+    });
+    for dt in [0.12, 0.4, 0.05, 0.05] {
+        rt.frame(dt);
+    }
+    assert!(crate::webview::take_reloaded().is_empty(), "a failed reload isn't shown");
+}
+
+#[test]
 fn an_html_page_fills_its_pane_below_the_find_bar_and_hides_behind_a_layer() {
     let dir = fixture();
     std::fs::write(dir.join("page.html"), "<p>A page.</p>").unwrap();
