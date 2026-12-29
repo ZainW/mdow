@@ -1,7 +1,7 @@
 namespace ui.engine
 
 /// A Wayland token request completed. Drain its result, which may be empty.
-pub const EV_ACTIVATION_TOKEN: u32 = 21u32
+pub const EV_ACTIVATION_TOKEN: u32 = 22u32
 
 namespace ui
 

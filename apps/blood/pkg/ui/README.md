@@ -1,6 +1,6 @@
 # ui
 
-This is vendored from Blood 0.0.25 (427981f4d5a53da52eaa1f70b75170bd23c2de46) with the patches listed in
+This is vendored from Blood 0.0.26 (5e39bf1df33b6f948a10ad29dc8060682bf0233d) with the patches listed in
 `PATCHES.md` and only what Mdow needs: `examples/`, `ui.desktop`, `ui.web`, `ui.android` and
 `ui.terminal` aren't in this copy.
 
@@ -248,8 +248,11 @@ test "clicking Add counts up" {
   `v.on_key(.Backspace, ui.Mods {}, msg)` guarded by `if query.is_empty()` for a scope chip).
 - `v.key` matches modifiers exactly. On Linux and Windows, Ctrl maps to `cmd` and Super or the Windows key maps to `ctrl`.
 - On the desktop (macOS, X11, Wayland, and Windows), left, right, and middle mouse buttons reach
-  `v.on_input`; built-in controls and text fields act only on the left button, and extra buttons
-  beyond middle are not delivered.
+  `v.on_input` and `v.on_input_masked`, and right-button presses also reach a reachable
+  `v.on_right_click` when no covering `v.on_input` or `v.on_input_masked` claims `.Down` with
+  `.Send` or `.Take`;
+  built-in controls and text fields act only on the left button, and extra buttons beyond middle
+  are not delivered.
 - Single-line text fields turn tabs and line breaks into spaces and drop other control characters.
 - The `frost` style works only on macOS. It needs `overlay: true` and a fill that is not fully opaque, and at most 8 frosted nodes draw per frame.
 - On Linux there is no screen reader support, no input method under Wayland, and no horizontal scrolling. Triangle edges are not antialiased.

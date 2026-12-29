@@ -35,4 +35,7 @@ pub fn Router.abort<Msg>(mut r: Router, mut w: ui.Scene<Msg>) { r.drv.abort(mut 
 
 pub fn Scene.begin_handling<Msg>(mut w: ui.Scene<Msg>) -> ui.Cmds<Msg> { dispatch_prepare(mut w) }
 
-pub fn Scene.end_handling<Msg>(mut w: ui.Scene<Msg>, move sink: ui.Cmds<Msg>) { dispatch_commit(mut w, move sink) }
+pub fn Scene.end_handling<Msg>(mut w: ui.Scene<Msg>, move sink: ui.Cmds<Msg>) {
+    dispatch_enqueue(mut w, move sink)
+    start_refresh_draft(mut w)
+}
