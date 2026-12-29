@@ -29,3 +29,5 @@ the event stream.
   plain) and escapes split text nodes; unmatched `[` depth suppresses `@`, and local/protocol/domain
   bounds plus the final alphabetic byte match comrak. `to_html`/`github` keep upstream 0.0.26's
   decoded-email matching.
+  Known difference: after an unmatched `[` with an unmatched `~~` or `**` behind it (`[a ~~me@x.org`),
+  the address is a link here and plain text in comrak.

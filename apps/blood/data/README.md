@@ -48,10 +48,10 @@ folder search. No views. Paths are `str`; anything that reads or starts somethin
   never from Rust Mdow's `Mdow` folder.
 - Omarchy's rounding comes from Hyprland's socket with a 5 second cap, where Rust runs `hyprctl` without a timeout. A change
   that leaves the same palette (a comment, `light.mode` that doesn't change the mode) still bumps the revision and redraws.
-- `Desktop` says when an editor, file or folder couldn't be opened. Rust ignores it.
 - Search keeps its cache in the jobs instead of behind a lock. Rust's timing notes (`perf`) aren't written.
 - `texts` and `reader.texts` say the same twice, because `reader` depends on `data`. `reader/search_tests.blood` holds
   them together.
-- Watching is Linux only. Blood re-lists a folder that turns up inside a watched one, and every watched folder after an
-  inotify overflow, so events between a scan and its watch aren't lost; Rust relies only on what the OS reports. A removed
-  folder's watch is dropped and made again when it comes back. `changes()` reads at most 16 buffers at a time.
+- Watching is Linux only. Both watch the nearest existing ancestor of a missing folder until it returns and list a
+  reappearing folder, so events while it was gone aren't lost. Blood also re-lists a folder that turns up inside a
+  watched one, and every watched folder after an inotify overflow, where Rust relies only on what the OS reports.
+  `changes()` reads at most 16 buffers at a time.

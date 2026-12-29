@@ -189,6 +189,7 @@ priv fn job_key(j: Job) -> str {
         .Connect(t) => "connect $t"
         .ConnectNtn(_) => "ntn"
         .Approve(_) => "approve"
+        .Check(way) => "check ${way_key(way)}"
         .List(way, _, _) => "list ${way_key(way)}"
         .Search(way, q) => "search ${way_key(way)} $q"
         .Read(way, _) => "read ${way_key(way)}"
@@ -216,6 +217,7 @@ priv fn landed_key(l: Landed) -> str {
         .Looked(b) => "looked $b"
         .Login(_, _) => "login"
         .Connected(r) => if r is .Ok(p) { "connected ${way_key(p.0)} ${p.1.owner}" } else { "connected !" }
+        .Checked(r) => if r is .Ok(who) { "checked ${who.owner}" } else { "checked !" }
         .Listed(_, _, r) => if r is .Ok(f) { "listed ${[e.title.clone() for e in f.entries]}" } else if r is .Err(e) { "listed ${e.to_string()}" } else { "" }
         .Found(q, _) => "found $q"
         .Read(_, r) => if r is .Ok(p) { "read ${p.0.title} ${p.1}" } else if r is .Err(e) { "read ${e.to_string()}" } else { "" }
@@ -228,6 +230,9 @@ priv fn S.write_key(mut s: S) {
     let k = "${s.ntn} ${s.did} ${s.n.epoch} ${s.n.library.owner} ${s.n.library.ntn} ${s.n.library.pinned} ${s.n.library.listed} ${titles(s.n.library)}"
     let st: view State = s.n.st
     k.push(" ${st.on} ${st.status} ${st.before} ${st.kept} ${st.problem} ${st.trying_ntn} ${st.listing} ${st.listed.is_some()} ${s.n.pending.is_some()} ${s.n.forget}")
+    k.push(" ${st.unverified} ${st.checking} ${st.waiting.list}")
+    if st.waiting.search is .Some(q) { k.push(" waitsearch $q") }
+    for r in st.waiting.reads { k.push(" waitread ${r.0} ${r.1}") }
     if st.way is .Some(w) { k.push(" way ${way_key(w)}") }
     if st.resting is .Some(w) { k.push(" rest ${way_key(w)}") }
     if s.n.adoption is .Some(a) { k.push(" adopt ${way_key(a.way)} ${a.who.owner}") }

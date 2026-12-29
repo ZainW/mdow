@@ -243,6 +243,99 @@ test "split_view_shows_the_document_twice" {
     }
 }
 
+test "a_reloaded_html_page_reloads_every_pane_showing_it" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.with_prefix("mdow-html-reload")?
+        let root = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let page = data.files.normalize(data.paths.join(root, "page.html"))
+        std.sys.write_text(page, "<p>One</p>")?
+        let r = shell_rig([page.clone()])?
+        defer r.close()
+        r.update { mut _, mut s, mut _ =>
+            for ti in 0..s.tabs.len() { for pi in 0..s.tabs[ti].panes.len() { let _ = s.tabs[ti].panes[pi].doc_mut { mut d => d.html = true } } }
+        }
+        r.go(.ToggleSplit)
+        r.frame(TURN)
+        r.open_in(page, true)
+        r.frame(TURN)
+        r.update { mut _, mut s, mut _ =>
+            for ti in 0..s.tabs.len() { for pi in 0..s.tabs[ti].panes.len() { let _ = s.tabs[ti].panes[pi].doc_mut { mut d => d.html = true } } }
+        }
+        let ids: Vec<u64> = []
+        for t in r.state().tabs { for p in t.panes { ids.push(p.id) } }
+        assert ids.len() == 3
+        std.sys.write_text(page, "<p>Two</p>")?
+        r.update { mut _, mut s, mut tx => let _ = s.handle_changes([page.clone()], mut tx) }
+        for dt in [0.12f64, 0.05, 0.05, 0.02] { r.frame(dt) }
+        let reloaded = r.state().web.reload.clone()
+        for id in ids { assert reloaded.contains(id) }
+        r.update { mut _, mut s, mut _ => s.web.reload = [] }
+        std.sys.Fs.remove(page)?
+        r.update { mut _, mut s, mut tx => let _ = s.handle_changes([page.clone()], mut tx) }
+        for dt in [0.12f64, 0.4, 0.05, 0.05] { r.frame(dt) }
+        assert r.state().web.reload.is_empty()
+    }
+}
+
+test "a_folder_deleted_and_made_again_still_reloads_the_document" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.with_prefix("mdow-watch-reload")?
+        let root = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let folder = data.paths.join(root, "sub")
+        let page = data.paths.join(folder, "doc.md")
+        std.sys.Fs.make_dir_all(folder)?
+        std.sys.write_text(page, "# One\n")?
+        let r = settings_rig(false, 1100.0, 800.0, .Retina2x, [page.clone()])?
+        defer r.close()
+        defer r.desk.windows[0].watcher.close()
+        r.frame(0.0)
+        std.sys.Fs.remove_tree(folder)?
+        let _ = r.desk.windows[0].watcher.wait(1000)
+        for _ in 0..10 {
+            r.frame(0.2)
+            let _ = r.desk.windows[0].watcher.wait(20)
+        }
+        std.sys.Fs.make_dir_all(folder)?
+        std.sys.write_text(page, "# Two\n")?
+        let seen = false
+        for _ in 0..100 {
+            r.frame(0.2)
+            if r.state().here().doc is .Some(d) && d.error.is_none() && reader.plain_text(d.doc).contains("Two") {
+                seen = true
+                break
+            }
+            let _ = r.desk.windows[0].watcher.wait(20)
+        }
+        assert seen
+    }
+}
+
+test "a_folder_swapped_for_one_without_the_document_shows_why" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.with_prefix("mdow-watch-swap")?
+        let root = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let folder = data.paths.join(root, "sub")
+        let page = data.paths.join(folder, "doc.md")
+        std.sys.Fs.make_dir_all(folder)?
+        std.sys.Fs.make_dir_all(data.paths.join(root, "empty"))?
+        std.sys.write_text(page, "# One\n")?
+        let r = settings_rig(false, 1100.0, 800.0, .Retina2x, [page.clone()])?
+        defer r.close()
+        defer r.desk.windows[0].watcher.close()
+        r.frame(0.0)
+        std.sys.Fs.rename(folder, data.paths.join(root, "old"))?
+        std.sys.Fs.rename(data.paths.join(root, "empty"), folder)?
+        for _ in 0..20 {
+            let _ = r.desk.windows[0].watcher.wait(20)
+            r.frame(0.2)
+        }
+        assert r.state().here().doc is .Some(d) && d.error == .Some(data.files.ErrorKind.NotFound)
+    }
+}
+
 test "a_document_that_goes_away_shows_why" {
     provide { std.sys.Host, ui.WindowHost, SettingsWork } {
         let dir = std.r#test.TempDir.new()?

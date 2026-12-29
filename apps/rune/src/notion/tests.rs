@@ -6,6 +6,7 @@ use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 
 pub const TOKEN: &str = "ntn_secret";
+const ALT: &str = "ntn_old";
 pub const PROPOSAL: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const HIDDEN: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 const TEAM: &str = "cccccccccccccccccccccccccccccccc";
@@ -14,11 +15,17 @@ const TEAM: &str = "cccccccccccccccccccccccccccccccc";
 pub struct Server {
     pub text: Mutex<String>,
     pub down: std::sync::atomic::AtomicBool,
+    /// Drops connections without answering, as when the network is down.
+    pub offline: std::sync::atomic::AtomicBool,
     pub asked: Mutex<Vec<String>>,
     /// What it was asked to search for.
     pub queries: Mutex<Vec<String>>,
     /// The member whose token it is.
     pub owner: Mutex<&'static str>,
+    pub name: Mutex<&'static str>,
+    /// The other token's member.
+    pub alt_owner: Mutex<&'static str>,
+    pub alt_name: Mutex<&'static str>,
 }
 
 fn page(id: &str, title: &str, parent: Value, edited: &str) -> Value {
@@ -33,9 +40,13 @@ impl Server {
         if self.down.load(std::sync::atomic::Ordering::SeqCst) {
             return (404, json!({}));
         }
-        if !request.contains(&format!("Bearer {TOKEN}")) {
+        let (owner, name) = if request.contains(&format!("Bearer {TOKEN}")) {
+            (*self.owner.lock().unwrap(), *self.name.lock().unwrap())
+        } else if request.contains(&format!("Bearer {ALT}")) {
+            (*self.alt_owner.lock().unwrap(), *self.alt_name.lock().unwrap())
+        } else {
             return (401, json!({"message": "API token is invalid."}));
-        }
+        };
         let proposal = page(
             PROPOSAL,
             "Move ingest to queues",
@@ -45,8 +56,8 @@ impl Server {
         let path = request.split(' ').nth(1).unwrap_or("");
         match path {
             "/v1/users/me" => {
-                let owner = json!({"type": "user", "user": {"id": *self.owner.lock().unwrap()}});
-                let bot = json!({"workspace_name": "Acme", "workspace_id": "w1", "owner": owner});
+                let owner = json!({"type": "user", "user": {"id": owner}});
+                let bot = json!({"workspace_name": name, "workspace_id": "w1", "owner": owner});
                 (200, json!({"bot": bot}))
             }
             "/v1/search" => {
@@ -95,6 +106,9 @@ impl Server {
             bytes.extend_from_slice(&chunk[..n]);
         }
         self.asked.lock().unwrap().push(request.lines().next().unwrap_or("").to_string());
+        if self.offline.load(std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
         let (status, answer) = self.answer(&request, &String::from_utf8_lossy(&bytes[head..]));
         let answer = answer.to_string();
         let _ = write!(
@@ -112,9 +126,13 @@ pub fn serve(root: &Path) -> Arc<Server> {
     let server = Arc::new(Server {
         text: Mutex::new("## Why\n\nPolling is **slow**.\n".into()),
         down: Default::default(),
+        offline: Default::default(),
         asked: Mutex::default(),
         queries: Mutex::default(),
         owner: Mutex::new("u1"),
+        name: Mutex::new("Acme"),
+        alt_owner: Mutex::new("u1"),
+        alt_name: Mutex::new("Other"),
     });
     let serving = server.clone();
     std::thread::spawn(move || {
@@ -327,6 +345,159 @@ fn a_connection_outlives_the_app_until_it_is_ended() {
     disconnect();
     assert_eq!((status(), account().pages), (Status::Off, 0));
     assert!(!dir.join("notion").exists(), "the saved pages go too");
+}
+
+#[test]
+fn a_failed_keychain_write_deletes_the_old_token() {
+    let dir = crate::tests::TempDir::new("notion-failed-write");
+    let server = serve(&dir);
+    let credentials = shared().credentials.clone();
+    connect_and_list();
+    wait("saved", || dir.join("notion/library.json").is_file());
+    assert!(credentials.read(SERVICE).unwrap().is_some());
+
+    *server.alt_owner.lock().unwrap() = "u2";
+    *server.alt_name.lock().unwrap() = "Bad\0";
+    connect(ALT.into());
+    wait("new account", || status() == Status::On && library().owner == "u2");
+    assert!(!account().kept);
+    assert!(credentials.read(SERVICE).unwrap().is_none(), "the old token is deleted");
+
+    let base = shared().api.base.clone();
+    reopen(&base, &dir, credentials);
+    shared().start(true);
+    wait("without a token", || status() == Status::Expired);
+    assert_eq!(reading(PROPOSAL), Reading::Disconnected);
+}
+
+#[test]
+fn a_resumed_token_is_checked_against_the_saved_workspace_and_owner() {
+    let dir = crate::tests::TempDir::new("notion-resume-mismatch");
+    let server = serve(&dir);
+    let credentials = shared().credentials.clone();
+    connect_and_list();
+    opened(PROPOSAL);
+    read_now(PROPOSAL);
+    wait("saved", || {
+        let Ok(bytes) = std::fs::read(shared().library_file()) else { return false };
+        let Ok(mut saved) = serde_json::from_slice::<Library>(&bytes) else { return false };
+        saved.settle();
+        saved.get(PROPOSAL).is_some_and(|e| e.opened > 0)
+    });
+    let saved = std::fs::read(shared().library_file()).unwrap();
+    let page = page_path(PROPOSAL);
+
+    *server.alt_owner.lock().unwrap() = "u2";
+    credentials.write(SERVICE, "Other", ALT.as_bytes()).unwrap();
+    server.asked.lock().unwrap().clear();
+    let base = shared().api.base.clone();
+    reopen(&base, &dir, credentials);
+    shared().start(true);
+    wait("checked", || {
+        status() == Status::Expired
+            || server.asked.lock().unwrap().iter().any(|r| r.contains("/v1/search"))
+    });
+    assert_eq!(status(), Status::Expired);
+    let asked = server.asked.lock().unwrap().clone();
+    assert!(asked.iter().any(|r| r.contains("/v1/users/me")));
+    assert!(!asked.iter().any(|r| r.contains("/v1/search") || r.contains("/v1/pages")));
+    let library = library();
+    assert_eq!(library.owner, "u1");
+    assert!(library.get(PROPOSAL).is_some());
+    assert!(page.is_file());
+    assert_eq!(std::fs::read(shared().library_file()).unwrap(), saved);
+    assert_eq!(reading(PROPOSAL), Reading::Disconnected);
+}
+
+#[test]
+fn an_offline_resume_checks_the_token_once_when_online() {
+    let dir = crate::tests::TempDir::new("notion-resume-offline");
+    let server = serve(&dir);
+    let credentials = shared().credentials.clone();
+    connect_and_list();
+    read_now(PROPOSAL);
+    wait("saved", || dir.join("notion/library.json").is_file());
+    let page = page_path(PROPOSAL);
+    let before = std::fs::read(&page).unwrap();
+    let base = shared().api.base.clone();
+    server.asked.lock().unwrap().clear();
+    server.offline.store(true, std::sync::atomic::Ordering::SeqCst);
+    reopen(&base, &dir, credentials);
+    shared().start(true);
+    wait("offline attempt", || {
+        server.asked.lock().unwrap().iter().any(|r| {
+            r.contains("/v1/users/me") || r.contains("/v1/search") || r.contains("/v1/pages")
+        })
+    });
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(status(), Status::On);
+    let asked = server.asked.lock().unwrap().clone();
+    assert!(asked.iter().any(|r| r.contains("/v1/users/me")));
+    assert!(!asked.iter().any(|r| r.contains("/v1/search") || r.contains("/v1/pages")));
+    assert_eq!(std::fs::read(&page).unwrap(), before);
+    // The page in front asks on every change here. It's let try, and then not again at once.
+    read(PROPOSAL, false);
+    wait("failed", || matches!(reading(PROPOSAL), Reading::Failed(_)));
+    server.asked.lock().unwrap().clear();
+    (0..5).for_each(|_| read(PROPOSAL, false));
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(server.asked.lock().unwrap().is_empty());
+    read(PROPOSAL, true);
+    wait("asked again", || !server.asked.lock().unwrap().is_empty());
+    wait("failed again", || !shared().lock().checking);
+
+    server.asked.lock().unwrap().clear();
+    server.offline.store(false, std::sync::atomic::Ordering::SeqCst);
+    list();
+    wait("listed", || server.asked.lock().unwrap().iter().any(|r| r.contains("/v1/search")));
+    let asked = server.asked.lock().unwrap().clone();
+    let check = asked.iter().position(|r| r.contains("/v1/users/me")).expect("checked");
+    let search_at = asked.iter().position(|r| r.contains("/v1/search")).unwrap();
+    assert!(check < search_at, "checked before listing: {asked:?}");
+    assert_eq!(asked.iter().filter(|r| r.contains("/v1/users/me")).count(), 1);
+    read_now(PROPOSAL);
+    search("plan");
+    wait("found", || found("plan").is_some());
+    let asked = server.asked.lock().unwrap().clone();
+    assert_eq!(
+        asked.iter().filter(|r| r.contains("/v1/users/me")).count(),
+        1,
+        "not checked for every request"
+    );
+}
+
+#[test]
+fn a_library_without_an_owner_resumes_in_its_workspace() {
+    let dir = crate::tests::TempDir::new("notion-resume-legacy");
+    let server = serve(&dir);
+    let credentials = shared().credentials.clone();
+    connect_and_list();
+    // Workers hold their own Arc until their last save. Wait until only SHARED and
+    // this temporary clone remain before rewriting the library on disk.
+    wait("saved", || Arc::strong_count(&shared()) == 2);
+    let library_file = shared().library_file();
+    let mut legacy: Value = serde_json::from_slice(&std::fs::read(&library_file).unwrap()).unwrap();
+    legacy.as_object_mut().unwrap().remove("owner");
+    std::fs::write(&library_file, serde_json::to_vec(&legacy).unwrap()).unwrap();
+
+    server.asked.lock().unwrap().clear();
+    let base = shared().api.base.clone();
+    reopen(&base, &dir, credentials.clone());
+    shared().start(true);
+    wait("listed", || server.asked.lock().unwrap().iter().any(|r| r.contains("/v1/search")));
+    wait("saved after resume", || Arc::strong_count(&shared()) == 2);
+    assert_eq!(status(), Status::On);
+    assert_eq!(library().owner, "u1");
+    assert!(library().get(PROPOSAL).is_some());
+
+    legacy["workspace"] = json!("other");
+    std::fs::write(&library_file, serde_json::to_vec(&legacy).unwrap()).unwrap();
+    server.asked.lock().unwrap().clear();
+    reopen(&base, &dir, credentials);
+    shared().start(true);
+    wait("expired", || status() == Status::Expired);
+    let asked = server.asked.lock().unwrap().clone();
+    assert!(!asked.iter().any(|r| r.contains("/v1/search") || r.contains("/v1/pages")));
 }
 
 #[test]

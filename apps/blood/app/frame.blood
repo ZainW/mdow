@@ -182,6 +182,7 @@ pub fn view(g: mdow.Shared, s: mdow.App, mut v: ui.View<mdow.Msg>) {
     v.stack("kit-root", ui.Box { w: .Fill, h: .Fill, style: ground }) { mut v =>
         if s.panel is .Some(kind) {
             v.col("window", ui.Box { w: .Fill, h: .Fill }) { mut v => mdow.sheets.window_view(g, s, kind, p, mut v) }
+            kit.toasts(mut v, pal, s.toasts)
         } else {
             kit.image_backdrop(mut v, pal, s.zoomed.is_some())
             v.col("window", ui.Box { w: .Fill, h: .Fill }) { mut v =>

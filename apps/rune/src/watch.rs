@@ -9,44 +9,151 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 /// How each path is watched.
 type Watches = HashMap<PathBuf, RecursiveMode>;
 
+enum Update {
+    Stop,
+    Set(Watches),
+    Seen(PathBuf),
+}
+
+/// The folders to watch for `desired`: each one that exists, or its nearest existing ancestor
+/// while it is missing.
+fn targets_for(desired: &Watches) -> Watches {
+    let mut out = Watches::new();
+    for (path, mode) in desired {
+        let (target, mode) = if path.is_dir() {
+            (path.clone(), *mode)
+        } else {
+            (nearest_existing(path), RecursiveMode::NonRecursive)
+        };
+        if !matches!(out.get(&target), Some(RecursiveMode::Recursive)) {
+            out.insert(target, mode);
+        }
+    }
+    out
+}
+
+fn nearest_existing(path: &Path) -> PathBuf {
+    let mut at = path.to_path_buf();
+    loop {
+        if at.is_dir() {
+            return at;
+        }
+        match at.parent() {
+            Some(up) if up != at && !up.as_os_str().is_empty() => at = up.to_path_buf(),
+            _ => return at,
+        }
+    }
+}
+
+fn list_dir(dir: &Path, events: &Sender<PathBuf>) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir) else { return false };
+    let mut sent = false;
+    for entry in entries.flatten() {
+        let _ = events.send(entry.path());
+        sent = true;
+    }
+    sent
+}
+
 #[derive(Default)]
 pub struct Watcher {
     /// To the thread that owns the system's watcher. A big folder means thousands of watches
     /// to add, each a call into the system: they aren't made on the main thread.
-    wanted: Option<Sender<Watches>>,
+    wanted: Option<Sender<Update>>,
     rx: Option<Receiver<PathBuf>>,
+}
+
+impl Drop for Watcher {
+    /// The thread has a sender of its own, for what the system reports, so it has to be told.
+    fn drop(&mut self) {
+        if let Some(wanted) = &self.wanted {
+            let _ = wanted.send(Update::Stop);
+        }
+    }
 }
 
 impl Watcher {
     pub fn setup(&mut self, waker: rune::Waker) {
         let (tx, rx) = channel();
+        let (wanted_tx, wanted_rx) = channel::<Update>();
+        let seen = wanted_tx.clone();
+        let events = tx.clone();
+        let wake = waker.clone();
         let watcher = rune_fs_watch::Watcher::new(move |res: rune_fs_watch::Result<Event>| {
             let Ok(event) = res else { return };
             for path in event.paths {
+                let _ = seen.send(Update::Seen(path.clone()));
                 let _ = tx.send(path);
             }
             waker();
         });
         let Ok(mut w) = watcher else { return };
-        let (wanted_tx, wanted_rx) = channel::<Watches>();
         std::thread::spawn(move || {
+            let mut desired = Watches::new();
             let mut watched = Watches::new();
-            while let Ok(mut after) = wanted_rx.recv() {
-                // Only the latest matters.
-                while let Ok(later) = wanted_rx.try_recv() {
-                    after = later;
+            // A wanted folder is missing: anything that happens may be it coming back.
+            let mut missing = false;
+            while let Ok(first) = wanted_rx.recv() {
+                let mut from_event = false;
+                let mut look = false;
+                let mut forced = HashSet::new();
+                for update in std::iter::once(first).chain(wanted_rx.try_iter()) {
+                    match update {
+                        Update::Stop => return,
+                        Update::Set(map) => (desired, look) = (map, true),
+                        Update::Seen(path) => {
+                            from_event = true;
+                            look |= missing;
+                            // It was deleted, moved or replaced, and its watch may be gone.
+                            if watched.contains_key(&path) {
+                                forced.insert(path);
+                                look = true;
+                            }
+                        }
+                    }
                 }
-                for (path, mode) in &watched {
-                    if after.get(path) != Some(mode) {
+                if !look {
+                    continue;
+                }
+                for path in &forced {
+                    if watched.remove(path).is_some() {
                         let _ = w.unwatch(path);
                     }
                 }
-                for (path, mode) in &after {
-                    if watched.get(path) != Some(mode) {
-                        let _ = w.watch(path, *mode);
+                loop {
+                    let targets = targets_for(&desired);
+                    let old = std::mem::take(&mut watched);
+                    for (path, mode) in &old {
+                        if targets.get(path) != Some(mode) {
+                            let _ = w.unwatch(path);
+                        }
                     }
+                    let mut came = Vec::new();
+                    for (path, mode) in &targets {
+                        let had = old.get(path) == Some(mode);
+                        if had || w.watch(path, *mode).is_ok() {
+                            watched.insert(path.clone(), *mode);
+                            if !had && desired.contains_key(path) {
+                                came.push(path);
+                            }
+                        }
+                    }
+                    for path in came {
+                        // It may have been filled before it was watched.
+                        let up = path.parent();
+                        if (from_event || up.is_some_and(|up| old.contains_key(up)))
+                            && list_dir(path, &events)
+                        {
+                            wake();
+                        }
+                    }
+                    // Nothing said so if a folder turned up before the one above it was watched.
+                    if targets_for(&desired) == targets {
+                        missing = desired.keys().any(|path| !targets.contains_key(path));
+                        break;
+                    }
+                    from_event = true;
                 }
-                watched = after;
             }
         });
         self.wanted = Some(wanted_tx);
@@ -73,7 +180,7 @@ impl Watcher {
         for f in folders {
             after.insert(f, RecursiveMode::Recursive);
         }
-        let _ = wanted.send(after);
+        let _ = wanted.send(Update::Set(after));
     }
 
     /// Paths that changed since the last call.
@@ -109,5 +216,132 @@ mod tests {
             w.changes().iter().any(|p| p.ends_with("doc.md"))
         });
         assert!(seen);
+    }
+
+    #[cfg(target_os = "linux")]
+    fn wait_seen(w: &mut Watcher, paths: &[PathBuf]) -> bool {
+        let started = std::time::Instant::now();
+        while started.elapsed() < std::time::Duration::from_secs(5) {
+            let changed = w.changes();
+            if paths.iter().any(|path| changed.contains(path)) {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        false
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn several_missing_folders_come_back_and_are_watched_again() {
+        let dir = crate::tests::TempDir::new("watch-recreate");
+        let deep = dir.join("a/b/c");
+        let file = deep.join("doc.md");
+        std::fs::create_dir_all(&deep).unwrap();
+        std::fs::write(&file, "one").unwrap();
+        let mut w = Watcher::default();
+        w.setup(std::sync::Arc::new(|| {}));
+        w.set([file.clone()].into_iter().collect(), HashSet::new(), HashSet::new());
+        let installed = (0..100).any(|i| {
+            std::fs::write(&file, format!("probe {i}")).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            !w.changes().is_empty()
+        });
+        assert!(installed);
+        std::fs::remove_dir_all(dir.join("a")).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let _ = w.changes();
+        std::fs::create_dir_all(&deep).unwrap();
+        std::fs::write(&file, "two").unwrap();
+        let started = std::time::Instant::now();
+        let mut seen = false;
+        let mut i = 0;
+        while started.elapsed() < std::time::Duration::from_secs(5) {
+            std::fs::write(&file, format!("edit {i}")).unwrap();
+            i += 1;
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            if w.changes().iter().any(|path| path == &file) {
+                seen = true;
+                break;
+            }
+        }
+        assert!(seen);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_folder_renamed_into_place_is_watched_again() {
+        let dir = crate::tests::TempDir::new("watch-rename");
+        let sub = dir.join("sub");
+        let file = sub.join("doc.md");
+        let fresh = dir.join("fresh");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(&file, "one").unwrap();
+        std::fs::create_dir_all(&fresh).unwrap();
+        std::fs::write(fresh.join("doc.md"), "two").unwrap();
+        let mut w = Watcher::default();
+        w.setup(std::sync::Arc::new(|| {}));
+        w.set([file.clone()].into_iter().collect(), HashSet::new(), HashSet::new());
+        let installed = (0..100).any(|i| {
+            std::fs::write(&file, format!("probe {i}")).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            !w.changes().is_empty()
+        });
+        assert!(installed);
+        std::fs::remove_dir_all(&sub).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let _ = w.changes();
+        std::fs::rename(&fresh, &sub).unwrap();
+        assert!(wait_seen(&mut w, std::slice::from_ref(&file)));
+        std::fs::write(&file, "three").unwrap();
+        assert!(wait_seen(&mut w, std::slice::from_ref(&file)));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_folder_swapped_for_another_is_watched_and_the_old_one_isnt() {
+        let dir = crate::tests::TempDir::new("watch-swap");
+        let (sub, old, fresh) = (dir.join("sub"), dir.join("old"), dir.join("fresh"));
+        let file = sub.join("doc.md");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::create_dir_all(&fresh).unwrap();
+        std::fs::write(fresh.join("doc.md"), "two").unwrap();
+        let mut w = Watcher::default();
+        w.setup(std::sync::Arc::new(|| {}));
+        w.set([file.clone()].into_iter().collect(), HashSet::new(), HashSet::new());
+        let installed = (0..100).any(|i| {
+            std::fs::write(sub.join("other.md"), format!("probe {i}")).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            !w.changes().is_empty()
+        });
+        assert!(installed);
+        std::fs::rename(&sub, &old).unwrap();
+        std::fs::rename(&fresh, &sub).unwrap();
+        assert!(wait_seen(&mut w, std::slice::from_ref(&file)));
+        std::fs::write(&file, "three").unwrap();
+        assert!(wait_seen(&mut w, std::slice::from_ref(&file)));
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let _ = w.changes();
+        std::fs::write(old.join("doc.md"), "four").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(w.changes().is_empty());
+    }
+
+    #[test]
+    fn watching_ends_with_the_watcher() {
+        let dir = crate::tests::TempDir::new("watch-end");
+        let held = std::sync::Arc::new(());
+        let theirs = held.clone();
+        let mut w = Watcher::default();
+        w.setup(std::sync::Arc::new(move || {
+            let _ = &theirs;
+        }));
+        w.set(HashSet::new(), [dir.to_path_buf()].into_iter().collect(), HashSet::new());
+        drop(w);
+        let ended = (0..100).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            std::sync::Arc::strong_count(&held) == 1
+        });
+        assert!(ended);
     }
 }
