@@ -279,6 +279,8 @@ test "a_reloaded_html_page_reloads_every_pane_showing_it" {
 }
 
 test "a_folder_deleted_and_made_again_still_reloads_the_document" {
+    // A Mac's desk watches folders itself (`pkg/ui/mac/desk_mac.m`).
+    if !(std.os.target() is .Linux) { return }
     provide { std.sys.Host, ui.WindowHost, SettingsWork } {
         let dir = std.r#test.TempDir.with_prefix("mdow-watch-reload")?
         let root = dir.path().clone()
@@ -313,6 +315,8 @@ test "a_folder_deleted_and_made_again_still_reloads_the_document" {
 }
 
 test "a_folder_swapped_for_one_without_the_document_shows_why" {
+    // A Mac's desk watches folders itself (`pkg/ui/mac/desk_mac.m`).
+    if !(std.os.target() is .Linux) { return }
     provide { std.sys.Host, ui.WindowHost, SettingsWork } {
         let dir = std.r#test.TempDir.with_prefix("mdow-watch-swap")?
         let root = dir.path().clone()

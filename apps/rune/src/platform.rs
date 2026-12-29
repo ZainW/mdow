@@ -67,6 +67,10 @@ fn default_app(mime: &str) -> Option<String> {
 
 /// Opens the file in the default text editor, and says so in window `key` if it couldn't.
 pub fn open_in_editor(path: &Path, key: &str) {
+    // A script that presses the shortcut opens nothing on this desktop.
+    if cfg!(test) || rune::is_headless() {
+        return;
+    }
     let (path, key) = (path.to_path_buf(), key.to_string());
     std::thread::spawn(move || {
         if !try_editors(&path, run, default_app) {
