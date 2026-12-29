@@ -23,6 +23,8 @@ the event stream.
 - An alert marker after a new quote emits `Alert` before scanning the
   next line, keeping the title out of tables and setext headings.
 - `md.blood` marks `out_repeat` `@inline(never)` to keep the generated code small.
+- `Options.strikethrough` lets `CommonMark` strike text, for comrak with that one extension: `Gfm` would make links
+  of bare addresses too.
 - `casefold` (`reference.blood`) lets footnote labels match with the folding references already have.
 - In reader mode the GFM email pass follows comrak's literal-span rule: a candidate must be all
   literal source bytes, so entities and escapes never join one (`reader&#64;example.com` stays

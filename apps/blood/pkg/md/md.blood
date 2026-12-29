@@ -422,6 +422,8 @@ pub struct Options {
     pub flavor: Flavor = .Document
     pub unsafe_html: bool = false
     pub heading_ids: bool = true
+    /// Lets `CommonMark` strike text between `~` or `~~`, as `Gfm` does, and take nothing else from it.
+    pub strikethrough: bool = false
 }
 
 pub fn Options.plain() -> Options {

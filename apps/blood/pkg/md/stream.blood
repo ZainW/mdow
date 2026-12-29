@@ -76,7 +76,9 @@ priv fn renderer(output: Output, flavor: Flavor) -> Renderer {
 }
 
 pub fn Renderer.html(opts: Options) -> Renderer {
-    renderer(.Html { opts }, opts.flavor)
+    let r = renderer(.Html { opts }, opts.flavor)
+    r.doc.scratch.blk.inl.strikethrough = opts.strikethrough
+    r
 }
 
 /// A simple inline link wins over a later definition. Prove that the

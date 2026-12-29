@@ -218,6 +218,7 @@ priv struct InlScratch {
     priv reader: bool = false
     priv ref_budget: u64 = 0
     priv dollars: bool = false
+    priv strikethrough: bool = false
     priv notes: Map<str, Span> = Map.new<str, Span>()
     priv flavor: Flavor
     priv refs: RefBook
@@ -378,9 +379,9 @@ priv fn inl_parse_rest_ex(sb: [u8], from: u64, first_hit: u64, initial: AutoHit,
         } else if b == '*' || b == '_' || b == '~' {
             let n = run_len_b(sb, i, slen, b)
             // GitHub accepts matching runs of one or two, while the document
-            // renderer consumes pairs from longer runs. CommonMark has no strike.
-            if b == '~' && (sc.flavor is .CommonMark ||
-                (sc.flavor is .Gfm && n > 2) || (sc.flavor is .Document && n < 2)) {
+            // renderer consumes pairs from longer runs. CommonMark has no strike unless asked.
+            if b == '~' && ((sc.flavor is .CommonMark && !sc.strikethrough) ||
+                (!(sc.flavor is .Document) && n > 2) || (sc.flavor is .Document && n < 2)) {
                 tr_push_src(mut tr, mut sc.pool, mut sc.pool_meta, sb, i, i + n)
                 i += n
                 continue
