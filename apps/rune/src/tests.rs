@@ -524,6 +524,28 @@ fn editing_a_document_searches_the_folder_again() {
     assert_eq!(rt.state.folder_search.results.as_ref().unwrap().total, 2);
 }
 
+#[test]
+fn everything_is_looked_at_again_when_the_watcher_missed_changes() {
+    let dir = fixture();
+    let mut rt = runtime(Vec::new());
+    rt.update(|s, _| s.set_folder(&dir));
+    rt.frame(1.0 / 60.0);
+    let blocks = |rt: &Runtime<App>| rt.state.tab().pane().doc.as_ref().unwrap().doc.blocks.len();
+    let before = blocks(&rt);
+    let readme = std::fs::File::create(dir.join("README.md")).unwrap();
+    std::io::Write::write_all(&mut &readme, b"# Readme\n").unwrap();
+    // Not the time it was first written, however quick this was.
+    readme.set_modified(std::time::SystemTime::UNIX_EPOCH).unwrap();
+    std::fs::write(dir.join("late.md"), "").unwrap();
+    rt.state.watcher.missed = true;
+    for _ in 0..60 {
+        rt.frame(1.0 / 60.0);
+    }
+    let late = crate::files::normalize(&dir.join("late.md"));
+    assert!(rt.state.tab().scan.as_ref().unwrap().lists_document(&late));
+    assert!(blocks(&rt) < before);
+}
+
 /// The watcher names a deleted file as the folder was opened, which can't be resolved any more:
 /// through a link, or on Windows always.
 #[test]
