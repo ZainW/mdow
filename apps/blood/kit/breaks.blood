@@ -226,6 +226,8 @@ fn may_break(b: kit.Before, r: kit.Tok, text: str, after: u64) -> bool {
     !((a == LB_EB || l.has(UNASSIGNED)) && z == LB_EM)
 }
 
+/// An ASCII letter.
+fn latin(c: u32) -> bool { (c >= 65u32 && c <= 90u32) || (c >= 97u32 && c <= 122u32) }
 fn alnum(c: u32) -> bool { (c >= 48u32 && c <= 57u32) || (c >= 65u32 && c <= 90u32) || (c >= 97u32 && c <= 122u32) }
 
 /// Chromium's own answer for two ASCII characters (`c0` stands before them, 0 for none): 1 breaks,
@@ -329,15 +331,16 @@ pub fn line_breaks(text: str) -> Vec<u64> {
         c0 = c1
         c1 = c
         at = next
-        if c < 128u32 && alnum(c) && at < n {
+        if latin(c) && at < n {
             let byte = text.byte(at)
-            if byte < 128u8 && ((byte >= 48u8 && byte <= 57u8) || (byte >= 65u8 && byte <= 90u8) || (byte >= 97u8 && byte <= 122u8)) {
-                // A run of ASCII letters or digits keeps together: no rule breaks between
-                // two letters, and its state is the last two tokens and nothing else.
+            if latin(byte.to_u32()) {
+                // A run of ASCII letters keeps together: no rule breaks between two letters, and
+                // its state is the last two tokens and nothing else. A digit's is more: what
+                // follows a number depends on it.
                 let j = at + 1
                 while j < n {
                     let k = text.byte(j)
-                    if (k >= 48u8 && k <= 57u8) || (k >= 65u8 && k <= 90u8) || (k >= 97u8 && k <= 122u8) { j = j + 1; continue }
+                    if latin(k.to_u32()) { j = j + 1; continue }
                     break
                 }
                 let second: u32 = if j == at + 1 { c } else { text.byte(j - 2u64).to_u32() }
