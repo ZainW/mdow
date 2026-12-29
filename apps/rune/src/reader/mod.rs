@@ -417,6 +417,19 @@ pub fn error(kind: crate::files::ErrorKind, path: &std::path::Path, pane: u64, p
         )
 }
 
+/// A document whose disk is slow to answer.
+pub fn opening(path: &std::path::Path, pane: u64, p: &Palette) -> El {
+    let label = format!("Opening {}…", crate::files::display_name(path));
+    col()
+        .key(scroll_key(pane))
+        .role("document")
+        .label(label.clone())
+        .w_full()
+        .grow(1.0)
+        .center()
+        .child(text(label).font(theme::ui(13.0, 400.0)).color(p.secondary))
+}
+
 /// A Notion page that isn't saved here: on its way, or why it isn't.
 fn unread(id: &str, title: &str, pane: u64, p: &Palette) -> El {
     use crate::app::Cmd;

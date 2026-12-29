@@ -175,6 +175,9 @@ fn sidebar_row(key: String, label: String, depth: usize, selected: bool, p: &Pal
 fn outline(s: &App, p: &Palette, k: &rune_kit::Kit) -> El {
     let pane = s.tab().pane();
     let Some(doc) = pane.doc.as_ref() else {
+        if pane.path().is_some() {
+            return empty("The outline appears with the page.", p);
+        }
         return empty("Open a document to see its outline.", p);
     };
     if doc.error.is_some() {

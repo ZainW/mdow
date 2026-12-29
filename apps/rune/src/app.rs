@@ -19,7 +19,8 @@ use std::collections::HashSet;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::SystemTime;
+use std::sync::mpsc;
+use std::time::{Duration, Instant, SystemTime};
 
 /// Everything a menu item, a key or another window can ask a window to do.
 // Some of these are only sent by the Mac's menu bar and web views.
@@ -195,9 +196,60 @@ impl LoadedDoc {
     }
 }
 
+/// What a pane shows. A document that hasn't been read is neither an empty pane nor an empty
+/// document.
+pub enum Shown {
+    /// No document: a new tab.
+    Nothing,
+    /// One of the last session's, in a tab that hasn't come forward yet; `asked` once it has.
+    Unread {
+        path: PathBuf,
+        asked: bool,
+    },
+    Read(LoadedDoc),
+}
+
+impl Shown {
+    pub fn is_nothing(&self) -> bool {
+        matches!(self, Shown::Nothing)
+    }
+    /// The document, once it's read.
+    pub fn as_ref(&self) -> Option<&LoadedDoc> {
+        if let Shown::Read(doc) = self { Some(doc) } else { None }
+    }
+    pub fn as_mut(&mut self) -> Option<&mut LoadedDoc> {
+        if let Shown::Read(doc) = self { Some(doc) } else { None }
+    }
+    fn is_unread(&self, path: &Path) -> bool {
+        matches!(self, Shown::Unread { path: unread, .. } if unread == path)
+    }
+    /// Shows `doc`, read again, in place of what was read before. Returns whether it's a page that
+    /// a web view has to load again too.
+    fn reload(&mut self, doc: LoadedDoc) -> bool {
+        let old = match std::mem::replace(self, Shown::Nothing) {
+            Shown::Read(old) => Some(old),
+            _ => None,
+        };
+        let doc = doc.keeping(old);
+        let page = doc.html && doc.error.is_none();
+        *self = Shown::Read(doc);
+        page
+    }
+}
+
+/// What the threads reading the last session's documents say, by pane.
+enum Answer {
+    Gone(Vec<u64>),
+    Doc(u64, LoadedDoc),
+}
+
+/// How long a tab coming forward waits for its document. One that takes longer (a share that
+/// doesn't answer) is shown when it comes, and the window goes on meanwhile.
+const FORWARD_WAIT: Duration = Duration::from_millis(100);
+
 pub struct Pane {
     pub id: u64,
-    pub doc: Option<LoadedDoc>,
+    pub doc: Shown,
     pub back: Vec<Location>,
     pub forward: Vec<Location>,
     /// The rows on screen, from the virtual list.
@@ -209,7 +261,7 @@ impl Pane {
     fn new(id: u64) -> Pane {
         Pane {
             id,
-            doc: None,
+            doc: Shown::Nothing,
             back: Vec::new(),
             forward: Vec::new(),
             visible: 0..0,
@@ -218,7 +270,17 @@ impl Pane {
     }
 
     pub fn path(&self) -> Option<&Path> {
-        self.doc.as_ref().map(|d| d.path.as_path())
+        match &self.doc {
+            Shown::Nothing => None,
+            Shown::Unread { path, .. } => Some(path),
+            Shown::Read(doc) => Some(&doc.path),
+        }
+    }
+
+    /// Where it's reading, for its history.
+    fn here(&self) -> Option<Location> {
+        let path = self.path()?.to_path_buf();
+        Some(Location { path, row: self.visible.start, offset: 0.0 })
     }
 
     fn first_left(&self, place: &[rune::ScrollAnchor]) -> Option<usize> {
@@ -263,8 +325,8 @@ impl Tab {
         &mut self.panes[i]
     }
     pub fn title(&self) -> String {
-        match self.pane().doc.as_ref() {
-            Some(d) => files::display_name(&d.path),
+        match self.pane().path() {
+            Some(path) => files::display_name(path),
             None => "New Tab".into(),
         }
     }
@@ -444,6 +506,7 @@ pub struct App {
     looked: Option<(bool, Vec<PathBuf>)>,
     recents_revision: u64,
     saved_session: Vec<PathBuf>,
+    answers: (mpsc::Sender<Answer>, mpsc::Receiver<Answer>),
 }
 
 thread_local! {
@@ -515,12 +578,142 @@ impl App {
             looked: None,
             recents_revision: 0,
             saved_session: Vec::new(),
+            answers: mpsc::channel(),
         };
         app.add_tab();
         for path in paths {
             app.open_or_select(&path);
         }
         app
+    }
+
+    /// The last session's tabs, with the last one that's still there in front. Only that one is
+    /// read here: the others are behind the window (`read_behind`), or as they come forward.
+    pub fn restore(key: String, mut paths: Vec<PathBuf>) -> App {
+        while paths.last().is_some_and(|p| !p.exists()) {
+            paths.pop();
+        }
+        let mut app = App::new(key, Vec::new());
+        let Some(front) = paths.pop() else { return app };
+        for path in &paths {
+            let path = files::normalize(path);
+            if app.tab_showing(&path).is_none() {
+                app.active = app.tab_for_new_document(false);
+                let pane = app.tab_mut().pane_mut();
+                let left = pane.here();
+                pane.back.extend(left);
+                pane.doc = Shown::Unread { path, asked: false };
+            }
+        }
+        app.prefs = prefs::update(|p| paths.iter().for_each(|path| p.note_recent(path)));
+        app.open_or_select(&front);
+        app
+    }
+
+    /// Reads the documents that haven't been, on a thread, so that they're there when their tabs
+    /// come forward. It looks for them all first: the tabs of those that are gone go together,
+    /// early.
+    pub(crate) fn read_behind(&self, waker: rune::Waker) {
+        let unread: Vec<(u64, PathBuf)> = self
+            .tabs
+            .iter()
+            .flat_map(|t| &t.panes)
+            .filter_map(|p| match &p.doc {
+                Shown::Unread { path, .. } => Some((p.id, path.clone())),
+                _ => None,
+            })
+            .collect();
+        if unread.is_empty() {
+            return;
+        }
+        let answers = self.answers.0.clone();
+        std::thread::spawn(move || {
+            let (there, gone): (Vec<_>, Vec<_>) =
+                unread.into_iter().partition(|(_, path)| path.exists());
+            if !gone.is_empty() {
+                let _ = answers.send(Answer::Gone(gone.into_iter().map(|(id, _)| id).collect()));
+                waker();
+            }
+            for (id, path) in there {
+                if answers.send(Answer::Doc(id, LoadedDoc::load(&path, 0))).is_err() {
+                    return;
+                }
+            }
+            waker();
+        });
+    }
+
+    /// Reads the front tab's document now, if it hasn't been.
+    fn read_front(&mut self) {
+        self.take_answers();
+        let pane = self.tab_mut().pane_mut();
+        let id = pane.id;
+        let Shown::Unread { path, asked } = &mut pane.doc else { return };
+        if std::mem::replace(asked, true) {
+            return;
+        }
+        let path = path.clone();
+        let Some(waker) = self.waker.clone() else {
+            // There's no window to hold up yet.
+            self.take_answer(Answer::Doc(id, LoadedDoc::load(&path, 0)));
+            return;
+        };
+        let answers = self.answers.0.clone();
+        let (doc_path, until) = (path.clone(), Instant::now() + FORWARD_WAIT);
+        std::thread::spawn(move || {
+            let _ = answers.send(Answer::Doc(id, LoadedDoc::load(&doc_path, 0)));
+            waker();
+        });
+        while self.pane(id).is_some_and(|p| p.doc.is_unread(&path))
+            && let Ok(answer) =
+                self.answers.1.recv_timeout(until.saturating_duration_since(Instant::now()))
+        {
+            self.take_answer(answer);
+        }
+    }
+
+    /// Takes in what the threads have read since. Returns whether that shows.
+    fn take_answers(&mut self) -> bool {
+        let mut shows = false;
+        while let Ok(answer) = self.answers.1.try_recv() {
+            shows |= self.take_answer(answer);
+        }
+        shows
+    }
+
+    fn take_answer(&mut self, answer: Answer) -> bool {
+        let front = self.tab().id;
+        match answer {
+            Answer::Gone(panes) => {
+                let tabs = self.tabs.len();
+                // Not the one in front: that says its document is gone.
+                self.tabs.retain(|t| {
+                    let unread = matches!(t.pane().doc, Shown::Unread { .. });
+                    t.id == front || !unread || !panes.contains(&t.pane().id)
+                });
+                self.active = self.tabs.iter().position(|t| t.id == front).unwrap_or(0);
+                self.watch_dirty = true;
+                self.tabs.len() != tabs
+            }
+            Answer::Doc(id, mut doc) => {
+                doc.version = self.id();
+                // It may have been closed, left or read already.
+                let Some(pane) = self.pane_mut(id).filter(|p| p.doc.is_unread(&doc.path)) else {
+                    return false;
+                };
+                if doc.error.is_none() {
+                    recents::opened(&doc.path);
+                }
+                pane.doc = Shown::Read(doc);
+                self.assets_dirty = true;
+                self.tab().panes.iter().any(|p| p.id == id)
+            }
+        }
+    }
+
+    /// The tab that has document `path` in a pane.
+    fn tab_showing(&self, path: &Path) -> Option<usize> {
+        self.tabs.iter().position(|t| t.panes.iter().any(|pane| pane.path() == Some(path)))
     }
 
     fn id(&mut self) -> u64 {
@@ -598,7 +791,8 @@ impl App {
         self.waker = Some(waker.clone());
         self.media.setup(waker.clone());
         self.watcher.setup(waker.clone());
-        self.companion.setup(waker);
+        self.companion.setup(waker.clone());
+        self.read_behind(waker);
         notion::start();
     }
 
@@ -625,6 +819,11 @@ impl App {
         }
         if !self.frame_saved && !rune::is_headless() {
             self.frame_saved = rune_mac::remember_frame(&self.key);
+        }
+        if self.take_answers() {
+            self.refresh_find();
+            tx.set_title(self.window_title());
+            changed = true;
         }
         for cmd in windows::take(&self.key) {
             self.run(cmd, tx);
@@ -736,7 +935,7 @@ impl App {
     /// forward: files are deleted in other apps.
     fn sync_recents(&mut self) -> bool {
         let listed = self.sidebar_shown() && self.prefs.sidebar_mode == SidebarMode::Recents;
-        let shown = listed || self.tab().panes.iter().any(|p| p.doc.is_none());
+        let shown = listed || self.tab().panes.iter().any(|p| p.doc.is_nothing());
         let looked = self.looked.as_ref().map(|(front, paths)| (*front, &paths[..]));
         let now =
             (shown && self.panel.is_none()).then_some((self.focused, &self.prefs.recents[..]));
@@ -924,7 +1123,7 @@ impl App {
         let mut wanted = Vec::new();
         for tab in &self.tabs {
             for pane in &tab.panes {
-                if let Some(d) = &pane.doc {
+                if let Some(d) = pane.doc.as_ref() {
                     for b in &d.doc.blocks[near(&pane.visible, d.doc.blocks.len())] {
                         reader::blocks::wanted(b, &st, &mut wanted);
                     }
@@ -1005,10 +1204,19 @@ impl App {
             .tabs
             .iter()
             .flat_map(|t| t.panes.iter())
-            .filter_map(Pane::path)
-            // A folder that changed may have been swapped for one without the document.
-            .filter(|path| real(path).ancestors().any(|at| changes.iter().any(|c| c == at)))
-            .map(Path::to_path_buf)
+            .filter_map(|p| {
+                let path = p.path()?;
+                let names =
+                    |c: &PathBuf| path.ancestors().any(|at| at.file_name() == c.file_name());
+                let changed = match &p.doc {
+                    // Its disk may not answer, so not looked at here: a name in its path will do,
+                    // as one that turns out the same isn't loaded again.
+                    Shown::Unread { .. } => changes.iter().any(names),
+                    // A folder that changed may have been swapped for one without the document.
+                    _ => real(path).ancestors().any(|at| changes.iter().any(|c| c == at)),
+                };
+                changed.then(|| path.to_path_buf())
+            })
             .collect();
         for path in open {
             let now = self.clock;
@@ -1034,6 +1242,11 @@ impl App {
         for mut r in std::mem::take(&mut self.reloads) {
             if now < r.due {
                 tx.wake_at(r.due);
+                self.reloads.push(r);
+                continue;
+            }
+            // Being read: what comes may be from before the change.
+            if self.tabs.iter().flat_map(|t| &t.panes).any(|p| p.doc.is_unread(&r.path)) {
                 self.reloads.push(r);
                 continue;
             }
@@ -1075,9 +1288,7 @@ impl App {
                     // A Notion page, opened before it was saved here.
                     let arrived =
                         doc.error.is_none() && p.doc.as_ref().is_some_and(|d| d.error.is_some());
-                    let doc = doc.keeping(p.doc.take());
-                    let reload = doc.html && doc.error.is_none();
-                    p.doc = Some(doc);
+                    let reload = p.doc.reload(doc);
                     if arrived && notion::page_id(&r.path).is_some() {
                         self.prefs = prefs::update(|p| p.note_recent(&r.path));
                         self.watch_dirty = true;
@@ -1175,7 +1386,7 @@ impl App {
     /// The tab a newly opened document goes in: an empty current tab, else (with "open in
     /// tabs") a new one, else the current one. An already open document is selected instead.
     fn tab_for_new_document(&mut self, force_new: bool) -> usize {
-        if self.tab().pane().doc.is_none() {
+        if self.tab().pane().doc.is_nothing() {
             return self.active;
         }
         if force_new || self.prefs.open_in_tabs { self.add_tab() } else { self.active }
@@ -1193,12 +1404,9 @@ impl App {
     /// shows its README, which may be the next path).
     fn open_or_select(&mut self, path: &Path) {
         let path = files::normalize(path);
-        if let Some(ti) = self
-            .tabs
-            .iter()
-            .position(|t| t.panes.iter().any(|pane| pane.path() == Some(path.as_path())))
-        {
+        if let Some(ti) = self.tab_showing(&path) {
             self.active = ti;
+            self.read_front();
             return;
         }
         if path.is_dir() {
@@ -1223,7 +1431,7 @@ impl App {
             p.sidebar_open = true;
             p.sidebar_mode = SidebarMode::Files;
         });
-        if self.tab().pane().doc.is_none()
+        if self.tab().pane().doc.is_nothing()
             && let Some(first) = first
         {
             let id = self.tab().pane().id;
@@ -1247,13 +1455,13 @@ impl App {
         if pane.path() == Some(path.as_path()) {
             return;
         }
-        if let Some(d) = &pane.doc {
-            pane.back.push(Location { path: d.path.clone(), row: pane.visible.start, offset: 0.0 });
+        if let Some(here) = pane.here() {
+            pane.back.push(here);
             pane.forward.clear();
         }
         let loaded = LoadedDoc::load(&path, version);
         let ok = loaded.error.is_none();
-        pane.doc = Some(loaded);
+        pane.doc = Shown::Read(loaded);
         pane.visible = 0..0;
         pane.place = vec![rune::ScrollAnchor::new(reader::row_key(id, 0), 0.0)];
         self.find_origin = 0;
@@ -1400,9 +1608,10 @@ impl App {
     }
 
     pub fn window_title(&self) -> String {
-        match self.tab().pane().doc.as_ref() {
-            Some(d) => d.title(),
-            None => "Mdow".into(),
+        match &self.tab().pane().doc {
+            Shown::Nothing => "Mdow".into(),
+            Shown::Unread { path, .. } => files::display_name(path),
+            Shown::Read(d) => d.title(),
         }
     }
 
@@ -1412,6 +1621,7 @@ impl App {
         if i < self.tabs.len() {
             crate::perf::mark(format!("switch to tab {}", i + 1));
             self.active = i;
+            self.read_front();
             self.close_find();
             tx.set_title(self.window_title());
         }
@@ -1422,7 +1632,7 @@ impl App {
             return;
         }
         if self.tabs.len() == 1 {
-            if self.tabs[0].pane().doc.is_none() {
+            if self.tabs[0].pane().doc.is_nothing() {
                 tx.close_window();
                 return;
             }
@@ -1434,6 +1644,7 @@ impl App {
             if self.active > i || self.active >= self.tabs.len() {
                 self.active = self.active.saturating_sub(1);
             }
+            self.read_front();
         }
         self.close_find();
         self.watch_dirty = true;
@@ -1573,10 +1784,7 @@ impl App {
         self.hold_place(id, tx);
         let version = self.id();
         let Some(pane) = self.pane_mut(id) else { return };
-        let doc = LoadedDoc::load(&path, version).keeping(pane.doc.take());
-        let html = doc.html && doc.error.is_none();
-        pane.doc = Some(doc);
-        if html {
+        if pane.doc.reload(LoadedDoc::load(&path, version)) {
             crate::webview::reload(&self.key, id);
         }
         self.assets_dirty = true;
@@ -1708,11 +1916,10 @@ impl App {
         let Some(loc) = (if forward { pane.forward.pop() } else { pane.back.pop() }) else {
             return;
         };
-        if let Some(d) = &pane.doc {
-            let here = Location { path: d.path.clone(), row: pane.visible.start, offset: 0.0 };
+        if let Some(here) = pane.here() {
             if forward { pane.back.push(here) } else { pane.forward.push(here) }
         }
-        pane.doc = Some(LoadedDoc::load(&loc.path, version));
+        pane.doc = Shown::Read(LoadedDoc::load(&loc.path, version));
         pane.visible = 0..0;
         pane.place = vec![rune::ScrollAnchor::new(reader::row_key(id, loc.row as u32), loc.offset)];
         self.find_origin = loc.row;
@@ -2032,7 +2239,7 @@ impl App {
                 } else {
                     let mut pane = Pane::new(id);
                     if let Some(path) = tab.pane().path().map(Path::to_path_buf) {
-                        pane.doc = Some(LoadedDoc::load(&path, id));
+                        pane.doc = Shown::Read(LoadedDoc::load(&path, id));
                     }
                     tab.panes.push(pane);
                     tab.focus = 1;
@@ -2386,7 +2593,7 @@ impl App {
         let id = self.id();
         let tab = self.tab_mut();
         let mut pane = Pane::new(id);
-        pane.doc = Some(LoadedDoc::load(path, id));
+        pane.doc = Shown::Read(LoadedDoc::load(path, id));
         tab.panes.truncate(1);
         tab.panes.push(pane);
         tab.focus = 1;

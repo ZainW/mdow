@@ -2,6 +2,7 @@
 //! frame that shows the result. `frames` logs each draw and available presentation feedback;
 //! `stages` also traces Rune's frame stages. Times are ms from main, `MDOWSTART` in Unix ns.
 
+use crate::app::Shown;
 use std::cell::RefCell;
 use std::time::Instant;
 
@@ -23,9 +24,10 @@ pub fn observe(app: rune::App<crate::App>, start: Option<Instant>) -> rune::App<
                 first = false;
                 let pane = rt.state.tab().pane();
                 let kind = match &pane.doc {
-                    None => "welcome",
-                    Some(d) if d.error.is_some() => "error",
-                    Some(_) => "document",
+                    Shown::Nothing => "welcome",
+                    Shown::Unread { .. } => "unread",
+                    Shown::Read(d) if d.error.is_some() => "error",
+                    Shown::Read(_) => "document",
                 };
                 eprintln!(
                     "MDOWDRAW {:.3} {kind} {} {} {}",

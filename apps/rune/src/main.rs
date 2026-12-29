@@ -80,19 +80,14 @@ static THEME: LazyLock<()> = LazyLock::new(omarchy::start);
 
 fn init_main() -> App {
     let cwd = std::env::current_dir().unwrap_or_default();
-    let mut paths = paths_in(rune::extra_args(), &cwd);
-    if paths.is_empty() && !rune::is_headless() && platform::keeps_windows() {
+    let paths = paths_in(rune::extra_args(), &cwd);
+    let main = windows::MAIN.to_string();
+    let app = if paths.is_empty() && !rune::is_headless() && platform::keeps_windows() {
         // Reopen last session's tabs, when "Close windows when quitting an application" is off.
-        paths = prefs::get()
-            .session
-            .into_iter()
-            .next()
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|p| p.exists())
-            .collect();
-    }
-    let app = App::new(windows::MAIN.to_string(), paths);
+        App::restore(main, prefs::get().session.into_iter().next().unwrap_or_default())
+    } else {
+        App::new(main, paths)
+    };
     #[cfg(target_os = "linux")]
     if !rune::is_headless() {
         warm_layout();

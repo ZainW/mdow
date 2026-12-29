@@ -2173,3 +2173,244 @@ fn settings_steppers_step_once_a_press_and_repeat_while_held() {
     run(&mut rt, 0.1);
     assert_eq!(rt.take_announcements(), [], "a button at its end does nothing");
 }
+
+/// Documents `Doc 0` to `Doc n - 1` of a last session.
+fn session_docs(dir: &TempDir, n: usize) -> Vec<PathBuf> {
+    let doc = |i| {
+        let path = crate::files::normalize(&dir.join(format!("doc{i}.md")));
+        std::fs::write(&path, format!("---\ntitle: Doc {i}\n---\n\nAs it was.\n")).unwrap();
+        path
+    };
+    (0..n).map(doc).collect()
+}
+
+fn restored(paths: &[PathBuf]) -> Runtime<App> {
+    let mut rt = runtime(Vec::new());
+    rt.state = App::restore("test".into(), paths.to_vec());
+    rt.frame(0.0);
+    rt
+}
+
+/// Has the documents behind read, and waits until they have been; the window hasn't heard yet.
+fn read_behind(rt: &Runtime<App>) {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let tx = std::sync::Mutex::new(tx);
+    rt.state.read_behind(std::sync::Arc::new(move || {
+        let _ = tx.lock().unwrap().send(());
+    }));
+    // The thread lets go of the waker as it ends.
+    while rx.recv().is_ok() {}
+}
+
+fn shows(rt: &Runtime<App>, words: &str) -> bool {
+    rt.elements().iter().any(|e| e.text.as_ref().is_some_and(|t| t.contains(words)))
+}
+
+fn unread(rt: &Runtime<App>) -> usize {
+    let docs = rt.state.tabs.iter().map(|t| &t.pane().doc);
+    docs.filter(|d| matches!(d, crate::app::Shown::Unread { .. })).count()
+}
+
+#[test]
+fn a_restored_session_reads_only_the_tab_in_front() {
+    let dir = fixture();
+    let paths = session_docs(&dir, 4);
+    let mut rt = restored(&paths);
+    assert_eq!((rt.state.session(), rt.state.active), (paths.clone(), 3), "every tab, in order");
+    assert_eq!((unread(&rt), rt.state.window_title()), (3, "Doc 3".into()));
+    assert!(shows(&rt, "As it was."));
+
+    // Written since: what shows is what's there as its tab comes forward, in the next frame.
+    std::fs::write(&paths[1], "---\ntitle: Doc 1\n---\n\nAs it is now.\n").unwrap();
+    rt.update(|s, tx| {
+        s.run(Cmd::SelectTab(1), tx);
+        s.run(Cmd::Find, tx);
+        s.find.as_mut().unwrap().query.replace_text("now");
+        s.find_changed(tx);
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(shows(&rt, "As it is now."));
+    assert_eq!(rt.state.find.as_ref().unwrap().matches.len(), 1);
+    assert_eq!((unread(&rt), rt.state.window_title()), (2, "Doc 1".into()));
+    // By closing the one before it, and by opening it again from outside.
+    rt.update(|s, tx| s.run(Cmd::CloseTab, tx));
+    assert_eq!((unread(&rt), rt.state.window_title()), (1, "Doc 2".into()));
+    rt.update(|s, tx| s.run(Cmd::Open(vec![paths[0].clone()]), tx));
+    assert_eq!((unread(&rt), rt.state.window_title()), (0, "Doc 0".into()));
+    assert_eq!(rt.state.session(), [0, 2, 3].map(|i| paths[i].clone()));
+}
+
+#[test]
+fn a_restored_session_ends_up_as_if_each_document_was_opened() {
+    let dir = fixture();
+    let docs = session_docs(&dir, 5);
+    let gone = |i: usize| dir.join(format!("gone{i}.md"));
+    let pick = |list: &[usize]| list.iter().map(|i| docs[*i].clone()).collect::<Vec<_>>();
+    let with_gone = vec![gone(0), docs[0].clone(), gone(1), docs[1].clone(), gone(2), gone(3)];
+    for in_tabs in [true, false] {
+        for session in [pick(&[0, 1, 2, 3, 4]), pick(&[0, 1, 0]), with_gone.clone(), vec![gone(0)]]
+        {
+            // Settings are kept by thread, so each starts afresh on its own.
+            let state = |restore: bool| {
+                let session = session.clone();
+                let run = move || {
+                    crate::prefs::update(|p| p.open_in_tabs = in_tabs);
+                    let rt = if restore {
+                        let mut rt = restored(&session);
+                        read_behind(&rt);
+                        rt.frame(1.0 / 60.0);
+                        rt
+                    } else {
+                        runtime(session.into_iter().filter(|p| p.exists()).collect())
+                    };
+                    assert_eq!(unread(&rt), 0);
+                    let s = &rt.state;
+                    let back = |t: &crate::app::Tab| {
+                        t.pane().back.iter().map(|l| l.path.clone()).collect::<Vec<_>>()
+                    };
+                    let recents: Vec<_> =
+                        s.prefs.recents.iter().filter(|p| p.exists()).cloned().collect();
+                    let backs: Vec<_> = s
+                        .tabs
+                        .iter()
+                        .map(|t| back(t).into_iter().filter(|p| p.exists()).collect::<Vec<_>>())
+                        .collect();
+                    (s.session(), s.active, s.window_title(), backs, recents)
+                };
+                std::thread::spawn(run).join().unwrap()
+            };
+            assert_eq!(state(true), state(false), "in tabs: {in_tabs}, {session:?}");
+        }
+    }
+}
+
+#[test]
+fn a_document_changed_while_it_was_being_read_is_read_again() {
+    let dir = fixture();
+    let paths = session_docs(&dir, 3);
+    let mut rt = restored(&paths);
+    // Heard of, and due to reload, before what was read has come.
+    rt.update(|s, tx| {
+        s.handle_changes(&paths[..1], tx);
+    });
+    rt.frame(0.12);
+    rt.frame(0.12);
+    read_behind(&rt);
+    // Files are stamped with the time of the system's last tick.
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    std::fs::write(&paths[0], "---\ntitle: Doc 0\n---\n\nAs it is now.\n").unwrap();
+    std::fs::remove_file(&paths[1]).unwrap();
+    rt.update(|s, tx| {
+        s.handle_changes(&paths[1..2], tx);
+    });
+    for dt in [0.12, 0.35, 0.05] {
+        rt.frame(dt);
+    }
+    rt.update(|s, tx| s.run(Cmd::SelectTab(0), tx));
+    rt.frame(1.0 / 60.0);
+    assert!(shows(&rt, "As it is now."));
+    rt.update(|s, tx| s.run(Cmd::SelectTab(1), tx));
+    rt.frame(1.0 / 60.0);
+    assert!(shows(&rt, "Document not found"), "as one open when it's deleted does");
+    assert_eq!(rt.state.session(), paths);
+}
+
+#[test]
+fn a_folder_swapped_while_its_document_was_being_read_shows_the_new_one() {
+    let dir = fixture();
+    let (guide, readme) = (dir.join("guide"), dir.join("README.md"));
+    let mut rt = restored(&[guide.join("intro.md"), readme]);
+    read_behind(&rt);
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    std::fs::rename(&guide, dir.join("old")).unwrap();
+    std::fs::create_dir(&guide).unwrap();
+    std::fs::write(guide.join("intro.md"), "As it is now.\n").unwrap();
+    rt.update(|s, tx| {
+        s.handle_changes(std::slice::from_ref(&guide), tx);
+    });
+    for dt in [0.12, 0.35, 0.05] {
+        rt.frame(dt);
+    }
+    rt.update(|s, tx| s.run(Cmd::SelectTab(0), tx));
+    rt.frame(1.0 / 60.0);
+    assert!(shows(&rt, "As it is now."));
+}
+
+#[test]
+fn a_document_that_doesnt_come_holds_nothing_up() {
+    let dir = fixture();
+    let paths = session_docs(&dir, 4);
+    let mut rt = restored(&paths);
+    // Stands in for one on a share that doesn't answer.
+    let hang = |rt: &mut Runtime<App>, i: usize| {
+        rt.state.tabs[i].pane_mut().doc =
+            crate::app::Shown::Unread { path: paths[i].clone(), asked: true };
+    };
+    hang(&mut rt, 0);
+    hang(&mut rt, 1);
+    rt.update(|s, tx| s.run(Cmd::SelectTab(0), tx));
+    rt.frame(1.0 / 60.0);
+    assert!(shows(&rt, "Opening doc0.md…"), "neither a new tab nor an empty document");
+    assert!(!shows(&rt, "A reader for Markdown and HTML."));
+    assert_eq!(rt.state.session(), paths, "it isn't lost by quitting now");
+    rt.update(|s, tx| s.run(Cmd::NewTab, tx));
+    assert_eq!(rt.state.tabs.len(), 5);
+    rt.update(|s, tx| s.run(Cmd::CloseTab, tx));
+
+    // Another document in its place goes back to it.
+    rt.update(|s, tx| s.run(Cmd::SelectTab(1), tx));
+    rt.update(|s, tx| s.open_in_front(&dir.join("README.md"), false, tx));
+    rt.update(|s, tx| s.run(Cmd::Back, tx));
+    assert_eq!((current(&rt), rt.state.window_title()), (Some(paths[1].clone()), "Doc 1".into()));
+
+    // It comes after all, to the tab in front.
+    rt.update(|s, tx| s.run(Cmd::SelectTab(0), tx));
+    read_behind(&rt);
+    rt.frame(1.0 / 60.0);
+    rt.frame(1.0 / 60.0);
+    assert!(shows(&rt, "As it was."));
+    assert_eq!((unread(&rt), rt.state.window_title()), (0, "Doc 0".into()));
+}
+
+#[test]
+fn a_tab_in_front_stays_when_its_document_turns_out_gone() {
+    let dir = fixture();
+    let mut paths = session_docs(&dir, 3);
+    paths[0] = dir.join("gone.md");
+    paths[1] = dir.join("gone too.md");
+    let mut rt = restored(&paths);
+    rt.state.waker = Some(std::sync::Arc::new(|| {}));
+    read_behind(&rt);
+    rt.update(|s, tx| s.run(Cmd::SelectTab(0), tx));
+    for _ in 0..500 {
+        rt.frame(1.0 / 60.0);
+        if unread(&rt) == 0 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(shows(&rt, "Document not found"));
+    assert_eq!(
+        (rt.state.session(), rt.state.active),
+        (vec![paths[0].clone(), paths[2].clone()], 0)
+    );
+}
+
+#[test]
+fn a_document_read_behind_the_window_is_known_to_be_there() {
+    use crate::recents::{self, Kind};
+    let dir = fixture();
+    // Neither name says it's a document, and the second isn't one.
+    let paths = ["notes.txt", "folder.txt", "front.md"].map(|n| dir.join(n));
+    std::fs::write(&paths[0], "Here").unwrap();
+    std::fs::create_dir(&paths[1]).unwrap();
+    std::fs::write(&paths[2], "Front").unwrap();
+    let mut rt = restored(&paths);
+    let recents = rt.state.prefs.recents.clone();
+    read_behind(&rt);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(unread(&rt), 0);
+    let kinds = paths.each_ref().map(|p| recents::known().kind(p));
+    assert_eq!(kinds, [Kind::File, Kind::Folder, Kind::File]);
+    assert_eq!((&rt.state.prefs.recents, &crate::prefs::get().recents), (&recents, &recents));
+}
