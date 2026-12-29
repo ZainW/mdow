@@ -946,14 +946,14 @@ fn Scene.refresh_input_focused_rect<Msg>(mut w: Scene<Msg>, allow_shown: bool) {
     let .Some(cur) = w.eph.input_focused else { return }
     if !ui.engine.input_owner_live(w.authority, w.members, cur) { return }
     if w.control(ui.Id { bits: cur.owner.key }) is .Some(p)
-        && p.target.owner == cur.owner && p.target.window == cur.window && p.target.epoch == cur.epoch {
+        && p.target.owner.same(cur.owner) && p.target.window == cur.window && p.target.epoch == cur.epoch {
         if w.displayed_input_rect_for(cur.owner.key) is .Some(r) {
             w.eph.input_focused_rect = r
             return
         }
     }
     if w.routing.displayed.focused_input is .Some(fi)
-        && fi.target.owner == cur.owner && fi.target.window == cur.window && fi.target.epoch == cur.epoch {
+        && fi.target.owner.same(cur.owner) && fi.target.window == cur.window && fi.target.epoch == cur.epoch {
         w.eph.input_focused_rect = fi.rect
         return
     }

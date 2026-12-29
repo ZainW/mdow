@@ -106,7 +106,7 @@ pub struct InputClickTracker {
 @budget(max_heap_allocs: 0)
 pub fn InputClickTracker.record(mut t: InputClickTracker, owner: ui.authority.Owner, epoch: u64, button: ui.Button, x: f32, y: f32, now_ns: u64) -> u32 {
     let finite = std.f32.is_finite(x) && std.f32.is_finite(y)
-    let same = t.has_last && t.last_owner == owner && t.last_epoch == epoch && t.last_button == button
+    let same = t.has_last && t.last_owner.same(owner) && t.last_epoch == epoch && t.last_button == button
     let in_time = now_ns >= t.last_ns && (now_ns - t.last_ns) <= INPUT_CLICK_WINDOW_NS
     let in_radius = if same && finite && std.f32.is_finite(t.last_x) && std.f32.is_finite(t.last_y) {
         let dx = x - t.last_x

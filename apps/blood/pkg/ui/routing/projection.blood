@@ -550,6 +550,7 @@ pub fn commit(decl: ui.engine.Decl, laid: ui.engine.Laid, eph: ui.engine.Ephemer
     let press_ix: u64 = std.u64.MAX
     let any_hover_fx = false
     let any_state_opacity = false
+    let exit_active = false
     let rot_picks = if shown.rotation_supported {
         collect_rotations(decl, motion, t_ns)
     } else { RotationPicks {} }
@@ -744,13 +745,16 @@ pub fn commit(decl: ui.engine.Decl, laid: ui.engine.Laid, eph: ui.engine.Ephemer
         shown.kind.push(decl.kind[i])
         // Bake committed Kind.List residuals into shown.laid so the next Rebuild's FLIP
         // start_tracks measures from the shifted row once residuals reset to 0 before commit.
-        let shifted_y = l.y - p_list_dy
-        let shown_laid = if p_list_dy != 0.0 && std.f32.is_finite(shifted_y) {
-            ui.Rect { x: l.x, y: shifted_y, w: l.w, h: l.h }
+        if p_list_dy != 0.0 {
+            let shifted_y = l.y - p_list_dy
+            shown.laid.push(if std.f32.is_finite(shifted_y) {
+                ui.Rect { x: l.x, y: shifted_y, w: l.w, h: l.h }
+            } else {
+                l
+            })
         } else {
-            l
+            shown.laid.push(l)
         }
-        shown.laid.push(shown_laid)
         let r = ui.Rect { x: l.x + p_dx + dx, y: l.y + p_dy + dy, w: l.w, h: l.h }
         if motion.stretching {
             r.w = ui.nonneg_f32(l.w + motion.at(id, .OffsetW, t_ns).x)
@@ -847,16 +851,28 @@ pub fn commit(decl: ui.engine.Decl, laid: ui.engine.Laid, eph: ui.engine.Ephemer
             }
         }
         let goes_with: ui.Transition = if motion.feel.together && p_node != ui.NO_NODE { shown.style[p_node.to_u64()].transition } else { .Inherit }
-        let exit_tr = ui.Transition.Inherit
-        if next_fade {
-            exit_tr = own_tr
-            if own_tr is .Inherit && p_node != ui.NO_NODE {
-                exit_tr = shown.exit_transition[p_node.to_u64()]
+        if next_fade || cur_fade {
+            let exit_tr = ui.Transition.Inherit
+            if next_fade {
+                exit_tr = own_tr
+                if own_tr is .Inherit && p_node != ui.NO_NODE {
+                    let p_ix = p_node.to_u64()
+                    if p_ix < shown.exit_transition.len() { exit_tr = shown.exit_transition[p_ix] }
+                }
+            } else if snap_fade {
+                exit_tr = ui.Transition.Snap
             }
-        } else if cur_fade && snap_fade {
-            exit_tr = ui.Transition.Snap
+            if exit_tr != .Inherit && !exit_active {
+                if shown.exit_transition.len() < i {
+                    shown.exit_transition.reserve(i - shown.exit_transition.len())
+                    while shown.exit_transition.len() < i { shown.exit_transition.push(.Inherit) }
+                }
+                exit_active = true
+            }
+            if exit_active { shown.exit_transition.push(exit_tr) }
+        } else if exit_active {
+            shown.exit_transition.push(.Inherit)
         }
-        shown.exit_transition.push(exit_tr)
         let has_pad = decl.pad[i].specified
         let styled = false
         if motion.styling && (restoring || has_surface) {
@@ -1213,20 +1229,28 @@ pub fn project_frame(decl: ui.engine.Decl, shown: ui.engine.Shown, mode: Project
     let any_overlay = decl.has_overlay
     let has_backdrop = false
     // Marks and declarations share preorder. A disabled subtree ends at
-    // its root's exclusive end; nested marks must not shorten that span.
+    // its root's exclusive end; nested marks must not shorten that span. Reading
+    // the mark group once per node avoids a binary search per node and per hit.
     let filter = !(mode is .Accessibility) && has_any_disabled(decl)
-    let any_right_click = decl.has_routes && has_any_right_click(decl)
     let disabled_until: u64 = 0
     let mark: u64 = 0
+    let marks_len = decl.marks.len()
     for i in 0..shown.id.len() {
         let at = shown.presented[i]
         let clip = shown.clip[i]
         let alpha = shown.alpha[i]
         let k = shown.kind[i]
         let live = i < n
-        if filter && live {
-            while mark < decl.marks.len() && decl.marks[mark].node.to_u64() == i {
-                if i >= disabled_until && (decl.marks[mark].flags & ui.DISABLED) != 0 {
+        let mark_draggable = false
+        let mark_input = false
+        let mark_right = false
+        if live {
+            while mark < marks_len && decl.marks[mark].node.to_u64() == i {
+                let mk = decl.marks[mark]
+                if mk.draggable { mark_draggable = true }
+                if mk.input_mask != 0u16 { mark_input = true }
+                if mk.right_click is .Some(_) { mark_right = true }
+                if filter && i >= disabled_until && (mk.flags & ui.DISABLED) != 0 {
                     disabled_until = decl.end[i].to_u64()
                 }
                 mark += 1
@@ -1235,8 +1259,14 @@ pub fn project_frame(decl: ui.engine.Decl, shown: ui.engine.Shown, mode: Project
         let quad = is_quad_kind(k)
         let run = live && (k is ui.engine.Kind.Text || k is ui.engine.Kind.Button)
         if live && std.f32.is_finite(alpha) && alpha > 0.0 {
-            let secondary_only = any_right_click && is_secondary_only_node(decl, i)
-            let clickable = !secondary_only && (k is .Button || is_clickable(decl, i, k))
+            let secondary_only = mark_right && decl.msg[i] is .None
+                && !(k is .Scroll)
+                && !(k is .Button && field_flags(decl, i).1)
+                && !mark_draggable && !mark_input
+            let clickable = !secondary_only
+                && (k is .Button
+                    || (decl.has_routes && !(k is .Scroll)
+                        && (decl.msg[i] is .Some(_) || mark_draggable || mark_input)))
             let right_only = !(mode is .Accessibility) && secondary_only
             let interactive = clickable || right_only || k is .Scroll
             let backdrop = any_overlay && is_modal_backdrop(decl, i)

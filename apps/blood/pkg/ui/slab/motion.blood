@@ -1054,6 +1054,11 @@ priv fn ghost(
     let cur_ghosts = shown.id.len() - live_now
     if cur_ghosts < ghost_limit {
         let dst = shown.id.len().to_u32()
+        let need = dst.to_u64()
+        if shown.exit_transition.len() < need {
+            shown.exit_transition.reserve(need - shown.exit_transition.len())
+            while shown.exit_transition.len() < need { shown.exit_transition.push(.Inherit) }
+        }
         shown.id.push(id)
         shown.kind.push(prev.kind[j])
         shown.laid.push(prev.laid[j])
@@ -1076,6 +1081,11 @@ priv fn ghost(
         let victim = faintest_ghost(shown, live_now)
         if alpha > shown.alpha[victim] {
             t.drop(shown.id[victim], ui.Prop.Alpha)
+            let rows = shown.id.len()
+            if shown.exit_transition.len() < rows {
+                shown.exit_transition.reserve(rows - shown.exit_transition.len())
+                while shown.exit_transition.len() < rows { shown.exit_transition.push(.Inherit) }
+            }
             if track_payload { clear_ghost_payload(mut shown, victim, live_now) }
             shown.id[victim] = id
             shown.kind[victim] = prev.kind[j]

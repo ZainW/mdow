@@ -49,8 +49,18 @@ order.
 - `slab/slab.blood`, `gpu/abi.blood`: `ui.Style` and `ui.Color` hash through fixed-lane mixes over exact
   canonical float bits (four multiply lanes for `Style`, two packed words for `Color`) instead of derived
   serial FNV chains. Equality stays exact; the intern tables hold the same values.
-- `routing/authority.blood`: membership tagging takes node roles from the draggable and input-handler flags
-  already stored in `mark_paths` rather than binary-searching `Decl.marks` for every node.
+- `routing/authority.blood`, `authority/contract.blood`, `routing/routes.blood`, `routing/ephemera.blood`,
+  `step.blood`: membership tagging takes node roles (draggable, input-handler, field, right-click) from the
+  flags already stored in `mark_paths` rather than binary-searching `Decl.marks` for every node; `Owner.same`
+  inlines the two-word identity comparison through hot routing and input paths, and `members_fingerprint`
+  folds `input_mask` into the existing hash word instead of adding a mix per member.
+- `routing/projection.blood`: `commit` keeps `shown.exit_transition` sparse until a fade needs it (the
+  iterator and `Shown.exit_transition_at` treat missing entries as `.Inherit`, and `slab/motion.blood`
+  pads before writing ghost entries); `project_frame` reads each node's sorted mark group once per frame
+  instead of binary-searching marks per node and per hit.
+- `canvas.blood`: `in_clip` checks all eight float lanes with one SIMD range compare and skips the bounds
+  walk for finite, non-overflowing unclipped strokes; `Pt.new`, `Pt.mid` and `Pt.dist` are marked inline
+  so tiny geometry helpers stay folded into canvas callers.
 - `routing/projection.blood`, `slab/motion.blood`, `motion/style.blood`: projection reads each active
   motion property and style-surface id once per frame instead of probing every node for every lane, and
   `Tracks.style_change` skips lane probes for nodes with no track (`Tracks.has_any`). Restoring morphs
@@ -613,6 +623,12 @@ thresholds restore the 0.0.25 fade timings in `slab_motion_tests`.
 `pkg/ui/linux_shell_tests.blood` compiles the Linux host with `-Wall -Wextra -Wshadow -Werror` and
 links it with a fixed list of files; it passes, which is why new protocol code is
 included from `wayland_linux.c`.
+
+With Blood 0.0.26, `tools/test.sh ui --all-reaching` selects workspace member `ui` by
+`Package.name` rather than every file under `pkg/ui`, so the tests of the nested packages
+`ui.tokens`, `ui.doc`, `ui.authority`, `ui.handoff` and `ui.render_plan` are not picked by that
+command. They still exist and pass when run by package name (`tools/test.sh ui.tokens`, etc.);
+the 0.0.26 run picks 1,918 tests where 0.0.25 picked 1,961 (see `perf/round26.md`).
 - `pump.blood` (new): `Scene.input_with` in steps (`begin_routing`, `Router.drawn`, `begin_handling`,
   `end_handling`), so a caller's handlers may touch the outside world. The closures `input_with` takes can't.
 - `Scene.input_mods` (`step.blood`): the modifiers held with the input being routed. A plain press sends its

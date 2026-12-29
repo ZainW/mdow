@@ -19,12 +19,15 @@ priv const TAU_F64: f64 = 6.283185307179586
 @derive(Eq, Show, Copy)
 pub struct Pt { x: f32, y: f32 }
 
+@inline(always)
 pub fn Pt.new(x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt { x, y } }
 
+@inline(always)
 pub fn Pt.mid(a: ui.canvas.Pt, b: ui.canvas.Pt) -> ui.canvas.Pt {
     ui.canvas.Pt { x: (a.x + b.x) * 0.5, y: (a.y + b.y) * 0.5 }
 }
 
+@inline(always)
 pub fn Pt.dist(a: ui.canvas.Pt, b: ui.canvas.Pt) -> f32 {
     let dx = a.x - b.x
     let dy = a.y - b.y
@@ -638,14 +641,28 @@ pub fn stroke_bounds(st: ui.engine.StrokeInst, dx: f32, dy: f32) -> (f32, f32, f
 /// always culled; `f16` `arc` and `ink` lanes are not checked here).
 pub fn in_clip(st: ui.engine.StrokeInst, dx: f32, dy: f32, clip: ui.Rect) -> bool {
     // Check raw lanes directly: std.num.min/max can drop a single NaN and nonneg_f32 maps
-    // non-finite width or arc radius to 0.0 inside stroke_bounds.
-    let c = std.simd.f32x4.to_array(st.ctrl)
-    let e = std.simd.f32x4.to_array(st.end_w)
-    if !std.f32.is_finite(c[0u64]) || !std.f32.is_finite(c[1u64])
-        || !std.f32.is_finite(c[2u64]) || !std.f32.is_finite(c[3u64])
-        || !std.f32.is_finite(e[0u64]) || !std.f32.is_finite(e[1u64])
-        || !std.f32.is_finite(e[2u64]) || !std.f32.is_finite(e[3u64]) {
+    // non-finite width or arc radius to 0.0 inside stroke_bounds. Compare both vectors
+    // against the finite range at once so the usual all-finite stroke pays no scalar chain.
+    let lim = std.simd.f32x4.splat(std.f32.from_bits(0x7f7fffff))
+    let low = std.simd.f32x4.neg(lim)
+    if !std.simd.boolx4.all(
+        (st.ctrl <= lim) & (st.ctrl >= low) & (st.end_w <= lim) & (st.end_w >= low)
+    ) {
         return false
+    }
+    // Unclipped strokes only need a finite-bounds check; when every lane is far from
+    // overflow the arithmetic below cannot become non-finite, so skip the bounds work.
+    // The absolute comparisons also reject NaN and infinity for `dx` and `dy`.
+    if ui.engine.is_no_clip(clip)
+        && dx.abs() <= 1.0e18 && dy.abs() <= 1.0e18 {
+        let c = std.simd.f32x4.to_array(st.ctrl)
+        let e = std.simd.f32x4.to_array(st.end_w)
+        if c[0u64].abs() <= 1.0e18 && c[1u64].abs() <= 1.0e18
+            && c[2u64].abs() <= 1.0e18 && c[3u64].abs() <= 1.0e18
+            && e[0u64].abs() <= 1.0e18 && e[1u64].abs() <= 1.0e18
+            && e[2u64].abs() <= 1.0e18 && e[3u64].abs() <= 1.0e18 {
+            return true
+        }
     }
     let (lo_x, lo_y, hi_x, hi_y) = stroke_bounds(st, dx, dy)
     if !std.f32.is_finite(lo_x) || !std.f32.is_finite(lo_y)

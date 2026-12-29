@@ -39,6 +39,7 @@ priv const MOUNT_KEPT: u8 = 8u8
 priv const MOUNT_DRAGGABLE: u8 = 16u8
 priv const MOUNT_INPUT_HANDLER: u8 = 32u8
 priv const MOUNT_RIGHT_CLICK: u8 = 64u8
+priv const MOUNT_FIELD: u8 = 128u8
 
 /// Cold per-node mount state allocated only for nodes with non-default fields
 /// (an editor link, a kept parent, or a live mounted owner/target).
@@ -140,13 +141,17 @@ pub fn is_secondary_only_node(d: Decl, i: u64) -> bool {
 fn role_tag_flags(d: Decl, i: u64, flags: u8) -> Action {
     if d.kind[i] is .Scroll { return .Scroll }
     if d.msg[i] is .Some(_) { return .Press }
+    let is_field = (flags & MOUNT_FIELD) != 0u8
+    // `mark_paths` already put every mark's kind in `flags`, so choosing the action
+    // never searches the mark list again on the per-frame membership sync.
     if d.kind[i] is .Button {
-        if (flags & MOUNT_DRAGGABLE) != 0u8 || ((flags & MOUNT_INPUT_HANDLER) != 0u8 && !field_flags(d, i).1) { .Press }
-        else if is_secondary_only_node(d, i) { .Secondary }
+        if (flags & MOUNT_DRAGGABLE) != 0u8 || ((flags & MOUNT_INPUT_HANDLER) != 0u8 && !is_field) { .Press }
+        else if (flags & MOUNT_RIGHT_CLICK) != 0u8
+            && (flags & (MOUNT_DRAGGABLE | MOUNT_INPUT_HANDLER)) == 0u8 && !is_field { .Secondary }
         else { .Field }
     } else if (flags & (MOUNT_DRAGGABLE | MOUNT_INPUT_HANDLER)) != 0u8 {
         .Press
-    } else if is_right_click_node(d, i) {
+    } else if (flags & MOUNT_RIGHT_CLICK) != 0u8 {
         .Secondary
     } else {
         .Scope
@@ -157,6 +162,8 @@ fn role_tag_flags(d: Decl, i: u64, flags: u8) -> Action {
 fn role_tag(d: Decl, i: u64) -> Action {
     let flags = (if is_draggable_node(d, i) { MOUNT_DRAGGABLE } else { 0u8 })
         | (if is_input_handler_node(d, i) { MOUNT_INPUT_HANDLER } else { 0u8 })
+        | (if is_right_click_node(d, i) { MOUNT_RIGHT_CLICK } else { 0u8 })
+        | (if field_flags(d, i).1 { MOUNT_FIELD } else { 0u8 })
     role_tag_flags(d, i, flags)
 }
 
@@ -171,7 +178,7 @@ fn is_member_draggable(m: Membership, owner: ui.authority.Owner) -> bool {
 @budget(max_heap_allocs: 0)
 fn drag_grip_live(a: ui.authority.ControlRegistry, m: Membership, dg: DragGrip) -> bool {
     a.right(dg.owner.key) is .Some(r) && r.enabled
-        && r.target.owner == dg.owner
+        && r.target.owner.same(dg.owner)
         && r.target.window == dg.window
         && r.target.epoch == dg.epoch
         && r.target.action == Action.Press.to_u32()
@@ -186,7 +193,7 @@ priv fn member(m: Membership, owner: ui.authority.Owner) -> Option<Managed> {
     let slot = m.live_at[i]
     if slot == NO_SLOT || slot.to_u64() >= m.live.len() { return .None }
     let item = m.live[slot.to_u64()]
-    if item.owner == owner && !item.disabled && !item.blocked { .Some(item) } else { .None }
+    if item.owner.same(owner) && !item.disabled && !item.blocked { .Some(item) } else { .None }
 }
 
 priv fn member_input_mask(m: Membership, owner: ui.authority.Owner) -> u16 {
@@ -234,7 +241,7 @@ pub fn input_owner_wants(
     mask: ui.InputMask,
 ) -> bool {
     a.right(tgt.owner.key) is .Some(r) && r.enabled
-        && r.target.owner == tgt.owner
+        && r.target.owner.same(tgt.owner)
         && r.target.window == tgt.window
         && r.target.epoch == tgt.epoch
         && (r.target.action == Action.Press.to_u32() || r.target.action == Action.Field.to_u32())
@@ -313,6 +320,7 @@ fn mark_paths(mut m: Membership, d: Decl, fields: [FieldBinding]) {
             }
         }
         if mk.right_click is .Some(_) { m.flags[at] |= MOUNT_WANTED | MOUNT_RIGHT_CLICK }
+        if mk.multiline_field || mk.field_label is .Some(_) { m.flags[at] |= MOUNT_FIELD }
     }
     for offset in 0..d.len() {
         let i = d.len() - offset - 1
@@ -337,7 +345,7 @@ fn prune(mut m: Membership, mut a: ui.authority.ControlRegistry, window: u64, d:
     for old in m.live {
         if d.has_routes && m.index.find(m.ids, ui.Id { bits: old.owner.key }) is .Some(i) {
             if (m.flags[i] & MOUNT_WANTED) != 0u8 && role_tag_flags(d, i, m.flags[i]) == old.action && editor_matches(m, i, old.editor) {
-                if old.blocked && a.right(old.owner.key) is .Some(r) && r.target.owner == old.owner {
+                if old.blocked && a.right(old.owner.key) is .Some(r) && r.target.owner.same(old.owner) {
                     m.flags[i] |= MOUNT_BLOCKED
                 }
                 m.flags[i] |= MOUNT_KEPT
@@ -358,10 +366,21 @@ fn prune(mut m: Membership, mut a: ui.authority.ControlRegistry, window: u64, d:
 @derive(Copy)
 priv enum ParentHint { Unchanged, Check }
 
+@inline(always)
+@budget(max_heap_allocs: 0)
+priv fn same_owner_opt(a: Option<ui.authority.Owner>, b: Option<ui.authority.Owner>) -> bool {
+    match a {
+        .Some(x) => match b { .Some(y) => x.same(y), .None => false },
+        .None => b is .None
+    }
+}
+
 /// Reuses `key`'s live owner when its window and action match (reparenting to `at` unless `hint`
 /// is `.Unchanged`, retiring and re-attaching if `move_owner` rejects), or attaches a fresh owner
 /// when absent. Reparenting rotates stale subtree targets; same-parent moves are O(1) no-ops.
 /// Returns `.None` on a window/action mismatch or when `attach` fails.
+@inline(always)
+@budget(max_heap_allocs: 0)
 priv fn reconcile_owner(
     mut a: ui.authority.ControlRegistry,
     key: u64, at: ui.authority.Mount, action: u32, hint: ParentHint,
@@ -405,7 +424,7 @@ pub fn Membership.sync(mut m: Membership, mut a: ui.authority.ControlRegistry, w
         } else {
             .None
         }
-        let hint: ParentHint = if kept && was_parent == parent { .Unchanged } else { .Check }
+        let hint: ParentHint = if kept && same_owner_opt(was_parent, parent) { .Unchanged } else { .Check }
         let .Some(owner) = reconcile_owner(mut a, key, at, action_u32, hint) else { continue }
         let disabled = (f & MOUNT_DISABLED) != 0u8
         let blocked = (f & MOUNT_BLOCKED) != 0u8
@@ -509,7 +528,7 @@ fn sync_keys(mut m: Membership, mut a: ui.authority.ControlRegistry, window: u64
             if d.keys[prev].key != k.key || d.keys[prev].mods != k.mods || d.keys[prev].owner != k.owner {
                 if retire_shortcut(mut a, window, k.id.bits) is .Some(owner) {
                     for si in 0..m.shortcuts.len() {
-                        if m.shortcuts[si] == owner {
+                        if m.shortcuts[si].same(owner) {
                             let last = m.shortcuts.len() - 1
                             m.shortcuts[si] = m.shortcuts[last]
                             m.shortcuts.truncate(last)
@@ -561,7 +580,7 @@ pub fn authorize<Msg>(mut w: ui.Scene<Msg>, change: ui.engine.AuthorityChange) -
             let allowed = enabled
             if w.members.ids.len() > 0 && w.members.index.find(w.members.ids, id) is .Some(i) {
                 let at = w.members.live_at[i]
-                if at != NO_SLOT && w.members.live[at.to_u64()].owner == owner {
+                if at != NO_SLOT && w.members.live[at.to_u64()].owner.same(owner) {
                     w.members.live[at.to_u64()].blocked = !enabled
                     if w.members.live[at.to_u64()].disabled { allowed = false }
                 }

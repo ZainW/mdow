@@ -4,6 +4,10 @@ namespace ui.authority
 @derive(Copy, Eq)
 pub struct Owner { key: u64, gen: u64 }
 
+@inline(always)
+@budget(max_heap_allocs: 0)
+pub fn Owner.same(a: Owner, b: Owner) -> bool { a.key == b.key && a.gen == b.gen }
+
 @derive(Copy, Eq)
 pub struct Mount { window: u64, parent: Option<Owner> = .None }
 
