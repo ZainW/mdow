@@ -339,13 +339,8 @@ fn a_reloaded_html_page_reloads_every_pane_showing_it() {
             }
         }
     });
-    let mut ids: Vec<u64> = rt
-        .state
-        .tabs
-        .iter()
-        .flat_map(|t| t.panes.iter())
-        .map(|p| p.id)
-        .collect();
+    let mut ids: Vec<u64> =
+        rt.state.tabs.iter().flat_map(|t| t.panes.iter()).map(|p| p.id).collect();
     ids.sort();
     assert_eq!(ids.len(), 3);
     let _ = crate::webview::take_reloaded();

@@ -114,6 +114,14 @@ impl Library {
         self.workspace == who.workspace && self.owner == who.owner && !who.owner.is_empty()
     }
 
+    /// Whether a token read back from the keychain may read these pages. A library saved
+    /// before owners were recorded has only its workspace to match until the owner is recorded.
+    pub fn matches_resume(&self, who: &super::api::Identity) -> bool {
+        !self.workspace.is_empty()
+            && self.workspace == who.workspace
+            && (self.owner.is_empty() || self.owner == who.owner)
+    }
+
     pub fn entries(&self) -> &[Entry] {
         &self.entries
     }

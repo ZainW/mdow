@@ -139,6 +139,13 @@ struct Page {
 }
 
 #[derive(Default)]
+struct Waiting {
+    list: bool,
+    search: Option<String>,
+    reads: Vec<(String, bool)>,
+}
+
+#[derive(Default)]
 struct State {
     revision: u64,
     /// Bumped as a connection starts or ends, so work begun for the last one is dropped.
@@ -149,6 +156,12 @@ struct State {
     /// What the status was before connecting.
     before: Status,
     way: Option<Arc<Way>>,
+    /// A token read back from the keychain hasn't been checked against the library yet.
+    unverified: bool,
+    /// The check is under way.
+    checking: bool,
+    /// What was asked for while the token was being checked.
+    waiting: Waiting,
     /// The token to take up when Notion is turned on again, if the keychain doesn't have it.
     resting: Option<Arc<Way>>,
     has_ntn: bool,
@@ -167,6 +180,12 @@ struct State {
     found: Option<(String, Vec<String>)>,
     /// The last search got no answer, so it's worth asking again.
     search_failed: bool,
+}
+
+enum Checked {
+    Passed { waiting: Waiting, recorded_owner: bool },
+    Failed(Error),
+    Stopped,
 }
 
 pub struct Notion {
@@ -316,7 +335,11 @@ impl Notion {
                 if !st.on {
                     return false;
                 }
-                st.way = st.resting.take();
+                let way = st.resting.take();
+                st.unverified = matches!(way.as_deref(), Some(Way::Token(_)));
+                st.checking = false;
+                st.waiting = Waiting::default();
+                st.way = way;
                 st.status = if st.way.is_some() { Status::On } else { Status::Connecting };
                 st.way.is_none()
             });
@@ -337,6 +360,7 @@ impl Notion {
                 let token = saved.and_then(|c| String::from_utf8(c.secret().to_vec()).ok());
                 token.map(|t| Way::Token(SecretString::from(t)))
             };
+            let unverified = matches!(way.as_ref(), Some(Way::Token(_)));
             n.commit(epoch, |st| {
                 st.status = if way.is_some() { Status::On } else { Status::Expired };
                 if way.is_none() && by_ntn {
@@ -344,6 +368,9 @@ impl Notion {
                 }
                 st.trying_ntn = by_ntn;
                 st.kept = way.is_some();
+                st.unverified = unverified;
+                st.checking = false;
+                st.waiting = Waiting::default();
                 st.way = way.map(Arc::new);
             });
             n.list();
@@ -361,6 +388,9 @@ impl Notion {
         st.status = Status::Connecting;
         st.trying_ntn = ntn;
         (st.problem, st.login) = (None, None);
+        st.unverified = false;
+        st.checking = false;
+        st.waiting = Waiting::default();
         // Work begun for the last connection no longer reports back.
         (st.listing, st.searching, st.found) = (false, None, None);
         st.epoch
@@ -476,7 +506,11 @@ impl Notion {
         let kept = match &way {
             Way::Token(token) => {
                 let write = |t: &str| self.credentials.write(SERVICE, &who.name, t.as_bytes());
-                token.expose_secret(write).is_ok()
+                let kept = token.expose_secret(write).is_ok();
+                if !kept {
+                    let _ = self.credentials.delete(SERVICE);
+                }
+                kept
             }
             Way::Ntn(_) => {
                 let _ = self.credentials.delete(SERVICE);
@@ -491,6 +525,9 @@ impl Notion {
             library.pinned = matches!(&way, Way::Ntn(ntn) if ntn.workspace.is_some());
             st.status = Status::On;
             st.kept = kept;
+            st.unverified = false;
+            st.checking = false;
+            st.waiting = Waiting::default();
             st.way = Some(Arc::new(way));
             st.listed = None;
             // What failed for want of a connection can be read now.
@@ -583,6 +620,9 @@ impl Notion {
             self.commit(epoch, |st| {
                 st.status = Status::Expired;
                 st.way = None;
+                st.unverified = false;
+                st.checking = false;
+                st.waiting = Waiting::default();
                 st.problem = match error {
                     Error::Changed => Some(error.to_string()),
                     _ => st.library.ntn.then(|| TURNED_DOWN.into()),
@@ -591,8 +631,117 @@ impl Notion {
         }
     }
 
+    /// Checks a token read back from the keychain against the library before using it.
+    fn check_resume(self: &Arc<Self>) {
+        let (epoch, way) = {
+            let mut st = self.lock();
+            if !st.unverified || st.checking {
+                return;
+            }
+            let Some(way) = st.way.clone() else { return };
+            if !matches!(*way, Way::Token(_)) {
+                return;
+            }
+            st.checking = true;
+            st.revision += 1;
+            (st.epoch, way)
+        };
+        self.spawn(move |n| {
+            let got = n.api.identity(&way);
+            let checked = n.commit(epoch, |st| {
+                st.checking = false;
+                match got {
+                    Ok(who) => {
+                        if st.library.matches_resume(&who) {
+                            let recorded_owner =
+                                st.library.owner.is_empty() && !who.owner.is_empty();
+                            if recorded_owner {
+                                Arc::make_mut(&mut st.library).owner = who.owner;
+                            }
+                            st.unverified = false;
+                            let waiting = std::mem::take(&mut st.waiting);
+                            Checked::Passed { waiting, recorded_owner }
+                        } else {
+                            st.status = Status::Expired;
+                            st.way = None;
+                            st.problem = None;
+                            st.unverified = false;
+                            st.waiting = Waiting::default();
+                            st.listing = false;
+                            Checked::Stopped
+                        }
+                    }
+                    Err(e) => {
+                        if matches!(e, Error::Token | Error::Changed) {
+                            st.status = Status::Expired;
+                            st.way = None;
+                            st.problem = None;
+                            st.unverified = false;
+                            st.waiting = Waiting::default();
+                            st.listing = false;
+                            Checked::Stopped
+                        } else {
+                            let waiting = std::mem::take(&mut st.waiting);
+                            let now = Instant::now();
+                            for (id, _) in &waiting.reads {
+                                let page = st.pages.entry(id.clone()).or_default();
+                                page.busy = false;
+                                page.done = Some(now);
+                                page.error = Some(e.clone());
+                            }
+                            if let Some(query) = waiting.search {
+                                st.searching = None;
+                                st.found = Some((query, Vec::new()));
+                                st.search_failed = true;
+                            }
+                            Checked::Failed(e)
+                        }
+                    }
+                }
+            });
+            let Some(checked) = checked else { return };
+            match checked {
+                Checked::Passed { waiting, recorded_owner } => {
+                    if recorded_owner {
+                        n.save_library(epoch);
+                    }
+                    if waiting.list {
+                        n.list();
+                    }
+                    if let Some(query) = waiting.search {
+                        n.search(&query);
+                    }
+                    for (id, force) in waiting.reads {
+                        n.read(&id, force);
+                    }
+                }
+                Checked::Failed(error) => {
+                    n.failed(epoch, &error);
+                    n.save_library(epoch);
+                }
+                Checked::Stopped => {}
+            }
+        });
+    }
+
     /// Brings the titles up to date: the ones changed since the last time, or all of them.
     fn list(self: &Arc<Self>) {
+        let waiting = {
+            let mut st = self.lock();
+            if st.unverified {
+                if !st.waiting.list {
+                    st.waiting.list = true;
+                    st.revision += 1;
+                }
+                true
+            } else {
+                false
+            }
+        };
+        if waiting {
+            self.check_resume();
+            return;
+        }
         let (epoch, way, full, since) = {
             let mut st = self.lock();
             let fresh = st.listed.is_some_and(|at| at.elapsed() < FRESH);
@@ -651,16 +800,28 @@ impl Notion {
     /// words.
     fn search(self: &Arc<Self>, query: &str) {
         let query = query.to_string();
-        let (epoch, way) = {
+        let job = {
             let mut st = self.lock();
             let done = st.found.as_ref().is_some_and(|(q, _)| *q == query);
             if done || st.searching.as_ref() == Some(&query) {
                 return;
             }
             let Some(way) = st.way.clone() else { return };
-            st.searching = Some(query.clone());
-            st.revision += 1;
-            (st.epoch, way)
+            if st.unverified {
+                if st.waiting.search.as_deref() != Some(query.as_str()) {
+                    st.waiting.search = Some(query.clone());
+                    st.revision += 1;
+                }
+                None
+            } else {
+                st.searching = Some(query.clone());
+                st.revision += 1;
+                Some((st.epoch, way))
+            }
+        };
+        let Some((epoch, way)) = job else {
+            self.check_resume();
+            return;
         };
         self.spawn(move |n| {
             let found = n.ours(&way, n.api.search(&way, &query, None));
@@ -684,18 +845,32 @@ impl Notion {
     /// Reads page `id` again unless that was done just now, or in any case with `anyway`.
     fn read(self: &Arc<Self>, id: &str, anyway: bool) {
         let id = id.to_string();
-        let (epoch, way) = {
+        let job = {
             let mut st = self.lock();
             let Some(way) = st.way.clone() else { return };
-            let page = st.pages.entry(id.clone()).or_default();
-            let fresh = page.done.is_some_and(|at| at.elapsed() < FRESH);
-            if page.busy || (fresh && !anyway) {
-                return;
+            if st.unverified {
+                if let Some(entry) = st.waiting.reads.iter_mut().find(|(read, _)| *read == id) {
+                    entry.1 |= anyway;
+                } else {
+                    st.waiting.reads.push((id.clone(), anyway));
+                    st.revision += 1;
+                }
+                None
+            } else {
+                let page = st.pages.entry(id.clone()).or_default();
+                let fresh = page.done.is_some_and(|at| at.elapsed() < FRESH);
+                if page.busy || (fresh && !anyway) {
+                    return;
+                }
+                page.busy = true;
+                page.error = None;
+                st.revision += 1;
+                Some((st.epoch, way))
             }
-            page.busy = true;
-            page.error = None;
-            st.revision += 1;
-            (st.epoch, way)
+        };
+        let Some((epoch, way)) = job else {
+            self.check_resume();
+            return;
         };
         crate::windows::wake_all();
         self.spawn(move |n| {
