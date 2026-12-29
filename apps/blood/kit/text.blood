@@ -320,6 +320,10 @@ fn advance<Msg>(mut v: ui.View<Msg>, text: str, ty: kit.Type) -> f32 {
     let n = text.len()
     if n == 0 { return 0.0 }
     let fixed = ty.family == kit.Family.Mono || ty.family == kit.Family.Code
+    if n == 1u64 && !fixed && ty.track == 0.0 {
+        let b = text.byte(0)
+        if b < 128u8 && b != 9u8 { return v.measure_text(text, ty.font()) }
+    }
     let chars: u64 = 0
     let ascii = true
     let tabs = false
