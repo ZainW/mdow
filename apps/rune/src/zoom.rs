@@ -83,7 +83,7 @@ fn ready(s: &App, image: &Image) -> Option<(rune::Image, [f32; 2])> {
         return None;
     }
     match s.media.get(&media::image_key(&image.src))? {
-        Asset::Ready(img, size) if size[0] > 0.0 => Some((img.clone(), *size)),
+        Asset::Ready(img, size) if !s.media.is_blank(img) => Some((img.clone(), *size)),
         _ => None,
     }
 }
@@ -156,6 +156,8 @@ impl App {
                 _ => self.zoom_next = None,
             }
         }
+        let open = self.zoomed.and_then(|z| image(self, z)).map(|i| i.src.clone());
+        self.media.open(open.as_ref());
         (self.zoomed, self.zoom_next) != before
     }
 }
@@ -179,6 +181,8 @@ pub fn view(s: &App, cx: &mut Cx<App>, p: &Palette, k: &Kit, layer: &mut Vec<El>
     let Some(z) = s.zoomed else { return };
     let Some(shown) = image(s, z) else { return };
     let Some((image, size)) = ready(s, shown) else { return };
+    // The page's may be smaller than the file: it shows until the whole one has loaded.
+    let image = s.media.whole(&media::image_key(&shown.src), size).cloned().unwrap_or(image);
     let label = label(&shown.alt).to_string();
     let window = cx.window_size().into();
     let id = z.id();
