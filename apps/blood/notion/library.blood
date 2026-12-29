@@ -126,6 +126,12 @@ pub fn Library.belongs_to(lib: Library, who: notion.api.Identity) -> bool {
     lib.workspace == who.workspace && lib.owner == who.owner && !who.owner.is_empty()
 }
 
+/// Whether a token read back from the keychain may read these pages. A library saved
+/// before owners were recorded has only its workspace to match until the owner is recorded.
+pub fn Library.matches_resume(lib: Library, who: notion.api.Identity) -> bool {
+    lib.workspace != "" && lib.workspace == who.workspace && (lib.owner == "" || lib.owner == who.owner)
+}
+
 pub fn Library.entries(lib: Library) -> [Entry] { lib.entries.view_of() }
 
 pub fn Library.get(lib: Library, id: str) -> Option<view Entry> from { lib } {

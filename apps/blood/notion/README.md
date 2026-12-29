@@ -31,8 +31,13 @@ On Linux the root is `$XDG_DATA_HOME/mdow-blood/notion` (default
 system keychain (`pkg/secrets`) under `com.zain.mdow-blood.notion`, with the
 workspace name as its account, and never in a file. At start an old `token` file
 is moved into the keychain and deleted once it reads back; if it can't be kept
-there, it is used for this run and deleted too, and Settings says so. The `ntn`
-path keeps no token. `api.Transport.Live` gives `/usr/bin/curl`
+there, it is used for this run and deleted too, and Settings says so. When
+replacing a token in the keychain fails, the old credential is deleted. A token
+read back from the keychain is checked once against the saved library's
+workspace and owner before it lists, searches or reads; another account's makes
+the connection expired and leaves the library as it was. A library saved before
+owners were recorded is accepted in its workspace, then its owner is recorded.
+The `ntn` path keeps no token. `api.Transport.Live` gives `/usr/bin/curl`
 the authenticated request on stdin; pictures use `http.Client` without credentials.
 `ntn.Program.Live` runs the CLI. Tests use isolated files, fake services and a
 loopback server for curl. From `apps/blood` run `tools/test.sh notion` and
