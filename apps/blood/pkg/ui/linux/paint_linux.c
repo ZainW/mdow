@@ -22,6 +22,8 @@ typedef struct {
     // Coverage, UI_ATLAS_DIM texels square, and glyphs of their own colours, UI_COLOR_ATLAS_DIM.
     const uint8_t   *atlas, *color;
     float            scale;
+    // The window's size in points: the shaders map a pixel's centre back through it and `w`/`h`.
+    float            vp_w, vp_h;
     // What's behind everything, sRGB.
     uint8_t          backing[3];
     // Pixels as BGRA (0xAARRGGBB words), 'w' to a row.
@@ -105,7 +107,7 @@ PAINT_IN float paint_clip_coverage(const ClipRect *cr, float x, float y, float a
     if (!(c[2] > 0.0f && c[3] > 0.0f && c[2] < 1e9f && c[3] < 1e9f) || !(x >= x0 && x <= x1 && y >= y0 && y <= y1)) return 0.0f;
     float tl = paint_radius(cr->radii[0]), tr = paint_radius(cr->radii[1]);
     float br = paint_radius(cr->radii[2]), bl = paint_radius(cr->radii[3]);
-    if (fmaxf(fmaxf(tl, tr), fmaxf(br, bl)) <= 0.01f) return 1.0f;
+    if (fmaxf(fmaxf(tl, tr), fmaxf(br, bl)) <= 0.01f) return (x < x1 && y < y1) ? 1.0f : 0.0f;
     float qx = fmaxf(x0 - x, x - x1), qy = fmaxf(y0 - y, y - y1);
     float d = paint_length(fmaxf(qx, 0.0f), fmaxf(qy, 0.0f)) + fminf(fmaxf(qx, qy), 0.0f);
     if (tl > 0.0f && x < x0 + tl && y < y0 + tl) d = fmaxf(d, paint_length(x - (x0 + tl), y - (y0 + tl)) - tl);
@@ -245,18 +247,45 @@ PAINT_IN void paint_run(uint32_t *row, uint32_t n, PaintInk c) {
     }
 }
 
-// The point at the centre of pixel 'i' of a row or a column: point_at in the shaders. 'inv' is a
-// pixel in points.
-PAINT_IN float paint_at(int32_t i, float inv) { return ((float)i + 0.5f) * inv; }
+// The point at the centre of pixel 'pos' on one axis: frag_pt in the shaders.
+PAINT_IN float paint_frag_axis(const Paint *p, bool xaxis, float pos) {
+    float s = fmaxf(p->scale, 1e-4f);
+    float vp = fmaxf(xaxis ? p->vp_w : p->vp_h, 1.0f);
+    float px = fmaxf((float)(xaxis ? p->w : p->h), 1.0f);
+    if (px == vp * s) return paint_div(pos, s);
+    return paint_div(pos * vp, px);
+}
 
-// The pixels whose centres are in [lo, hi] points, kept inside [*x0, *x1).
-PAINT_IN void paint_between(float lo, float hi, float scale, int32_t *x0, int32_t *x1) {
-    float a = ceilf(lo * scale - 0.5f), b = floorf(hi * scale - 0.5f) + 1.0f, inv = 1.0f / scale;
+// The pixels whose centres are in [lo, hi] points on one axis, kept inside [*lo_i, *hi_i).
+// With 'open_hi' the upper edge excludes a centre exactly on it, as the shader's plain clip does.
+PAINT_IN void paint_between(float lo, float hi, const Paint *p, bool xaxis, bool open_hi,
+                            int32_t *lo_i, int32_t *hi_i) {
+    float s = fmaxf(p->scale, 1e-4f);
+    float vp = fmaxf(xaxis ? p->vp_w : p->vp_h, 1.0f);
+    float px = fmaxf((float)(xaxis ? p->w : p->h), 1.0f);
+    float scale = px == vp * s ? s : paint_div(px, vp);
+    float a = ceilf(lo * scale - 0.5f), b = floorf(hi * scale - 0.5f) + 1.0f;
     // A centre that's on the edge, or as good as, is where the shaders find it.
-    if ((a - 0.5f) * inv >= lo) a -= 1.0f;
-    else if ((a + 0.5f) * inv < lo) a += 1.0f;
-    if ((b + 0.5f) * inv <= hi) b += 1.0f;
-    else if ((b - 0.5f) * inv > hi) b -= 1.0f;
+    if (paint_frag_axis(p, xaxis, a - 0.5f) >= lo) a -= 1.0f;
+    else if (paint_frag_axis(p, xaxis, a + 0.5f) < lo) a += 1.0f;
+    if (open_hi) {
+        if (paint_frag_axis(p, xaxis, b - 0.5f) >= hi) b -= 1.0f;
+        else if (paint_frag_axis(p, xaxis, b + 0.5f) < hi) b += 1.0f;
+    } else {
+        if (paint_frag_axis(p, xaxis, b + 0.5f) <= hi) b += 1.0f;
+        else if (paint_frag_axis(p, xaxis, b - 0.5f) > hi) b -= 1.0f;
+    }
+    if (a > (float)*lo_i) *lo_i = a < (float)*hi_i ? (int32_t)a : *hi_i;
+    if (b < (float)*hi_i) *hi_i = b > (float)*lo_i ? (int32_t)b : *lo_i;
+}
+
+// The same for pixel coordinates, already in the shader's pixel space.
+PAINT_IN void paint_between_px(float lo, float hi, int32_t *x0, int32_t *x1) {
+    float a = ceilf(lo - 0.5f), b = floorf(hi - 0.5f) + 1.0f;
+    if (a - 0.5f >= lo) a -= 1.0f;
+    else if (a + 0.5f < lo) a += 1.0f;
+    if (b + 0.5f <= hi) b += 1.0f;
+    else if (b - 0.5f > hi) b -= 1.0f;
     if (a > (float)*x0) *x0 = a < (float)*x1 ? (int32_t)a : *x1;
     if (b < (float)*x1) *x1 = b > (float)*x0 ? (int32_t)b : *x0;
 }
@@ -271,11 +300,13 @@ PAINT_IN bool paint_clip_none(const ClipRect *c) {
 
 PAINT_IN void paint_quad(const PaintBand *b, const QuadInst *qi) {
     const Paint *p = b->p;
-    float scale = p->scale, inv = 1.0f / scale;
+    float scale = p->scale;
+    float ppx = paint_div((float)p->w, fmaxf(p->vp_w, 1.0f));
+    float ppy = paint_div((float)p->h, fmaxf(p->vp_h, 1.0f));
     PaintInk sh = paint_ink(qi->shadow), edge4 = paint_ink(qi->border);
     // `steady`: what's lost from points to pixels and back.
-    float bx0 = nearbyintf(qi->rect[0] * scale * 64.0f) / 64.0f, by0 = nearbyintf(qi->rect[1] * scale * 64.0f) / 64.0f;
-    float bx1 = nearbyintf((qi->rect[0] + qi->rect[2]) * scale * 64.0f) / 64.0f, by1 = nearbyintf((qi->rect[1] + qi->rect[3]) * scale * 64.0f) / 64.0f;
+    float bx0 = nearbyintf(qi->rect[0] * ppx * 64.0f) / 64.0f, by0 = nearbyintf(qi->rect[1] * ppy * 64.0f) / 64.0f;
+    float bx1 = nearbyintf((qi->rect[0] + qi->rect[2]) * ppx * 64.0f) / 64.0f, by1 = nearbyintf((qi->rect[1] + qi->rect[3]) * ppy * 64.0f) / 64.0f;
     PaintQuad q = {
         .fill = paint_shown(paint_ink(qi->fill)), .ink = paint_shown(paint_ink(qi->second_ink)),
         .cx = (bx0 + bx1) * 0.5f, .cy = (by0 + by1) * 0.5f, .hx = (bx1 - bx0) * 0.5f, .hy = (by1 - by0) * 0.5f,
@@ -305,7 +336,7 @@ PAINT_IN void paint_quad(const PaintBand *b, const QuadInst *qi) {
     int32_t x0 = 0, x1 = (int32_t)p->w, y0 = (int32_t)b->y0, y1 = (int32_t)b->y1;
     float left = qi->rect[0] - pad, top = qi->rect[1] - pad;
     float right = qi->rect[0] + qi->rect[2] + pad, bottom = qi->rect[1] + qi->rect[3] + pad;
-    paint_between(top, bottom, scale, &y0, &y1);
+    paint_between(top, bottom, p, false, false, &y0, &y1);
     ClipRect own = { .rect = qi->clip };
     const ClipRect *clip = &own;
     if ((qi->flags & UI_FLAG_CLIP_INDEX) != 0u) {
@@ -316,10 +347,10 @@ PAINT_IN void paint_quad(const PaintBand *b, const QuadInst *qi) {
     bool clipped = !paint_clip_none(clip), plain = paint_clip_plain(clip);
     if (clipped) {
         if (!(clip->rect[2] > 0.0f && clip->rect[3] > 0.0f)) return;
-        paint_between(clip->rect[1], clip->rect[1] + clip->rect[3], scale, &y0, &y1);
-        paint_between(clip->rect[0], clip->rect[0] + clip->rect[2], scale, &x0, &x1);
+        paint_between(clip->rect[1], clip->rect[1] + clip->rect[3], p, false, plain, &y0, &y1);
+        paint_between(clip->rect[0], clip->rect[0] + clip->rect[2], p, true, plain, &x0, &x1);
     }
-    paint_between(left, right, scale, &x0, &x1);
+    paint_between(left, right, p, true, false, &x0, &x1);
     if (x0 >= x1 || y0 >= y1) return;
 
     // How far from the clip's sides its corners reach.
@@ -333,7 +364,7 @@ PAINT_IN void paint_quad(const PaintBand *b, const QuadInst *qi) {
 
     for (int32_t y = y0; y < y1; y++) {
         uint32_t *row = p->px + (size_t)y * p->w;
-        float cy = paint_at(y, inv);
+        float cy = paint_frag_axis(p, false, (float)y + 0.5f);
         float mid_y = (float)y + 0.5f, in_y = q.hy - fabsf(mid_y - q.cy);
         // Where the row is one colour.
         int32_t c0 = x0, c1 = x1;
@@ -341,22 +372,23 @@ PAINT_IN void paint_quad(const PaintBand *b, const QuadInst *qi) {
         bool draws = fills;
         if (even && in_y >= edge) {
             float in_x = fmaxf(edge, in_y < max_rad + 1.0f ? max_rad + 1.0f : 0.0f);
-            paint_between(q.cx - q.hx + in_x, q.cx + q.hx - in_x, 1.0f, &c0, &c1);
+            paint_between_px(q.cx - q.hx + in_x, q.cx + q.hx - in_x, &c0, &c1);
         } else if (!q.shadowed) {
             // Along the top and bottom, between the corners, only the row matters.
             float in_x = fmaxf(edge, max_rad + 1.0f);
-            paint_between(q.cx - q.hx + in_x, q.cx + q.hx - in_x, 1.0f, &c0, &c1);
+            paint_between_px(q.cx - q.hx + in_x, q.cx + q.hx - in_x, &c0, &c1);
             if (c0 < c1) draws = paint_quad_at(&q, (float)c0 + 0.5f, mid_y, 1.0f, &mid);
         } else {
             c1 = c0;
         }
         if (!plain) {
             float in_clip = fminf(cy - clip->rect[1], clip->rect[1] + clip->rect[3] - cy);
-            if (in_clip < 1.5f * inv) {
+            float inv_s = 1.0f / fmaxf(scale, 1e-4f);
+            if (in_clip < 1.5f * inv_s) {
                 c1 = c0;
             } else {
-                float in_x = fmaxf(1.5f * inv, in_clip < clip_r + inv ? clip_r + inv : 0.0f);
-                paint_between(clip->rect[0] + in_x, clip->rect[0] + clip->rect[2] - in_x, scale, &c0, &c1);
+                float in_x = fmaxf(1.5f * inv_s, in_clip < clip_r + inv_s ? clip_r + inv_s : 0.0f);
+                paint_between(clip->rect[0] + in_x, clip->rect[0] + clip->rect[2] - in_x, p, true, false, &c0, &c1);
             }
         }
         if (c0 >= c1) c0 = c1 = x1;
@@ -366,7 +398,7 @@ PAINT_IN void paint_quad(const PaintBand *b, const QuadInst *qi) {
                 x = c1;
                 if (x >= x1) break;
             }
-            float cx = paint_at(x, inv);
+            float cx = paint_frag_axis(p, true, (float)x + 0.5f);
             float cov = plain ? 1.0f : paint_clip_coverage(clip, cx, cy, aa);
             if (cov <= 0.0005f) continue;
             PaintInk c;
@@ -439,15 +471,16 @@ PAINT_IN void paint_glyph(const PaintBand *b, const GlyphInst *g, PaintTone *ton
     int32_t x0 = gx > 0 ? gx : 0, x1 = gx + w < (int32_t)p->w ? gx + w : (int32_t)p->w;
     int32_t y0 = gy > (int32_t)b->y0 ? gy : (int32_t)b->y0, y1 = gy + h < (int32_t)b->y1 ? gy + h : (int32_t)b->y1;
     if (x0 >= x1 || y0 >= y1) return;
-    float inv = 1.0f / fmaxf(p->scale, 1e-4f), aa = 0.5f / fmaxf(p->scale, 1.0f);
+    float aa = 0.5f / fmaxf(p->scale, 1.0f);
     uint32_t slot = g->clip_ix & 0xFFFFu, feather = (g->clip_ix >> 16u) & 0x3FFFu;
     const ClipRect *clip = slot < p->clip_n ? &p->clips[slot] : NULL;
     bool soft = false;
     if (clip) {
         if (!paint_clip_none(clip)) {
             if (!(clip->rect[2] > 0.0f && clip->rect[3] > 0.0f && clip->rect[2] < 1e9f && clip->rect[3] < 1e9f)) return;
-            paint_between(clip->rect[0], clip->rect[0] + clip->rect[2], p->scale, &x0, &x1);
-            paint_between(clip->rect[1], clip->rect[1] + clip->rect[3], p->scale, &y0, &y1);
+            bool plain = paint_clip_plain(clip);
+            paint_between(clip->rect[0], clip->rect[0] + clip->rect[2], p, true, plain, &x0, &x1);
+            paint_between(clip->rect[1], clip->rect[1] + clip->rect[3], p, false, plain, &y0, &y1);
             if (x0 >= x1 || y0 >= y1) return;
         }
         soft = feather != 0u || !paint_clip_plain(clip);
@@ -458,7 +491,7 @@ PAINT_IN void paint_glyph(const PaintBand *b, const GlyphInst *g, PaintTone *ton
     for (int32_t y = y0; y < y1; y++) {
         uint32_t *row = p->px + (size_t)y * p->w;
         if (soft || moves || own) {
-            float cy = paint_at(y, inv);
+            float cy = paint_frag_axis(p, false, (float)y + 0.5f);
             for (int32_t x = x0; x < x1; x++) {
                 int32_t i = x - gx, j = y - gy;
                 float c = 0.0f;
@@ -477,7 +510,7 @@ PAINT_IN void paint_glyph(const PaintBand *b, const GlyphInst *g, PaintTone *ton
                 }
                 float cc = 1.0f;
                 if (soft) {
-                    cc = paint_clip_coverage(clip, paint_at(x, inv), cy, aa);
+                    cc = paint_clip_coverage(clip, paint_frag_axis(p, true, (float)x + 0.5f), cy, aa);
                     if (cc <= 0.0005f) continue;
                     if (feather != 0u) {
                         float edge = fminf(cy - clip->rect[1], clip->rect[1] + clip->rect[3] - cy);

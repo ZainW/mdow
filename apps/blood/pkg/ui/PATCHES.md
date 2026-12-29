@@ -1,6 +1,6 @@
 # Patches to the vendored toolkit
 
-`pkg/ui` is vendored from v0.0.25 (`427981f4d5a53da52eaa1f70b75170bd23c2de46`), plus the
+`pkg/ui` is vendored from v0.0.26 (`5e39bf1df33b6f948a10ad29dc8060682bf0233d`), plus the
 changes below. Each is here because Mdow can't be drawn or run without it. An update of the
 vendored copy has to carry these diffs over.
 
@@ -10,7 +10,14 @@ Linux host (`linux/`), its heading names the files; none changes the ABI structs
 Windows hosts, whose new calls answer that they can't. "The tests", at the end, says what the
 suite's verdict is.
 
-Dropped in this update because upstream v0.0.25 provides them: right and middle buttons, pointer
+Upstream v0.0.26's changes since v0.0.25 (InputMask and secondary-click routing, line-height pitch
+and untrimmed clipping in the shapers, target_px projection, Wayland clipboard/keymap/IME fixes and
+the shared host plumbing) are taken in the vendored copy; the bullets below are the local changes
+that remain. Its Compose-aligned settle thresholds are left out: `eps_of` keeps 0.001 for fractions
+and 0.01 for lengths so fades and slides still end when Rune's do (the motion plays match the 0.0.25
+results).
+
+Dropped in the v0.0.25 update because upstream v0.0.25 provided them: right and middle buttons, pointer
 and wheel modifiers, `wp_cursor_shape_v1`/X11 cursor shapes, and the `smoke_linux.c` PNG pixel-free
 order.
 
@@ -29,7 +36,8 @@ order.
 - `view.blood`, `step.blood`, `slab/memo.blood`: hover queries record their result so a hover change
   rebuilds only when `hovered`, `is_hovered` or `hover_within` would answer differently. Fast
   hover-only Paint also handles `inherit_hover`, `hover_opacity` and `pressed_opacity` through
-  `sync_hover_effects`. Tests cover unrelated hover moves staying Paint and inherited hover styles.
+  `sync_hover_effects` and `project`, keeping the cheap `sync_hover_state` path when no state opacity
+  is present. Tests cover unrelated hover moves staying Paint and inherited hover styles.
 - `view.blood`, `slab/memo.blood`, `scope_tests.blood`: `View.scope_memo` keeps a child `MemoBook` in a
   `std.hot` box across frames (`scope_memo_new`/`advance`/`drop`, `MemoBook.new`), so `View.begin_memo`
   and memoised rows replay inside app scopes; `View.scope` still marks child memos uncached. A test covers
@@ -41,8 +49,18 @@ order.
 - `slab/slab.blood`, `gpu/abi.blood`: `ui.Style` and `ui.Color` hash through fixed-lane mixes over exact
   canonical float bits (four multiply lanes for `Style`, two packed words for `Color`) instead of derived
   serial FNV chains. Equality stays exact; the intern tables hold the same values.
-- `routing/authority.blood`: membership tagging takes node roles from the draggable and input-handler flags
-  already stored in `mark_paths` rather than binary-searching `Decl.marks` for every node.
+- `routing/authority.blood`, `authority/contract.blood`, `routing/routes.blood`, `routing/ephemera.blood`,
+  `step.blood`: membership tagging takes node roles (draggable, input-handler, field, right-click) from the
+  flags already stored in `mark_paths` rather than binary-searching `Decl.marks` for every node; `Owner.same`
+  inlines the two-word identity comparison through hot routing and input paths, and `members_fingerprint`
+  folds `input_mask` into the existing hash word instead of adding a mix per member.
+- `routing/projection.blood`: `commit` keeps `shown.exit_transition` sparse until a fade needs it (the
+  iterator and `Shown.exit_transition_at` treat missing entries as `.Inherit`, and `slab/motion.blood`
+  pads before writing ghost entries); `project_frame` reads each node's sorted mark group once per frame
+  instead of binary-searching marks per node and per hit.
+- `canvas.blood`: `in_clip` checks all eight float lanes with one SIMD range compare and skips the bounds
+  walk for finite, non-overflowing unclipped strokes; `Pt.new`, `Pt.mid` and `Pt.dist` are marked inline
+  so tiny geometry helpers stay folded into canvas callers.
 - `routing/projection.blood`, `slab/motion.blood`, `motion/style.blood`: projection reads each active
   motion property and style-surface id once per frame instead of probing every node for every lane, and
   `Tracks.style_change` skips lane probes for nodes with no track (`Tracks.has_any`). Restoring morphs
@@ -152,8 +170,10 @@ maths make a line taller.
 ### Emoji in colour (`shaders.wgsl.inc`, `wgpu_linux.c`, `text_linux.c`)
 
 Colour glyphs drew as nothing. Bitmap colour fonts (Noto Color Emoji) now go to an atlas of their
-own, 1,024 texels square (binding 9; a glyph instance of polarity 3 samples it). It is emptied and
-filled again when full. Fonts whose colour is in outlines (COLR) still draw their plain outline.
+own, 1,024 texels square (binding 9; a glyph instance of polarity 3 samples it). Binding 10 is the
+active target's pixel size (`target_px`), shared by the vertex and fragment stages (the Mac's
+`proj_px`/`target_px` at vertex/fragment buffer 4). The colour atlas is emptied and filled again
+when full. Fonts whose colour is in outlines (COLR) still draw their plain outline.
 
 ### A letter's place inside an Arabic word (`field/offsets.blood`)
 
@@ -419,10 +439,12 @@ Getting a Vulkan card ready takes 40 to 100 ms, and all of it came before the fi
   Without any Vulkan driver `wgpuInstanceCreateSurface` ends the program, so that's looked at first.
 - `blood_ui_paint_apart` is for tests: how far the painter is from the card in a headless window's last
   frame. Mdow's `app/painter_tests.blood` asks it of every scene.
-- `shaders.wgsl.inc`: a pixel's point comes from its own position, not from a varying, and by the
-  scale's inverse as the processor works it out (`Uniforms.inv_scale`): each card rounds both its own
-  way, and a pixel on an edge would be in on one and out on another. A letter's full coverage is
-  exactly full.
+- `shaders.wgsl.inc`: a pixel's point comes from its own position, not from a varying, and through
+  the active target's pixel size when that differs from `viewport_pt * scale` (`frag_pt`): each card
+  rounds both its own way, and a pixel on an edge would be in on one and out on another. The
+  processor maps pixels the same way (`paint_frag_axis`) and `plain_quad` scales its box by the
+  target's pixels per point, so both agree at fractional scales. A letter's full coverage is exactly
+  full.
 - X11 windows wait for the card as before.
 - The glyph atlas is neither emptied nor uploaded before it holds a glyph: `ui_text_create` and the
   first `ui_text_set_scale` each wrote 4 MB of zeros.
@@ -589,14 +611,24 @@ and says so where it was changed:
 | `s_tier_layout_tests`, "P0-2 theme-bold" | **Test.** It expects twelve bold Ws to be wider than twelve regular ones. In Arial, and so in the Liberation Sans a Linux machine answers for sans-serif, W is the same width in both. The host does use the bold face. | The test's text is "Billing title fill", wider in bold in every family. |
 | `mac_shell_tests`, "macOS shell syncs NSWindow appearance" | **Test.** It asserts `set_glass` succeeds; glass behind a window is the Mac's (`CAP_GLASS`). | The test expects `set_glass` to answer what `CAP_GLASS` says. |
 
-Other fork-shaped expectations in the v0.0.25 tests: the two Style-size pins in `overscroll_tests` and
-`scale_xy_tests` say 480 bytes (the four pins match); `window_host_tests` expects the runner's
-`vec_lift_opt` in close/prune; `linux_shell_tests` expects the horizontal wheel on X11 buttons 6/7
-and omits the absent `a11y_linux.c` probes.
+Other fork-shaped expectations in the tests: all five Style-size pins (`overscroll_tests`,
+`scale_xy_tests`, `phase0_contract_tests`, `slab_tests`, `slab_motion_tests`) say 480 bytes; `window_host_tests`
+expects the runner's `vec_lift_opt` in close/prune and looks for clip handling in `prepare_frame`;
+`linux_shell_tests` expects the horizontal wheel on X11 buttons 6/7, omits the absent `a11y_linux.c`
+probes, uses the fork's 64th-pixel sizing clamp check, and adapts the internal `text_linux.c` and
+clipboard-stub probes to the fork's face/run-cache shapes and file-drop/activation hooks; fast hover
+keeps `hover_opacity` and `pressed_opacity` on the sync-hover path. The fork's motion settle
+thresholds restore the 0.0.25 fade timings in `slab_motion_tests`.
 
 `pkg/ui/linux_shell_tests.blood` compiles the Linux host with `-Wall -Wextra -Wshadow -Werror` and
-links it with a fixed list of files; it passes (61 of 61), which is why new protocol code is
+links it with a fixed list of files; it passes, which is why new protocol code is
 included from `wayland_linux.c`.
+
+With Blood 0.0.26, `tools/test.sh ui --all-reaching` selects workspace member `ui` by
+`Package.name` rather than every file under `pkg/ui`, so the tests of the nested packages
+`ui.tokens`, `ui.doc`, `ui.authority`, `ui.handoff` and `ui.render_plan` are not picked by that
+command. They still exist and pass when run by package name (`tools/test.sh ui.tokens`, etc.);
+the 0.0.26 run picks 1,918 tests where 0.0.25 picked 1,961 (see `perf/round26.md`).
 - `pump.blood` (new): `Scene.input_with` in steps (`begin_routing`, `Router.drawn`, `begin_handling`,
   `end_handling`), so a caller's handlers may touch the outside world. The closures `input_with` takes can't.
 - `Scene.input_mods` (`step.blood`): the modifiers held with the input being routed. A plain press sends its

@@ -188,7 +188,7 @@ priv fn url_start(s: [u8], from: u64, colon: u64, reader: bool) -> Option<u64> {
         else { return .None }
     if reader {
         if st > 0 && std.text.is_ascii_alpha(s[st - 1]) { return .None }
-    } else if st > 0 && !auto_boundary(s[st - 1]) && s[st - 1] != '"' && s[st - 1] != '\'' { return .None }
+    } else if st > 0 && !auto_boundary(s[st - 1]) && s[st - 1] != '"' && s[st - 1] != '\'' && s[st - 1] != '<' { return .None }
     .Some(st)
 }
 
@@ -305,14 +305,10 @@ priv fn bare_next_from(s: [u8], from: u64, first_t: u64, reader: bool = false) -
         let t = if first { first = false; i } else { auto_probe(s, i) }
         if t == s.len { break }
         i = t + 1
+        if s[t] == '@' { continue }
         let st = t
         let host = t
         let kind = AutoKind.Www
-        if s[t] == '@' {
-            let hit = auto_email_at(s, t, from, reader)
-            if auto_is_some(hit) { return hit }
-            continue
-        }
         if s[t] == ':' {
             let .Some(start) = url_start(s, from, t, reader) else { continue }
             st = start
@@ -358,7 +354,6 @@ priv fn bare_next(s: [u8], from: u64, reader: bool = false) -> AutoHit {
 @overflow(wrap)
 priv fn bare_finish(s: [u8], head: AutoHit, reader: bool) -> AutoHit {
     let kind = auto_kind(head)
-    if kind is .Email | .Address { return head }
     let head_en = auto_end(head)
     let open: u64 = 0
     let close: u64 = 0

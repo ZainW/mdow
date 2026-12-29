@@ -122,17 +122,18 @@ priv fn Watcher.add(mut w: Watcher, dirs: [str], back: bool) needs { std.sys.Fs 
         path.push_str(dir)
         paths.push(move path)
     }
-    let numbers: Vec<i32> = []
-    std.sys.pal_watch_linux_add_watch_batch(w.ifd, paths, MASK, mut numbers)
+    let added: Vec<std.sys.LinuxWatchAdd> = []
+    std.sys.pal_watch_linux_add_watch_batch_checked(w.ifd, paths, MASK, mut added)
     for i in 0..dirs.len() {
-        if i >= numbers.len() || numbers[i] < 0 { continue }
+        if i >= added.len() || added[i].wd < 0 { continue }
+        let number = added[i].wd
         let dir = dirs[i].clone()
         // A folder that turned up in a watched one may have been filled before it was watched.
         if w.wanted.contains(dir) && (back || (data.paths.parent(dir) is .Some(up) && w.numbers.contains(up) && !dirs.any({ d => d == up }))) { w.list(dir) }
-        let names = w.folders.lookup(numbers[i]) ?? []
+        let names = w.folders.lookup(number) ?? []
         names.push(dir.clone())
-        w.folders.insert(numbers[i], names)
-        w.numbers.insert(dir, numbers[i])
+        w.folders.insert(number, names)
+        w.numbers.insert(dir, number)
     }
 }
 

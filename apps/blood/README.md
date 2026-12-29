@@ -7,18 +7,20 @@ Apple silicon, beside the Rust one: its settings are in `~/.config/mdow-blood` o
 
 ## Install
 
-You need Blood 0.0.25, a C compiler, `pkg-config`, and the development files of Wayland, xkbcommon,
+You need Blood 0.0.26, a C compiler, `pkg-config`, and the development files of Wayland, xkbcommon,
 xcb (with xcb-randr), FreeType, HarfBuzz, FriBidi and Fontconfig. It draws with Vulkan.
 
 ```sh
 tools/install.sh    # builds the release and installs it for you; --uninstall takes it away
 ```
 
-A Mac needs Blood 0.0.25 and Xcode's command line tools, and draws with Metal:
+A Mac needs Blood 0.0.26 and Xcode's command line tools, and draws with Metal:
 
 ```sh
 tools/package-mac.sh --install    # builds "Mdow (Blood).app" into ~/Applications
 ```
+
+A change to the Mac's shaders needs `sh pkg/ui/mac/build-metallib.sh`, on a Mac, and what it writes committed.
 
 The app is signed for the Mac that built it only. Another Mac refuses to open a copy that was downloaded.
 

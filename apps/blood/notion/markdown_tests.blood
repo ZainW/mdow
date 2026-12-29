@@ -90,6 +90,11 @@ test "a toggle with strikethrough leaves bare addresses alone" {
     assert title("~a~ [b](https://url.test/~me) `c@d.e`") == "<del>a</del> <a href=\"https://url.test/~me\">b</a> <code>c@d.e</code>"
     assert title("~a~ <https://url.test>") == "<del>a</del> <a href=\"https://url.test\">https://url.test</a>"
     assert title("b ~~~a~~~") == "b ~~~a~~~"
+    // However an address is spelt, it stays as it was written.
+    assert title("~a~ me&#64;url.test") == "<del>a</del> me@url.test"
+    assert title("~a~ me\\@url.test") == "<del>a</del> me@url.test"
+    assert title("~a~ [b](https://url.test/@me)") == "<del>a</del> <a href=\"https://url.test/@me\">b</a>"
+    assert title("[b](https://url.test/%EE%80%80)") == "<a href=\"https://url.test/%EE%80%80\">b</a>"
 }
 
 test "what_only_notion_shows_links_there" {
@@ -109,4 +114,9 @@ test "stray_and_broken_tags_lose_nothing_else" {
     {
         let _ = text(broken)
     }
+}
+
+test "an address in a struck title's link keeps its @" {
+    assert title("~a~ [b](https://url.test/@me)") == "<del>a</del> <a href=\"https://url.test/@me\">b</a>"
+    assert title("~a~ [b](mailto:c@url.test)") == "<del>a</del> <a href=\"mailto:c@url.test\">b</a>"
 }

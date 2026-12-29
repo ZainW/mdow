@@ -54,7 +54,7 @@ fn Tracks.feels(mut t: ui.engine.Tracks, feel: ui.Feel) {
 /// spring (`Form.Rest`) that ends after it starts, which is how `Sprung.at` knows it.
 @budget(max_heap_allocs: 0)
 fn Sprung.eased(from: f32, to: f32, secs: f32, t_ns: u64) -> ui.engine.Sprung {
-    ui.engine.Sprung { start_ns: t_ns, end_ns: ui.sat_add_u64(t_ns, (secs * NS_PER_S).to_u64())
+    ui.engine.Sprung { start_ns: t_ns, end_ns: std.u64.saturating_add(t_ns, (secs * NS_PER_S).to_u64())
         seg: motion.Segment { target: to, x0: from, v0: 0.0, form: motion.Form.Rest } }
 }
 
@@ -88,7 +88,7 @@ priv fn hovers(t: ui.engine.Tracks, l: ui.engine.Lit, t_ns: u64) -> f32 {
 }
 
 @budget(max_heap_allocs: 0)
-priv fn changes(t: ui.engine.Tracks, l: ui.engine.Lit, t_ns: u64) -> bool { l.held.busy(t_ns) || !l.on && t_ns < ui.sat_add_u64(l.left_ns, lift_ns(t)) }
+priv fn changes(t: ui.engine.Tracks, l: ui.engine.Lit, t_ns: u64) -> bool { l.held.busy(t_ns) || !l.on && t_ns < std.u64.saturating_add(l.left_ns, lift_ns(t)) }
 
 /// Whether a control is still on its way to another look at `t_ns`.
 @budget(max_heap_allocs: 0)
@@ -102,7 +102,7 @@ fn Tracks.lifting(t: ui.engine.Tracks, t_ns: u64) -> bool {
 fn Tracks.lights_from(mut t: ui.engine.Tracks, now_ns: u64) {
     for l in mut t.lights {
         if !l.on && l.left_ns == 0u64 { l.left_ns = now_ns }
-        if l.held.start_ns == 0u64 && l.held.end_ns > 0u64 { l.held.start_ns = now_ns; l.held.end_ns = ui.sat_add_u64(l.held.end_ns, now_ns) }
+        if l.held.start_ns == 0u64 && l.held.end_ns > 0u64 { l.held.start_ns = now_ns; l.held.end_ns = std.u64.saturating_add(l.held.end_ns, now_ns) }
     }
 }
 
@@ -118,7 +118,7 @@ fn Tracks.unlit(t: ui.engine.Tracks, id: ui.Id, shown: ui.Style) -> ui.Style {
 @budget(max_heap_allocs: 0)
 fn Tracks.lift_frame(mut t: ui.engine.Tracks, t_ns: u64) {
     let last = lift_ns(t)
-    t.lights.retain { l => l.drawn && (l.on || l.held.busy(t_ns) || t_ns < ui.sat_add_u64(l.left_ns, last)) }
+    t.lights.retain { l => l.drawn && (l.on || l.held.busy(t_ns) || t_ns < std.u64.saturating_add(l.left_ns, last)) }
     for l in mut t.lights { l.drawn = false }
 }
 

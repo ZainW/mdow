@@ -112,7 +112,7 @@ priv fn member_index(r: Registry, key: u64) -> Option<u32> {
 
 priv fn owner_index(r: Registry, owner: Owner) -> Option<u32> {
     let i = member_index(r, owner.key)?
-    if r.members[i.to_u64()].target.owner == owner { .Some(i) } else { .None }
+    if r.members[i.to_u64()].target.owner.same(owner) { .Some(i) } else { .None }
 }
 
 /// Called only with an empty free list: every slot is live. The reserved

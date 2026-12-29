@@ -91,7 +91,7 @@ priv fn math_end(s: [u8], from: u64, width: u64) -> u64 {
 }
 
 pub fn unescape(s: [u8]) -> str {
-    let out = Out.new(s.len())
+    let out = Vec.with_capacity<u8>(s.len())
     inl_unescape_into(mut out, s, 0, s.len())
-    Out.finish(move out)
+    out.into_str_lossy()
 }

@@ -4,5 +4,6 @@ Package {
     name: "svg"
     deps: [Dep { name: "color", source: .Blood }, Dep { name: "image", source: .Blood }, Dep { name: "xml", source: .Blood }]
     src: "."
+    test_deps: [Dep { name: "verify", source: .Blood }]
     caps: []
 }
