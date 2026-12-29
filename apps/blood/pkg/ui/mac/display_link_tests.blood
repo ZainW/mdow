@@ -142,7 +142,7 @@ test "macOS shell_display_link_ns bounds, CACurrentMediaTime clock domain, and E
         let built = run([
             "xcrun", "clang", "-std=c23", "-fobjc-arc", "-Wall", "-Wextra", "-Werror",
             "-Wno-nullability-completeness", "-I.", "-Ipkg/ui", "-Ipkg/ui/mac",
-            mpath, "pkg/ui/mac/metal_mac.m", "pkg/ui/mac/a11y_mac.m", "pkg/ui/mac/desk_mac.m", "pkg/ui/mac/web_mac.m",
+            mpath, "pkg/ui/mac/metal_mac.m", "pkg/ui/mac/a11y_mac.m", "pkg/ui/mac/desk_mac.m", "pkg/ui/mac/web_mac.m", "-licucore",
             "-framework", "Cocoa", "-framework", "Metal", "-framework", "QuartzCore",
             "-framework", "CoreText", "-framework", "ImageIO", "-framework", "UniformTypeIdentifiers",
             "-framework", "Carbon", "-framework", "CoreVideo", "-framework", "IOSurface", "-framework", "CoreServices",

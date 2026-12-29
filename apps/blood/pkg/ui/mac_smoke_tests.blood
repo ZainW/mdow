@@ -71,7 +71,7 @@ test "the headless Mac host renders fonts, an uploaded image and moving strokes,
         let png: str = td.join("smoke.png")?
         let built = run([
             "xcrun", "clang", "-std=c23", "-Wall", "-Wextra", "-Werror", "-fobjc-arc", "-DUI_METAL_TEST",
-            "pkg/ui/mac/smoke_mac.m", "pkg/ui/mac/shell_mac.m", "pkg/ui/mac/metal_mac.m", "pkg/ui/mac/a11y_mac.m",
+            "pkg/ui/mac/smoke_mac.m", "pkg/ui/mac/shell_mac.m", "pkg/ui/mac/desk_mac.m", "pkg/ui/mac/web_mac.m", "-licucore", "-framework", "CoreServices", "pkg/ui/mac/metal_mac.m", "pkg/ui/mac/a11y_mac.m",
             "-framework", "Cocoa", "-framework", "Metal", "-framework", "QuartzCore", "-framework", "CoreText",
             "-framework", "ImageIO", "-framework", "UniformTypeIdentifiers", "-framework", "Carbon",
             "-framework", "CoreVideo", "-framework", "IOSurface", "-o", bin.clone(),
@@ -164,7 +164,7 @@ test "macOS Metal drops clip-needing text runs and clipped icons when MAX_CLIPS 
         let built = run([
             "xcrun", "clang", "-std=c23", "-Wall", "-Wextra", "-Werror", "-fobjc-arc",
             "-I.", "-Ipkg/ui", "-Ipkg/ui/mac",
-            mpath, "pkg/ui/mac/shell_mac.m", "pkg/ui/mac/metal_mac.m", "pkg/ui/mac/a11y_mac.m",
+            mpath, "pkg/ui/mac/shell_mac.m", "pkg/ui/mac/desk_mac.m", "pkg/ui/mac/web_mac.m", "-licucore", "-framework", "CoreServices", "pkg/ui/mac/metal_mac.m", "pkg/ui/mac/a11y_mac.m",
             "-framework", "Cocoa", "-framework", "Metal", "-framework", "QuartzCore", "-framework", "CoreText",
             "-framework", "ImageIO", "-framework", "UniformTypeIdentifiers", "-framework", "Carbon",
             "-framework", "CoreVideo", "-framework", "IOSurface", "-o", bpath.clone(),
@@ -186,7 +186,7 @@ test "macOS Metal centers RUN_TRIM_CAP text on cap height within 1 px and caps e
         let built = run([
             "xcrun", "clang", "-std=c23", "-Wall", "-Wextra", "-Werror", "-fobjc-arc",
             "-I.", "-Ipkg/ui", "-Ipkg/ui/mac",
-            mpath, "pkg/ui/mac/shell_mac.m", "pkg/ui/mac/metal_mac.m", "pkg/ui/mac/a11y_mac.m",
+            mpath, "pkg/ui/mac/shell_mac.m", "pkg/ui/mac/desk_mac.m", "pkg/ui/mac/web_mac.m", "-licucore", "-framework", "CoreServices", "pkg/ui/mac/metal_mac.m", "pkg/ui/mac/a11y_mac.m",
             "-framework", "Cocoa", "-framework", "Metal", "-framework", "QuartzCore", "-framework", "CoreText",
             "-framework", "ImageIO", "-framework", "UniformTypeIdentifiers", "-framework", "Carbon",
             "-framework", "CoreVideo", "-framework", "IOSurface", "-o", bpath.clone(),
@@ -209,7 +209,7 @@ test "macOS Metal interleaves overlay quads and images by ascending draw band ac
         let built = run([
             "xcrun", "clang", "-std=c23", "-Wall", "-Wextra", "-Werror", "-fobjc-arc",
             "-I.", "-Ipkg/ui", "-Ipkg/ui/mac",
-            mpath, "pkg/ui/mac/shell_mac.m", "pkg/ui/mac/metal_mac.m", "pkg/ui/mac/a11y_mac.m",
+            mpath, "pkg/ui/mac/shell_mac.m", "pkg/ui/mac/desk_mac.m", "pkg/ui/mac/web_mac.m", "-licucore", "-framework", "CoreServices", "pkg/ui/mac/metal_mac.m", "pkg/ui/mac/a11y_mac.m",
             "-framework", "Cocoa", "-framework", "Metal", "-framework", "QuartzCore", "-framework", "CoreText",
             "-framework", "ImageIO", "-framework", "UniformTypeIdentifiers", "-framework", "Carbon",
             "-framework", "CoreVideo", "-framework", "IOSurface", "-o", bpath.clone(),
@@ -232,7 +232,7 @@ test "macOS blood_ui_field_offsets matches CTLineGetOffsetForStringIndex across 
         let built = run([
             "xcrun", "clang", "-std=c23", "-O2", "-Wall", "-Wextra", "-Werror", "-fobjc-arc",
             "-I.", "-Ipkg/ui", "-Ipkg/ui/mac",
-            mpath, "pkg/ui/mac/shell_mac.m", "pkg/ui/mac/metal_mac.m", "pkg/ui/mac/a11y_mac.m",
+            mpath, "pkg/ui/mac/shell_mac.m", "pkg/ui/mac/desk_mac.m", "pkg/ui/mac/web_mac.m", "-licucore", "-framework", "CoreServices", "pkg/ui/mac/metal_mac.m", "pkg/ui/mac/a11y_mac.m",
             "-framework", "Cocoa", "-framework", "Metal", "-framework", "QuartzCore", "-framework", "CoreText",
             "-framework", "ImageIO", "-framework", "UniformTypeIdentifiers", "-framework", "Carbon",
             "-framework", "CoreVideo", "-framework", "IOSurface", "-o", bpath.clone(),
@@ -397,7 +397,7 @@ test "macOS Metal spaces multiline text and insets untrimmed lines by Font.line_
         let built = run([
             "xcrun", "clang", "-std=c23", "-Wall", "-Wextra", "-Werror", "-fobjc-arc",
             "-DUI_METAL_TEST", "-I.", "-Ipkg/ui", "-Ipkg/ui/mac",
-            mpath, "pkg/ui/mac/shell_mac.m", "pkg/ui/mac/metal_mac.m", "pkg/ui/mac/a11y_mac.m",
+            mpath, "pkg/ui/mac/shell_mac.m", "pkg/ui/mac/desk_mac.m", "pkg/ui/mac/web_mac.m", "-licucore", "-framework", "CoreServices", "pkg/ui/mac/metal_mac.m", "pkg/ui/mac/a11y_mac.m",
             "-framework", "Cocoa", "-framework", "Metal", "-framework", "QuartzCore",
             "-framework", "CoreText", "-framework", "ImageIO",
             "-framework", "UniformTypeIdentifiers", "-framework", "Carbon",
@@ -696,7 +696,7 @@ test "macOS Metal keeps 4 distinct subpixel bins, rounds quarter-px, and project
         let built = run([
             "xcrun", "clang", "-std=c23", "-Wall", "-Wextra", "-Werror", "-fobjc-arc",
             "-DUI_METAL_TEST", "-I.", "-Ipkg/ui", "-Ipkg/ui/mac",
-            mpath, "pkg/ui/mac/shell_mac.m", "pkg/ui/mac/metal_mac.m", "pkg/ui/mac/a11y_mac.m",
+            mpath, "pkg/ui/mac/shell_mac.m", "pkg/ui/mac/desk_mac.m", "pkg/ui/mac/web_mac.m", "-licucore", "-framework", "CoreServices", "pkg/ui/mac/metal_mac.m", "pkg/ui/mac/a11y_mac.m",
             "-framework", "Cocoa", "-framework", "Metal", "-framework", "QuartzCore",
             "-framework", "CoreText", "-framework", "ImageIO",
             "-framework", "UniformTypeIdentifiers", "-framework", "Carbon",

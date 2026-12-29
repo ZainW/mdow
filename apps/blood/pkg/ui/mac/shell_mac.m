@@ -3169,9 +3169,6 @@ static uint32_t translate_mods(NSEventModifierFlags flags) {
     return m;
 }
 
-// A press's button in bits 16 and 17: 0 left, 1 right, 2 middle. The toolkit knows no others.
-static uint32_t other_button(NSInteger number) { return number == 2 ? 2u : UINT32_MAX; }
-
 static uint32_t encode_scroll_phase(NSEventPhase phase) {
     if (phase == NSEventPhaseNone)      return UI_WHEEL_PHASE_NONE;
     if (phase & NSEventPhaseCancelled)  return UI_WHEEL_PHASE_CANCELLED;
