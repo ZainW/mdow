@@ -79,17 +79,18 @@ pub fn Watcher.set(mut w: Watcher, move files: Set<str>, move dirs: Set<str>) ne
         path.push_str(dir)
         paths.push(move path)
     }
-    let numbers: Vec<i32> = []
-    if !fresh.is_empty() { std.sys.pal_watch_linux_add_watch_batch(w.ifd, paths, MASK, mut numbers) }
+    let added: Vec<std.sys.LinuxWatchAdd> = []
+    if !fresh.is_empty() { std.sys.pal_watch_linux_add_watch_batch_checked(w.ifd, paths, MASK, mut added) }
     for i in 0..fresh.len() {
-        if i >= numbers.len() || numbers[i] < 0 { continue }
+        if i >= added.len() || added[i].wd < 0 { continue }
+        let number = added[i].wd
         let dir = fresh[i].clone()
         // A folder that turned up in a watched one may have been filled before it was watched.
         if data.paths.parent(dir) is .Some(up) && w.numbers.contains(up) && !fresh.contains(up) { w.list(dir) }
-        let names = w.folders.lookup(numbers[i]) ?? []
+        let names = w.folders.lookup(number) ?? []
         names.push(dir.clone())
-        w.folders.insert(numbers[i], names)
-        w.numbers.insert(dir, numbers[i])
+        w.folders.insert(number, names)
+        w.numbers.insert(dir, number)
     }
     // Last, so that a folder also known by a new name keeps its watch.
     for dir in gone { w.forget(dir) }
