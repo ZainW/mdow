@@ -7,6 +7,7 @@ use crate::files;
 use crate::icons;
 use crate::notion::{self, Status, library::Entry};
 use crate::platform::SHOW_IN_FILES;
+use crate::recents::{self, Kind};
 use crate::theme::{self, Palette};
 use rune::{El, Icon, Key, KeyEvent, Tx, col, el, icon, row, text};
 use rune_kit::ScrollBar;
@@ -204,7 +205,9 @@ pub fn items<'a>(s: &'a App, query: &str) -> Vec<Item> {
         if let Some(scan) = s.tab().scan.as_ref() {
             tree_files(&scan.tree, &mut paths);
         }
-        paths.extend(s.prefs.recents.iter().filter(|p| p.is_file()).map(PathBuf::as_path));
+        let looked = s.quick_open.as_ref().map_or_else(recents::known, |q| q.recents.clone());
+        let recents = s.prefs.recents.iter().map(PathBuf::as_path);
+        paths.extend(recents.filter(|p| looked.kind(p) == Kind::File));
     }
     let known = |path: &Path| titles?.get(&notion::page_id(path)?);
     for (i, path) in paths.into_iter().enumerate() {

@@ -3,6 +3,7 @@
 use crate::app::{App, Cmd};
 use crate::files;
 use crate::icons;
+use crate::recents::{self, Kind};
 use crate::theme::{self, Palette};
 use rune::{El, Tx, col, icon, row, text};
 
@@ -39,7 +40,9 @@ fn action(
 pub fn view(s: &App, p: &Palette, height: f32) -> El {
     let k = p.kit();
     let mut recent = col().w_full().max_w(452.0).gap(6.0);
-    let items: Vec<_> = s.prefs.recents.iter().filter(|p| p.exists()).take(6).cloned().collect();
+    let known = recents::known();
+    let items = s.prefs.recents.iter().map(|p| (p.clone(), known.kind(p)));
+    let items: Vec<_> = items.filter(|(_, kind)| *kind != Kind::Gone).take(6).collect();
     let listed = !items.is_empty();
     if listed {
         recent = recent.child(
@@ -49,8 +52,8 @@ pub fn view(s: &App, p: &Palette, height: f32) -> El {
                 .pb(2.0),
         );
         let mut grid = row().w_full().flex_wrap().gap(8.0);
-        for (i, path) in items.into_iter().enumerate() {
-            let glyph = files::glyph(&path);
+        for (i, (path, kind)) in items.into_iter().enumerate() {
+            let glyph = files::glyph(&path, kind);
             let name = files::display_name(&path);
             let detail = files::display_dir(&path);
             grid = grid.child(
