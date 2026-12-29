@@ -147,7 +147,9 @@ impl Watcher {
                     continue;
                 }
                 for path in &forced {
-                    if watched.remove(path).is_some() {
+                    // On Windows a new watch takes the old one's place once it's running, so a
+                    // folder that's still there is never without one.
+                    if watched.remove(path).is_some() && !(cfg!(windows) && path.is_dir()) {
                         let _ = w.unwatch(path);
                     }
                 }
@@ -265,7 +267,7 @@ mod tests {
         false
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     #[test]
     fn several_missing_folders_come_back_and_are_watched_again() {
         let dir = crate::tests::TempDir::new("watch-recreate");
@@ -279,7 +281,7 @@ mod tests {
         let installed = (0..100).any(|i| {
             std::fs::write(&file, format!("probe {i}")).unwrap();
             std::thread::sleep(std::time::Duration::from_millis(50));
-            !w.changes().is_empty()
+            w.changes().contains(&file)
         });
         assert!(installed);
         std::fs::remove_dir_all(dir.join("a")).unwrap();
