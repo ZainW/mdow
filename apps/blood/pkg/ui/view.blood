@@ -1653,6 +1653,11 @@ priv fn scope_restore_abort<Msg, Child>(
 ///
 /// An outer `View.col_rev` or `View.row_rev` wrapping `View.scope` caches across frames unless
 /// `body` edits an earlier node or invokes an editor or inner memo. Inner `View.begin_memo`,
+/// `View.col_rev`, and `View.row_rev` calls inside `View.scope` run uncached.
+///
+/// Messages emitted in `body` (buttons, key bindings, and any matched field-edit, drag, or input reply) are
+/// mapped through `wrap` in order. Pass a named wrapper `fn` or a typed closure for `wrap`
+/// so `Child` is fixed before `body` is checked (e.g. `|move m: ChildMsg| -> Msg { .Child(move m) }`).
 @inline
 pub fn View.scope<Msg, Child>(
     mut v: ui.View<Msg>,

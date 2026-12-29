@@ -124,7 +124,10 @@ pub fn Desk.close(mut d: Desk, id: u64) needs { std.sys.Fs } {
     d.windows[i].watcher.close()
     d.shared.windows.unregister(id)
     // The main window's state stays to be read as the app ends.
-    if id != mdow.windows.MAIN { let _ = try d.windows.remove(i) }
+    if id != mdow.windows.MAIN {
+        d.windows[i].forget_memos()
+        let _ = try d.windows.remove(i)
+    }
 }
 
 /// Ends what every window has running, before the program does.

@@ -948,6 +948,12 @@ pub fn App.save_session(mut s: App, mut g: Shared) needs { std.sys.Fs } {
     s.prefs = g.prefs.update { mut p => p.session = [session.clone()] }
 }
 
+/// Frees what this window kept of its frames, once it won't draw again.
+fn App.forget_memos(mut s: App) {
+    ui.scope_memo_drop<mdow.Msg>(std.mem.replace(mut s.window_memo, 0u64))
+    ui.scope_memo_drop<reader.Msg>(std.mem.replace(mut s.doc_memo, 0u64))
+}
+
 /// Back to one empty tab, as a closed window comes back.
 pub fn App.reset(mut s: App) {
     s.tabs = []

@@ -14,6 +14,20 @@ test "a closed window's last job still reaches the companion's service" {
     }
 }
 
+test "a closed window frees the rows it kept between frames" {
+    provide { std.sys.Host } {
+        let d = Desk { shared: Shared.open(true, false) }
+        d.open(mdow.windows.MAIN, [])
+        d.open(7, [])
+        let .Some(i) = d.find(7) else { assert false; return }
+        let (window, page) = (d.windows[i].window_memo, d.windows[i].doc_memo)
+        assert window != 0u64 && page != 0u64
+        d.close(7)
+        assert !std.hot.try_box_drop<ui.engine.MemoBook<Msg>>(window)
+        assert !std.hot.try_box_drop<ui.engine.MemoBook<reader.Msg>>(page)
+    }
+}
+
 test "the Settings window is put away and comes back as it was" {
     provide { std.sys.Host } {
         let d = Desk { shared: Shared.open(true, false) }
