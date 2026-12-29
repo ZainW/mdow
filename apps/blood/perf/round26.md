@@ -230,9 +230,7 @@ All changes are under `apps/blood`. Changes outside `pkg/ui`, `pkg/md` and `pkg/
 
 ## Left over
 
-- `pkg/ui/mac/shaders.metallib` is still the library built from 0.0.25's shaders, and only a Mac can rebuild it. Its
-  recorded source hash says so: the app compiles the new shaders at start instead of loading it, and
-  `tools/package-mac.sh` stops until `pkg/ui/mac/build-metallib.sh` has run.
+- `pkg/ui/mac/shaders.metallib` was rebuilt from the merged shaders on GitHub's macOS 26 runner (Xcode 26.6).
 - Full `ui --all-reaching --asan` still hits the pre-existing cohort-runtime LeakSanitizer report;
   targeted Wayland sanitizer runs are clean.
 - Pre-existing lint warnings remain in untouched `app/find_tests.blood`,
