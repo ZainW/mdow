@@ -726,31 +726,27 @@ impl Notion {
 
     /// Brings the titles up to date: the ones changed since the last time, or all of them.
     fn list(self: &Arc<Self>) {
-        let waiting = {
+        let job = {
             let mut st = self.lock();
             if st.unverified {
                 if !st.waiting.list {
                     st.waiting.list = true;
                     st.revision += 1;
                 }
-                true
+                None
             } else {
-                false
+                let fresh = st.listed.is_some_and(|at| at.elapsed() < FRESH);
+                let Some(way) = st.way.clone().filter(|_| !st.listing && !fresh) else { return };
+                st.listing = true;
+                st.revision += 1;
+                let full = st.library.listed == 0 || now() - st.library.listed > RELIST;
+                // Notion rounds times to the minute, and indexes an edit a little after it's made.
+                Some((st.epoch, way, full, st.library.newest() - 120))
             }
         };
-        if waiting {
+        let Some((epoch, way, full, since)) = job else {
             self.check_resume();
             return;
-        }
-        let (epoch, way, full, since) = {
-            let mut st = self.lock();
-            let fresh = st.listed.is_some_and(|at| at.elapsed() < FRESH);
-            let Some(way) = st.way.clone().filter(|_| !st.listing && !fresh) else { return };
-            st.listing = true;
-            st.revision += 1;
-            let full = st.library.listed == 0 || now() - st.library.listed > RELIST;
-            // Notion rounds times to the minute, and indexes an edit a little after it's made.
-            (st.epoch, way, full, st.library.newest() - 120)
         };
         self.spawn(move |n| {
             let started = now();
@@ -848,6 +844,11 @@ impl Notion {
         let job = {
             let mut st = self.lock();
             let Some(way) = st.way.clone() else { return };
+            let page = st.pages.get(&id);
+            let fresh = page.and_then(|p| p.done).is_some_and(|at| at.elapsed() < FRESH);
+            if page.is_some_and(|p| p.busy) || (fresh && !anyway) {
+                return;
+            }
             if st.unverified {
                 if let Some(entry) = st.waiting.reads.iter_mut().find(|(read, _)| *read == id) {
                     entry.1 |= anyway;
@@ -858,10 +859,6 @@ impl Notion {
                 None
             } else {
                 let page = st.pages.entry(id.clone()).or_default();
-                let fresh = page.done.is_some_and(|at| at.elapsed() < FRESH);
-                if page.busy || (fresh && !anyway) {
-                    return;
-                }
                 page.busy = true;
                 page.error = None;
                 st.revision += 1;

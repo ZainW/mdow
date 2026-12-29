@@ -414,6 +414,33 @@ fn a_folder_deleted_and_made_again_still_reloads_the_document() {
     assert!(seen, "the recreated folder is watched again");
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn a_folder_swapped_for_one_without_the_document_shows_why() {
+    let dir = TempDir::new("watch-swap-empty");
+    let folder = dir.join("sub");
+    let doc = folder.join("doc.md");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::create_dir_all(dir.join("empty")).unwrap();
+    std::fs::write(&doc, "# One\n").unwrap();
+    let mut rt = runtime(Vec::new());
+    rt.state = App::new("test".into(), vec![doc]);
+    rt.state.watcher.setup(std::sync::Arc::new(|| {}));
+    let mut step = || {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        rt.update(|s, tx| {
+            let now = s.clock + 0.2;
+            s.poll(now, tx);
+        });
+        rt.state.tab().pane().doc.as_ref().is_some_and(|d| d.error.is_some())
+    };
+    // The watches are set on another thread.
+    (0..10).for_each(|_| assert!(!step()));
+    std::fs::rename(&folder, dir.join("old")).unwrap();
+    std::fs::rename(dir.join("empty"), &folder).unwrap();
+    assert!((0..100).any(|_| step()));
+}
+
 #[test]
 fn an_html_page_fills_its_pane_below_the_find_bar_and_hides_behind_a_layer() {
     let dir = fixture();

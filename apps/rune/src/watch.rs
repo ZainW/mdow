@@ -10,6 +10,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 type Watches = HashMap<PathBuf, RecursiveMode>;
 
 enum Update {
+    Stop,
     Set(Watches),
     Seen(PathBuf),
 }
@@ -62,6 +63,15 @@ pub struct Watcher {
     rx: Option<Receiver<PathBuf>>,
 }
 
+impl Drop for Watcher {
+    /// The thread has a sender of its own, for what the system reports, so it has to be told.
+    fn drop(&mut self) {
+        if let Some(wanted) = &self.wanted {
+            let _ = wanted.send(Update::Stop);
+        }
+    }
+}
+
 impl Watcher {
     pub fn setup(&mut self, waker: rune::Waker) {
         let (tx, rx) = channel();
@@ -89,6 +99,7 @@ impl Watcher {
                 let mut forced = HashSet::new();
                 for update in std::iter::once(first).chain(wanted_rx.try_iter()) {
                     match update {
+                        Update::Stop => return,
                         Update::Set(map) => (desired, look) = (map, true),
                         Update::Seen(path) => {
                             from_event = true;
@@ -314,5 +325,23 @@ mod tests {
         std::fs::write(old.join("doc.md"), "four").unwrap();
         std::thread::sleep(std::time::Duration::from_millis(300));
         assert!(w.changes().is_empty());
+    }
+
+    #[test]
+    fn watching_ends_with_the_watcher() {
+        let dir = crate::tests::TempDir::new("watch-end");
+        let held = std::sync::Arc::new(());
+        let theirs = held.clone();
+        let mut w = Watcher::default();
+        w.setup(std::sync::Arc::new(move || {
+            let _ = &theirs;
+        }));
+        w.set(HashSet::new(), [dir.to_path_buf()].into_iter().collect(), HashSet::new());
+        drop(w);
+        let ended = (0..100).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            std::sync::Arc::strong_count(&held) == 1
+        });
+        assert!(ended);
     }
 }

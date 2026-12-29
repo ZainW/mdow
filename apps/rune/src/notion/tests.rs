@@ -435,6 +435,16 @@ fn an_offline_resume_checks_the_token_once_when_online() {
     assert!(asked.iter().any(|r| r.contains("/v1/users/me")));
     assert!(!asked.iter().any(|r| r.contains("/v1/search") || r.contains("/v1/pages")));
     assert_eq!(std::fs::read(&page).unwrap(), before);
+    // The page in front asks on every change here. It's let try, and then not again at once.
+    read(PROPOSAL, false);
+    wait("failed", || matches!(reading(PROPOSAL), Reading::Failed(_)));
+    server.asked.lock().unwrap().clear();
+    (0..5).for_each(|_| read(PROPOSAL, false));
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(server.asked.lock().unwrap().is_empty());
+    read(PROPOSAL, true);
+    wait("asked again", || !server.asked.lock().unwrap().is_empty());
+    wait("failed again", || !shared().lock().checking);
 
     server.asked.lock().unwrap().clear();
     server.offline.store(false, std::sync::atomic::Ordering::SeqCst);
@@ -482,11 +492,7 @@ fn a_library_without_an_owner_resumes_in_its_workspace() {
     server.asked.lock().unwrap().clear();
     reopen(&base, &dir, credentials);
     shared().start(true);
-    wait("checked", || {
-        status() == Status::Expired
-            || server.asked.lock().unwrap().iter().any(|r| r.contains("/v1/search"))
-    });
-    assert_eq!(status(), Status::Expired);
+    wait("expired", || status() == Status::Expired);
     let asked = server.asked.lock().unwrap().clone();
     assert!(!asked.iter().any(|r| r.contains("/v1/search") || r.contains("/v1/pages")));
 }

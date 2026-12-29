@@ -1,8 +1,9 @@
 //! What Rune leaves to the app on each system: the default text editor, the Mac's recent
 //! documents list, where settings live, and how shortcuts are written.
 
-use crate::app::{App, Cmd};
-use rune::{KeyPlatform, Keybind, OpenWithRequest, Tx};
+use crate::app::Cmd;
+use rune::{KeyPlatform, Keybind, Tx};
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -20,7 +21,7 @@ pub fn home() -> PathBuf {
 
 /// Runs a helper and says whether it succeeded. One still running after [`HANDOVER`] has, and is
 /// left to it. Not for the main thread: it waits.
-fn run(program: &str, args: &[&std::ffi::OsStr]) -> bool {
+fn run(program: &str, args: &[&OsStr]) -> bool {
     let mut child = match Command::new(program)
         .args(args)
         .stdin(Stdio::null())
@@ -64,67 +65,46 @@ fn default_app(mime: &str) -> Option<String> {
     (!name.is_empty()).then_some(name)
 }
 
-/// Opens the file in the default text editor.
-pub fn open_in_editor(path: &Path, tx: &mut Tx, key: &str) {
+/// Opens the file in the default text editor, and says so in window `key` if it couldn't.
+pub fn open_in_editor(path: &Path, key: &str) {
+    let (path, key) = (path.to_path_buf(), key.to_string());
+    std::thread::spawn(move || {
+        if !try_editors(&path, run, default_app) {
+            crate::windows::send(&key, Cmd::Toast("Couldn’t open a text editor.".into()));
+        }
+    });
+}
+
+/// Tries each way to an editor until `run` says one worked.
+fn try_editors(
+    path: &Path,
+    run: impl Fn(&str, &[&OsStr]) -> bool,
+    default_app: impl Fn(&str) -> Option<String>,
+) -> bool {
+    let path = path.as_os_str();
     if MAC {
-        let _ = tx.open_with(
-            OpenWithRequest::new("/usr/bin/open", [path]).arg("-t"),
-            |app: &mut App, result, _| {
-                if result.is_err() {
-                    app.show_toast("Couldn’t open a text editor.".into());
-                }
-            },
-        );
-        return;
+        return run("/usr/bin/open", &["-t".as_ref(), path]);
     }
     if WINDOWS {
         // Windows has no default editor to ask for, and the app for .md may be Mdow itself.
         let notepad = std::env::var_os("SystemRoot")
             .map_or_else(|| "notepad.exe".into(), |root| Path::new(&root).join("notepad.exe"));
-        let program = notepad.to_string_lossy().into_owned();
-        let file = path.to_path_buf();
-        let key = key.to_string();
-        std::thread::spawn(move || {
-            if !run(&program, &[file.as_os_str()]) {
-                crate::windows::send(&key, Cmd::Toast("Couldn’t open a text editor.".into()));
-            }
-        });
-        return;
+        return run(&notepad.to_string_lossy(), &[path]);
     }
     // Omarchy knows the editor.
-    let fallback = path.to_path_buf();
-    let _ = tx.open_paths_with_then(
-        "omarchy-launch-editor",
-        [path],
-        move |app: &mut App, result, _| {
-            if result.is_err() {
-                let fallback = fallback.clone();
-                let key = app.key.clone();
-                std::thread::spawn(move || {
-                    if !open_in_desktop_editor(&fallback) {
-                        crate::windows::send(
-                            &key,
-                            Cmd::Toast("Couldn’t open a text editor.".into()),
-                        );
-                    }
-                });
-            }
-        },
-    );
-}
-
-fn open_in_desktop_editor(path: &Path) -> bool {
+    if run("omarchy-launch-editor", &[path]) {
+        return true;
+    }
     let ours = |app: &str| app.starts_with(crate::APP_ID);
     // The app for plain text is the editor. The app for markdown may well be Mdow itself, and
     // opening the file there again isn't editing it.
     let editor = default_app("text/plain").filter(|app| !ours(app));
     if let Some(app) = editor
-        && run("gtk-launch", &[app.trim_end_matches(".desktop").as_ref(), path.as_os_str()])
+        && run("gtk-launch", &[app.trim_end_matches(".desktop").as_ref(), path])
     {
         return true;
     }
-    !default_app("text/markdown").is_some_and(|app| ours(&app))
-        && run("xdg-open", &[path.as_os_str()])
+    !default_app("text/markdown").is_some_and(|app| ours(&app)) && run("xdg-open", &[path])
 }
 
 /// Whether opening the file could run it.
@@ -334,6 +314,7 @@ pub fn keeps_windows() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::App;
 
     #[test]
     fn a_window_opens_within_the_screen() {
@@ -401,11 +382,29 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_helper_that_fails_is_a_failure() {
-        use std::ffi::OsStr;
         let sh = |code: &str| run("/bin/sh", &[OsStr::new("-c"), OsStr::new(code)]);
         assert!(sh("exit 0"));
         assert!(!sh("exit 3"));
         assert!(!sh("kill -TERM $$"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_editor_that_fails_leaves_it_to_the_next() {
+        let tried = std::cell::RefCell::new(Vec::new());
+        let open = |works: &str| {
+            tried.borrow_mut().clear();
+            let run = |program: &str, _: &[&OsStr]| {
+                tried.borrow_mut().push(program.to_string());
+                program == works
+            };
+            try_editors(Path::new("/a.md"), run, |_| Some("org.gnome.TextEditor.desktop".into()))
+        };
+        assert!(open("omarchy-launch-editor"));
+        assert_eq!(*tried.borrow(), ["omarchy-launch-editor"]);
+        assert!(open("xdg-open"));
+        assert_eq!(*tried.borrow(), ["omarchy-launch-editor", "gtk-launch", "xdg-open"]);
+        assert!(!open(""));
     }
 
     #[test]

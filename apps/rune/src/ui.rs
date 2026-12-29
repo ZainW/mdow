@@ -41,7 +41,10 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     s.window_width.set(cx.window_width());
     let mut layer: Vec<El> = Vec::new();
     if let Some(kind) = s.panel {
-        let body = crate::sheets::window_view(s, kind, &p, &k, &mut layer);
+        let mut body = crate::sheets::window_view(s, kind, &p, &k, &mut layer);
+        if let Some(t) = s.toasts.front() {
+            body = body.child(toast(&t.options, &p));
+        }
         return window_root(s, body, &k, layer);
     }
 

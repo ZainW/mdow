@@ -973,7 +973,8 @@ impl App {
             .iter()
             .flat_map(|t| t.panes.iter())
             .filter_map(Pane::path)
-            .filter(|path| changes.contains(&real(path)))
+            // A folder that changed may have been swapped for one without the document.
+            .filter(|path| real(path).ancestors().any(|at| changes.iter().any(|c| c == at)))
             .map(Path::to_path_buf)
             .collect();
         for path in open {
@@ -1344,8 +1345,14 @@ impl App {
     }
 
     pub fn open_url(&mut self, url: &str, tx: &mut Tx) {
-        if tx.open_url(url).is_err() {
-            self.show_toast("Couldn’t open the link.".into());
+        const FAILED: &str = "Couldn’t open the link.";
+        let asked = tx.open_url_then(url, |s: &mut App, opened, _| {
+            if opened.is_err() {
+                s.show_toast(FAILED.into());
+            }
+        });
+        if asked.is_err() {
+            self.show_toast(FAILED.into());
         }
     }
 
@@ -1873,7 +1880,7 @@ impl App {
             }
             Cmd::OpenInEditor => {
                 if let Some(p) = self.tab().pane().path() {
-                    crate::platform::open_in_editor(p, tx, &self.key);
+                    crate::platform::open_in_editor(p, &self.key);
                 }
             }
             Cmd::CopyPath => {
