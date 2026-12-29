@@ -4,7 +4,12 @@
 use rune_fs_watch::{Event, RecursiveMode};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::time::Duration;
+
+/// How long after a folder couldn't be watched to try again, and how often.
+const RETRY: Duration = Duration::from_millis(50);
+const TRIES: u32 = 20;
 
 /// How each path is watched.
 type Watches = HashMap<PathBuf, RecursiveMode>;
@@ -102,16 +107,29 @@ impl Watcher {
             let mut watched = Watches::new();
             // A wanted folder is missing: anything that happens may be it coming back.
             let mut missing = false;
-            while let Ok(first) = wanted_rx.recv() {
-                let mut from_event = false;
-                let mut look = false;
+            // Windows refuses to watch a folder it's still deleting, which looks as if it's there
+            // until that's done, so one that was refused is tried again for a while.
+            let mut refused = false;
+            let mut tries = 0;
+            loop {
+                let first = if refused {
+                    match wanted_rx.recv_timeout(RETRY) {
+                        Ok(update) => Some(update),
+                        Err(RecvTimeoutError::Timeout) => None,
+                        Err(RecvTimeoutError::Disconnected) => return,
+                    }
+                } else {
+                    let Ok(update) = wanted_rx.recv() else { return };
+                    Some(update)
+                };
+                let (mut from_event, mut look) = (refused, refused);
                 let mut forced = HashSet::new();
-                for update in std::iter::once(first).chain(wanted_rx.try_iter()) {
+                for update in first.into_iter().chain(wanted_rx.try_iter()) {
                     match update {
                         Update::Stop => return,
-                        Update::Set(map) => (desired, look) = (map, true),
+                        Update::Set(map) => (desired, look, tries) = (map, true, 0),
                         Update::Failed => {
-                            (from_event, look) = (true, true);
+                            (from_event, look, tries) = (true, true, 0);
                             forced.extend(watched.keys().cloned());
                         }
                         Update::Seen(path) => {
@@ -167,6 +185,9 @@ impl Watcher {
                     }
                     from_event = true;
                 }
+                refused = cfg!(windows) && watched.len() < targets_for(&desired).len();
+                tries = if refused { tries + 1 } else { 0 };
+                refused &= tries < TRIES;
             }
         });
         self.wanted = Some(wanted_tx);
