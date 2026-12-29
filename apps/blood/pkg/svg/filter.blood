@@ -140,7 +140,7 @@ priv fn start_planes(mut p: Planes, layer: Canvas, left: u64, top: u64, mut ctx:
     let .Some(alpha) = new_plane(p, mut ctx) else { return false }
     let i: u64 = 0
     while i < alpha.pixels.len() {
-        put_px_buf(mut alpha.pixels, i, std.bytes.load_u32_le(p.held[SOURCE].pixels, i) & 0xFF00_0000u32)
+        std.bytes.store_u32_le_slice(mut alpha.pixels, i, std.bytes.load_u32_le(p.held[SOURCE].pixels, i) & 0xFF00_0000u32)
         i += 4
     }
     p.held.push(move alpha)
@@ -215,7 +215,7 @@ priv fn number_of(data: [u8], attrs: [XmlAttr], name: str, fallback: f64) -> f64
 priv fn flood_of(data: [u8], props: Props, color: Rgba8) -> Rgba8 {
     let c = rgba_black()
     if prop_value(data, props, P_FLOOD_COLOR) is .Some(v) { c = if is_word(data, v, "currentcolor") { color } else { parse_color(data, v) ?? c } }
-    if prop_value(data, props, P_FLOOD_OPACITY) is .Some(v) { c.a = (c.a.to_f64() * parse_opacity(data, v, 1.0) + 0.5).to_u8() }
+    if prop_value(data, props, P_FLOOD_OPACITY) is .Some(v) { c.a = (c.a.to_f64() * parse_opacity_span(data, v, 1.0) + 0.5).to_u8() }
     c
 }
 
@@ -408,7 +408,7 @@ priv fn drop_shadow(
     let i: u64 = 0
     while i < out.pixels.len() {
         let px = std.bytes.load_u32_le(out.pixels, i)
-        if px != 0u32 { put_px_buf(mut out.pixels, i, scale_premul(tint, px >> 24u32)) }
+        if px != 0u32 { std.bytes.store_u32_le_slice(mut out.pixels, i, scale_premul(tint, px >> 24u32)) }
         i += 4
     }
     if !blur(mut out, sx * p.ux, sy * p.uy, mut ctx) { drop_plane(move out, mut ctx); return false }
@@ -490,7 +490,7 @@ priv fn run_functions(data: [u8], raw: Span, color: Rgba8, mut p: Planes, mut ct
                 if !blur(mut out, s * p.ux, s * p.uy, mut ctx) { drop_plane(move out, mut ctx); return false }
             } else {
                 let _ = spend(mut ctx, p.w * p.h * MATRIX_COST)
-                let amount = parse_opacity(data, args, 1.0)
+                let amount = parse_opacity_span(data, args, 1.0)
                 let m = if is_word(data, name, "opacity") { same_matrix() } else { saturate_matrix(1.0 - amount) }
                 if is_word(data, name, "opacity") { m[18] = amount.to_f32() }
                 color_matrix(mut out, m)
@@ -564,7 +564,7 @@ priv fn color_matrix(mut c: Canvas, m: [f32; 20]) {
             let v = unit_f32(m[row * 5] * r + m[row * 5 + 1] * g + m[row * 5 + 2] * b + m[row * 5 + 3] * a + m[row * 5 + 4])
             out |= unit_u32(v * na) << (row.to_u32() * 8u32)
         }
-        put_px_buf(mut c.pixels, i, out)
+        std.bytes.store_u32_le_slice(mut c.pixels, i, out)
         i += 4
     }
 }
@@ -602,7 +602,7 @@ priv fn composite_planes(data: [u8], attrs: [XmlAttr], top: Canvas, mut out: Can
             if n == 0 { alpha = v }
             mixed |= (if v < alpha { v } else { alpha }) << shift
         }
-        put_px_buf(mut out.pixels, i, mixed)
+        std.bytes.store_u32_le_slice(mut out.pixels, i, mixed)
         i += 4
     }
 }
@@ -641,7 +641,7 @@ priv fn along_curve(mut c: Canvas, curve: [f32], steps: f32) {
                 }
             }
         }
-        put_px_buf(mut c.pixels, i, made)
+        std.bytes.store_u32_le_slice(mut c.pixels, i, made)
         i += 4
     }
 }

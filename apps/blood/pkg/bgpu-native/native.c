@@ -28,6 +28,7 @@
 #pragma weak bgpu_native_write_buffer
 #pragma weak bgpu_native_texture
 #pragma weak bgpu_native_view
+#pragma weak bgpu_native_texture_size
 #pragma weak bgpu_native_write_texture
 #pragma weak bgpu_native_sampler
 #pragma weak bgpu_native_group_layout
@@ -57,6 +58,7 @@ uint32_t bgpu_native_buffer(uint64_t card, uint64_t size, uint64_t usage);
 void     bgpu_native_write_buffer(uint64_t card, uint32_t id, uint64_t offset, const uint8_t *data, size_t len);
 uint32_t bgpu_native_texture(uint64_t card, uint32_t w, uint32_t h, uint32_t format, uint32_t usage);
 uint32_t bgpu_native_view(uint64_t card, uint32_t id, uint32_t format);
+uint64_t bgpu_native_texture_size(uint64_t card, uint32_t id);
 void     bgpu_native_write_texture(uint64_t card, uint32_t id, uint32_t y, uint32_t w, uint32_t h, uint32_t row, const uint8_t *data, size_t len);
 uint32_t bgpu_native_sampler(uint64_t card, bool linear);
 uint32_t bgpu_native_group_layout(uint64_t card, const uint32_t *entries, size_t len);
@@ -269,6 +271,15 @@ API WGPUTexture wgpuDeviceCreateTexture(WGPUDevice d, const WGPUTextureDescripto
     uint32_t id = bgpu_native_texture(d->of->card, t->size.width, t->size.height, t->format, (uint32_t)t->usage);
     tell_errors(d->of);
     return id ? MADE(Texture, d->of, id) : NULL;
+}
+
+API uint32_t wgpuTextureGetWidth(WGPUTexture t) {
+    if (!t) return 0u;
+    return (uint32_t)(bgpu_native_texture_size(t->of->card, t->id) >> 32);
+}
+API uint32_t wgpuTextureGetHeight(WGPUTexture t) {
+    if (!t) return 0u;
+    return (uint32_t)bgpu_native_texture_size(t->of->card, t->id);
 }
 
 API WGPUTextureView wgpuTextureCreateView(WGPUTexture t, const WGPUTextureViewDescriptor *v) {

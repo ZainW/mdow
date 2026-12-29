@@ -98,7 +98,7 @@ priv fn blend_rows(mut dst: Canvas, src: Canvas, opacity: f64, mode: BlendMode, 
                 last_d = d
                 made = blend_px(d, scale_premul(s, op), mode)
             }
-            put_px_buf(mut dst.pixels, i, made)
+            std.bytes.store_u32_le_slice(mut dst.pixels, i, made)
         }
         i += 4
     }

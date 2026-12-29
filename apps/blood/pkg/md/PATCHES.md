@@ -1,9 +1,10 @@
-Copied from Blood v0.0.25 (`427981f4d5a53da52eaa1f70b75170bd23c2de46`), `pkg/md` (see LICENSE). Mdow uses
+Copied from Blood v0.0.26 (`5e39bf1df33b6f948a10ad29dc8060682bf0233d`), `pkg/md` (see LICENSE). Mdow uses
 the event stream.
 
 - The terminal renderer is gone (`render_ansi.blood`, `Renderer.ansi`, `to_ansi`, `RenderMode.Ansi`),
   and `ansi` with it. The output was chosen as it ran, so every parse kept both renderers in the program.
   `package.blood` keeps upstream's `html` dependency for named character references, from the toolchain.
+  The ANSI assertions in the other tests are gone with it.
 - `Inlines.math_dollars(true)` makes `$` and `$$` delimit opaque `Inline.Math`
   events with comrak's whitespace, backslash and digit rules. Off by default.
 - Expose the parser's entity and punctuation unescaper for fence info strings.
@@ -22,4 +23,13 @@ the event stream.
 - An alert marker after a new quote emits `Alert` before scanning the
   next line, keeping the title out of tables and setext headings.
 - `md.blood` marks `out_repeat` `@inline(never)` to keep the generated code small.
+- `Options.strikethrough` lets `CommonMark` strike text, for comrak with that one extension: `Gfm` would make links
+  of bare addresses too.
 - `casefold` (`reference.blood`) lets footnote labels match with the folding references already have.
+- In reader mode the GFM email pass follows comrak's literal-span rule: a candidate must be all
+  literal source bytes, so entities and escapes never join one (`reader&#64;example.com` stays
+  plain) and escapes split text nodes; unmatched `[` depth suppresses `@`, and local/protocol/domain
+  bounds plus the final alphabetic byte match comrak. `to_html`/`github` keep upstream 0.0.26's
+  decoded-email matching.
+  Known difference: after an unmatched `[` with an unmatched `~~` or `**` behind it (`[a ~~me@x.org`),
+  the address is a link here and plain text in comrak.

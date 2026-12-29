@@ -233,7 +233,8 @@ priv fn draw_picture(data: [u8], attrs: [XmlAttr], picture: Canvas, st: RenderSt
             if !is_within(from.x, 0.0, w) || !is_within(from.y, 0.0, h) { continue }
             let src = scale_premul(sample(picture, from.x, from.y), cov)
             let off = (y * canvas.width + x) * 4
-            put_px_buf(mut canvas.pixels, off, blend_over(std.bytes.load_u32_le(canvas.pixels, off), src))
+            let under = std.bytes.load_u32_le(canvas.pixels, off)
+            std.bytes.store_u32_le_slice(mut canvas.pixels, off, blend_over(under, src))
         }
     }
     mark_dirty(mut ctx, y0, y1)

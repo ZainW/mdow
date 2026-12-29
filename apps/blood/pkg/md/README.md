@@ -39,7 +39,7 @@ let c = stream.finish()                       // "<p><a href=\"/start\">guide</a
 `HtmlStream` accepts strings. `Renderer.html(opts)` accepts
 validated UTF-8 byte streams, including chunks split inside a scalar or between CR and LF.
 Call `feed(chunk, mut out)` repeatedly and `finish_into(mut out)` at EOF. After each call you
-can write `out.view_of()` and `out.clear()` to reuse the same `md.Out`.
+can write `out.view_of()` and `out.clear()` to reuse the same `Vec<u8>`.
 
 For native renderers that want parsed structure instead of HTML bytes, `EventStream.new(flavor)`
 exposes the same streaming block pipeline via `feed(chunk) { batch, inlines => ... }` and
