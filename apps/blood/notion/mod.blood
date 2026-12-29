@@ -315,7 +315,7 @@ pub fn Notion.titles(n: Notion) -> library.Library {
 pub fn Notion.account(n: Notion) -> Account {
     Account {
         status: n.st.status, workspace: n.library.name.clone(), pages: n.library.pages().len(),
-        listing: n.st.listing, listed: n.library.listed > 0, problem: n.st.problem.clone(),
+        listing: n.st.listing || n.st.waiting.list, listed: n.library.listed > 0, problem: n.st.problem.clone(),
         kept: n.st.kept, has_ntn: n.has_ntn, by_ntn: n.library.ntn, trying_ntn: n.st.trying_ntn,
         code: if n.st.login is .Some(login) { .Some(login.code.clone()) } else { .None },
     }
@@ -504,8 +504,8 @@ pub fn Notion.holds(n: Notion, path: str) -> bool { data.paths.starts_with(path,
 pub fn Notion.awaits(n: Notion, path: str) -> bool needs { std.sys.Fs } {
     let .Some(rest) = data.paths.strip_prefix(path, n.root) else { return false }
     let id = rest[..rest.find("/") ?? rest.len()].clone()
-    if n.st.pages.get_view(id) is .Some(p) && p.busy { return !data.paths.is_file(path) }
-    false
+    let asked = (n.st.pages.get_view(id) is .Some(p) && p.busy) || n.st.waiting.reads.any({ r => r.0 == id })
+    asked && !data.paths.is_file(path)
 }
 
 pub fn Notion.arrived(n: Notion, path: str) -> bool needs { std.sys.Fs } {
