@@ -1,0 +1,183 @@
+ui.Histo helpers perform zero heap allocations
+ui.Metrics helpers and scene sampling perform zero heap allocations
+ui.app.tests.FontSet replaces matching face and weight
+ui.authority.10000 rows attach, look up and retire 20000 targets twice inside the original allocation
+ui.authority.Registry.reserve grows owner, bucket and job tables in place while preserving owners, slots and tickets
+ui.authority.a deep chain disables and retires without recursion or a global orphan pass
+ui.authority.a displaced preparation returns cleared, window-matched storage that is reusable in place
+ui.authority.a front region blocks by every target dimension while admission re-reads live authority
+ui.authority.a none-target blocker stops pick_below across lanes while other-lane targets pass through
+ui.authority.a same-mount move is idempotent while a reparent rotates only the moved subtree and keeps work
+ui.authority.a wrapped collision chain survives interior deletes, key recycling and moving the middle sibling
+ui.authority.authority latch entry points perform zero heap allocations
+ui.authority.authority picking and admission entry points perform zero heap allocations
+ui.authority.authority registry entry points perform zero heap allocations
+ui.authority.clamp_slot_cap and bucket_capacity stay bounded without overflow near u32 and u64 limits
+ui.authority.coalescing replaces only staged work and the submitted frame keeps its exact receipt
+ui.authority.degenerate extents never hit or block while half-open edges exclude right and bottom
+ui.authority.dropped and reordered confirmations never change the visible frame
+ui.authority.inherited disable and enable rotate only the affected subtree and revoke keeps enablement
+ui.authority.invalid moves refuse without mutation and retirement spares a subtree that already moved
+ui.authority.jobs survive a move, supersede per slot and consume once without aliasing a replacement
+ui.authority.live admission rejects a disable and re-enable between draws and recycled keys
+ui.authority.lookup matches only control rows and ignores scroll rows carrying the key
+ui.authority.lookup skips zero-sized and non-finite controls like pick and returns the usable one
+ui.authority.picking respects paint order, separate lanes, half-open edges and opaque blockers
+ui.authority.prepare refuses foreign windows, stale revisions, mismatched fields and invalid stop spans
+ui.authority.retiring a root removes a deep subtree even when compaction overwrites its ancestors first
+ui.authority.three revisions retain displayed geometry and glyph stops until the exact confirmation
+ui.authority.tickets stay independent per owner and slot id while a schema change supersedes
+ui.authority.warm picks, admission and job consumption allocate nothing
+ui.canvas.scaled keeps normalized stroke trim window and clamps scaled dash period
+ui.doc.Document.line_count counts newline-delimited lines across empty, trailing-LF, and multi-block text
+ui.doc.a delta whose insertion does not fit the current text is refused without moving the pane
+ui.doc.a new branch drops redo and keeps revisions monotonic
+ui.doc.a pane rejects a mismatched same-revision delta when history is disabled
+ui.doc.a pane rejects a same-revision delta from another document without moving
+ui.doc.a pane rejects a skipped revision and a replay without moving
+ui.doc.a reversed range deletes the same span and keeps direction on an untouched pane
+ui.doc.a skin tone and a flag pair are replaced whole from one byte inside
+ui.doc.a stale delta behind the document's revision is refused without moving the pane
+ui.doc.an edit past the byte cap also wipes the undo entries already kept
+ui.doc.an edit past the byte cap commits but leaves no history behind
+ui.doc.an insertion inside a scalar snaps down to the cluster start
+ui.doc.deleting one byte of a CRLF pair removes the whole break and undo restores it
+ui.doc.document boundary, remap and counter helpers perform zero heap allocations
+ui.doc.history byte counters stay exact across replace, undo, redo, branching, oversize reset, and u64.MAX
+ui.doc.history evicts the oldest edit, keeps monotonic revisions and discards redo on a branch
+ui.doc.in-place append matches a flat splice reference across mixed edits and undo/redo
+ui.doc.inserting a joiner resnaps both carets to the far edge and undo restores the exact seam
+ui.doc.map_offset_biased and map_offset_tracked handle inserts, replacements, deletions, and saturation
+ui.doc.offsets near the top of u64 saturate instead of wrapping
+ui.doc.one splice remaps two directional panes exactly once and rejects stale base edits
+ui.doc.one write remaps two sessions and undo then redo names both revisions
+ui.doc.remap_span covers exclusive, inclusive, partial-overlap, collapse, and undo round-trips
+ui.doc.repeated single-byte appends grow geometrically and handle static initial text
+ui.doc.short non-append edits and their undo and redo stay inline with zero allocations
+ui.doc.short tail appends with spare capacity allocate nothing
+ui.doc.snap inside a combining sequence, CRLF and a supplementary ZWJ cluster before slicing
+ui.doc.stale bases, offsets past the end and no-op splices refuse without a write
+ui.doc.the byte cap evicts the oldest splice while the revision keeps climbing
+ui.doc.trim bulk-evicts many oldest undo entries while preserving exact order and byte cap
+ui.doc.trim evicts undo before redo and handles overflowing entry costs without under-evicting
+ui.gpu_abi_tests.txc exact sizes saturate at 65535 past 4095.9375 pt and never wrap to a 0-point face
+ui.gpu_abi_tests.txc size_pt_to_milli keeps exact 1/16 pt precision with no bucketing
+ui.handoff.a 256-field record validates in one pass and still rejects a late duplicate tag
+ui.handoff.a live style handoff keeps signed geometry and material velocity but rejects recycled keys
+ui.handoff.a zero-length unknown kind is skipped and never answers a text query
+ui.handoff.absent tags return their own kind's fallback and keep f32 sign bits
+ui.handoff.an independent BUI1 fixture skips a future kind before a known field
+ui.handoff.declared widths and short bodies fail before any payload is read
+ui.handoff.decode_span rejects out-of-bounds and overflowing spans with Length
+ui.handoff.duplicate and zero tags are refused without changing existing fields
+ui.handoff.every truncated prefix of a real packet refuses to open
+ui.handoff.incompatible schema, truncated field and malformed bool produce distinct fallback reasons
+ui.handoff.insertion order survives a reopen and keeps f32 bits
+ui.handoff.invalid utf8, wrong widths, bad magic and trailing bytes fail distinctly
+ui.handoff.resume and sample_finite perform zero heap allocations
+ui.handoff.resume keeps signed zero velocity and tolerates missing or reordered keys
+ui.handoff.resume rejects a nonfinite matched sample but keeps other keys
+ui.handoff.schema boundaries are inclusive, zero is refused and absent tags fall back
+ui.handoff.typed handoff round trips binary and text, keeps f32 bits and defaults only absent fields
+ui.handoff.writer bytes match an independently hand-built BUI1 packet
+ui.host_quick_wins_tests.gradient surface reach matches flat shadow reach and keeps offscreen shadows visible
+ui.kit.odometer_tests.Odometer.update advances with zero allocations when steady and snaps under reduced motion
+ui.kit.odometer_tests.Odometer.with_spring advances on the exact spring without legacy duration scaling
+ui.kit.odometer_tests.Odometer.with_spring retargets bursts and keeps NaN or out-of-range bounce finite
+ui.kit.odometer_tests.a decimal carry moves three faces together; the next place enters only when needed
+ui.kit.odometer_tests.a reversal holds both the last painted position and its velocity and crosses zero backwards
+ui.kit.odometer_tests.the 87-interval ramp burst never blanks, adds laps, allocates, or creeps after settling at 4812
+ui.phase0_contract_tests.phase0: Histo buckets, bounds, saturation, percentiles, and merge are exact
+ui.phase0_contract_tests.phase0: Metrics tracks frame kinds, warm alloc threshold, idle isolation, merge, and 0 allocs
+ui.phase0_contract_tests.phase0: capability registry covers bits 0..17 without collisions and matches host_abi
+ui.phase0_contract_tests.phase0: warm paint and rebuild stay 0-alloc under @budget and Metrics.sample_scene
+ui.render_plan.a foreign device, a bumped generation and a retired texture are all stale
+ui.render_plan.a full texture table blocks bind until reclaim returns a generation
+ui.render_plan.a full use table rejects the submission before recording a flight
+ui.render_plan.a partial use-table overflow rolls back uses and flights without allocating
+ui.render_plan.a same-device slot can be rebound while the old generation is still in flight
+ui.render_plan.a single-sample scene is color without a resolve
+ui.render_plan.a zero sample depth, an unpaired depth and a color-less input are rejected
+ui.render_plan.an empty plan, a missing present, an early present and a repeated present fail
+ui.render_plan.an orphan or duplicate resolve never yields readable color
+ui.render_plan.completion is exact and out of order rather than a high-water mark
+ui.render_plan.duplicate external reads take one lease and capacity denial changes nothing
+ui.render_plan.feedback, cyclic forward reads and absent producers are rejected before encoding
+ui.render_plan.glass samples the correct backdrop and glyphs depend on a real atlas
+ui.render_plan.multisampled scenes require matching depth and exactly one resolve before presentation
+ui.render_plan.pairing rejects shared depth and yields to earlier edge errors
+ui.render_plan.reclaim and complete drop entries while preserving remaining order and reservations
+ui.render_plan.recreating a tracker on the same device rejects stale textures and completions
+ui.render_plan.render plan validation and lease tracking perform zero heap allocations
+ui.render_plan.retired generations await both exact completions through slot reuse and device replacement
+ui.render_plan.warm revalidation and submission keep the reservation and allocate nothing
+ui.tokens.Area splits stay disjoint at u16 limits and handle oversize gaps, inset, and intersect
+ui.tokens.bidi classification, packing, and cluster reduction perform zero heap allocations
+ui.tokens.bidi implicit resolution and L2 reordering perform zero heap allocations
+ui.tokens.cell_a masks glyph, shifted attribute bits, and width lanes without spilling
+ui.tokens.cluster_packed_bidi performs zero heap allocations
+ui.tokens.extended Kitty key codes and modifier bits are distinct and cover all 8 bits
+ui.tokens.extended SGR attribute bits and default color tag match lane layout
+ui.tokens.head_end_trimmed and trim_front stop at bounded slice end without pulling excluded combining marks
+ui.tokens.kitty diacritic table count, ordering, spot checks, and full roundtrip
+ui.tokens.pt64_tests.Pt64 quantizes 1/64 pt values cleanly and handles non-finite inputs
+ui.tokens.rich_text_tests.Anywhere wrap, max_width == 0, negative max_width, and Unicode whitespace
+ui.tokens.rich_text_tests.Copy struct sizes satisfy ABI budgets
+ui.tokens.rich_text_tests.InlineAtom wrapping in Words mode and tag preservation on push_text_tagged
+ui.tokens.rich_text_tests.NoWrap + max_lines never double-truncates and handles multi-span ellipsis
+ui.tokens.rich_text_tests.NoWrap and explicit newlines including CRLF
+ui.tokens.rich_text_tests.TextAlign Start, Center, and End
+ui.tokens.rich_text_tests.TextDirection Auto/Ltr/Rtl reorders runs via UAX #9 W7/N1/N2/I2+L2, mirrors alignment, and stays zero-alloc warm
+ui.tokens.rich_text_tests.TextOverflow.FadeEnd clips without ellipsis and sets clamped fade_width only on horizontal overflow
+ui.tokens.rich_text_tests.TextStyle flags and RichFontMetrics helpers
+ui.tokens.rich_text_tests.Words wrapping, cross-span glue, coalescing, and long-word fallback
+ui.tokens.rich_text_tests.empty document and empty span produce zero lines
+ui.tokens.rich_text_tests.invalid spans and style indices return Err and leave output cleared
+ui.tokens.rich_text_tests.letter_spacing is accounted for when coalescing and wrapping
+ui.tokens.rich_text_tests.max_lines with EllipsisEnd, EllipsisStart, EllipsisMiddle, and Clip
+ui.tokens.rich_text_tests.mixed font sizes, line_height half-leading, and InlineAtom baseline parity across reorderings
+ui.tokens.rich_text_tests.multi-byte UTF-8 ellipsis truncation never splits mid-codepoint
+ui.tokens.rich_text_tests.saturating arithmetic handles extreme i64 Pt64 values safely
+ui.tokens.rich_text_tests.warm clear + layout_rich allocates zero heap memory
+ui.tokens.spec_tests.WCAG predicates evaluate in f64 without f32-rounding false passes
+ui.tokens.spec_tests.built-in dark and light themes meet AA for primary inks and AA-large for faint
+ui.tokens.spec_tests.design scale constants hold expected values and ascend strictly
+ui.tokens.spec_tests.relative_luminance and contrast_ratio match WCAG 2.1 identities and references
+ui.tokens.text_tests.NoZwj and str_width_range_with stay strictly bounded within slice and linear on long ZWJ chains
+ui.tokens.text_tests.NoZwj splits across ZWJ consistently and trim_with/wrap_break_with/fit_with obey WidthMethod
+ui.tokens.text_tests.UnicodeWide applies the RA-after-linker exception to every Unicode 18 InCB=Linker scalar
+ui.tokens.text_tests.UnicodeWide widens zero-width starters with nonzero followers and Unicode widens U+0978..=U+097F and U+11B0A
+ui.tokens.text_tests.a text that fits is whole, and one that does not keeps one … where it was cut
+ui.tokens.text_tests.a wide or combined cluster is kept whole or dropped whole
+ui.tokens.text_tests.is_hidden_or_control flags control, separator, bidi, and invisible format scalars without rejecting out-of-range values
+ui.tokens.text_tests.left and middle cuts drop trailing clusters that would join or widen the ellipsis
+ui.tokens.text_tests.measurement, wrapping, and trimming stay zero-heap-alloc across scripts
+ui.tokens.text_tests.next_wrapped_line drops CR before LF but preserves a bare trailing CR at EOF
+ui.tokens.text_tests.next_wrapped_line width at zero matches Unicode wrap, trim keeps Prepend plus space intact, and bounds clamp
+ui.tokens.text_tests.next_wrapped_line with max_cols zero handles empty, no-newline, trailing-newline, past-end, and long lines
+ui.tokens.text_tests.next_wrapped_line wraps CRLF paragraphs, trailing spaces, empty lines, and bare CR accurately
+ui.tokens.text_tests.next_wrapped_line wraps a long single paragraph identically to wrap_break
+ui.tokens.text_tests.next_wrapped_line_with measures and wraps according to WidthMethod
+ui.tokens.text_tests.no room fits nothing, whichever end gives way
+ui.tokens.text_tests.plain_w1 and SIMD ASCII run boundaries preserve width, wrapping, and truncation
+ui.tokens.text_tests.printable ASCII shortcuts in cluster_width_with and wrap_break preserve Unicode boundaries
+ui.tokens.text_tests.r5 oversized cluster drops following standalone spaces and UnicodeWide exceptions match doc
+ui.tokens.text_tests.regional indicators, accents, presentation selectors, joiners, and modifiers across all width methods
+ui.tokens.text_tests.right and middle cuts drop trailing Prepend clusters that would join the ellipsis
+ui.tokens.text_tests.space followed by combining mark is never split by trim, fit, or wrap_break
+ui.tokens.text_tests.standalone regional indicator keeps width 1 before non-widening selectors while flag pairs stay 2
+ui.tokens.text_tests.str_width_range_with and cluster_width_with match on identical prefixes split mid-codepoint
+ui.tokens.text_tests.str_width_range_with saturates at std.u64.MAX across SIMD ASCII runs and plain_w1
+ui.tokens.text_tests.str_width_with matches OpenTUI Devanagari, Vedic, Hangul filler, and 4 width methods
+ui.tokens.text_tests.width zero returns empty string even for zero-cell combining marks
+ui.tokens.text_tests.wrap_break breaks after leading spaces only when the following word fits alone
+ui.tokens.text_tests.wrap_break caps leading-space scan at col 0 and keeps combining marks intact at cutoff
+ui.tokens.theme_tests.every ink reads on every surface at truecolour and at 256 colours
+ui.tokens.theme_tests.every truecolour column is its OKLCH colour rounded to bytes
+ui.tokens.theme_tests.neighbouring surfaces differ by a small visible step at truecolour and at 256 colours
+ui.tokens.theme_tests.statuses share one lightness and every grey shares one hue
+ui.tokens.theme_tests.surfaces keep their order in every colour column
+ui.tokens.theme_tests.the 16-colour column never reverses: three ink levels, dim greys and bold statuses
+ui.tokens.theme_tests.the tone slots and the tone numbering are one order, and Title and code tokens read their ink's row
+ui.tokens.theme_tests.titles and code tokens are treatments of the existing inks, never new colours
+ui.tokens.ui_plain_w1_len exhaustive invariants over U+0080..=U+3000 and truncated UTF-8
