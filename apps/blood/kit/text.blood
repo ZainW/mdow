@@ -1134,7 +1134,7 @@ fn paint_coming<Msg>(mut v: ui.View<Msg>, text: str, spans: [kit.Span], base: ki
         }
         if l.cut && s.line + 1u32 == l.lines && (if row.rtl { i == 0 || l.segs[i - 1].line != s.line } else { i + 1 == n }) {
             let dots = if row.rtl { s.x - v.measure_text("…", ty.font()) } else { s.x + s.w }
-            words_at(mut v, "…", 0, 3, ty, ink, f, x + dots, y + row.base - raise, false, 0.0)
+            words_at(mut v, "…", 0, 3, ty, ink, f, x + dots, y + row.base - raise, false, 0.0, 0.0 - 1.0)
         }
     }
 }
@@ -1197,7 +1197,13 @@ fn shade_objects<Msg>(mut v: ui.View<Msg>, text: str, spans: [kit.Span], base: k
 
 priv fn paint_piece<Msg>(mut v: ui.View<Msg>, text: str, spans: [kit.Span], base: kit.Type, s: kit.Seg, from: u64, to: u64, ty: kit.Type, ink: ui.Color, f: ui.FontBox, x: f32, y: f32, left: f32) {
     if s.level & 1u8 == 0u8 {
-        words_at(mut v, text, from, to, ty, ink, f, x + s.x + offset_in(mut v, text, spans, base, s, from), y, from == s.from, left)
+        // A whole segment already has its width from layout; measuring the line again only repeats work and
+        // can queue a fresh host measure for a line whose breaks just settled.
+        let known: f32 = if from == s.from && to == s.to && ty.track == 0.0 {
+            let trail = if s.span != NO_SPAN && spans[s.span.to_u64()].to == s.to { spans[s.span.to_u64()].pad } else { 0.0 }
+            std.num.max<f32>(s.w - lead_of(spans, s) - trail, 0.0)
+        } else { 0.0 - 1.0 }
+        words_at(mut v, text, from, to, ty, ink, f, x + s.x + offset_in(mut v, text, spans, base, s, from), y, from == s.from, left, known)
         return
     }
     let (a, b) = reach_of(mut v, text, spans, base, s, from, to)
@@ -1222,7 +1228,7 @@ priv fn words_in<Msg>(mut v: ui.View<Msg>, text: str, spans: [kit.Span], base: k
 
 /// Bytes `from..to` of `text` with their baseline at `base_y`. A run's first piece starts at
 /// `lead`, past its chip's room.
-priv fn words_at<Msg>(mut v: ui.View<Msg>, text: str, from: u64, to: u64, ty: kit.Type, ink: ui.Color, f: ui.FontBox, x: f32, base_y: f32, first: bool, lead: f32) {
+priv fn words_at<Msg>(mut v: ui.View<Msg>, text: str, from: u64, to: u64, ty: kit.Type, ink: ui.Color, f: ui.FontBox, x: f32, base_y: f32, first: bool, lead: f32, known: f32) {
     let left = if first { lead } else { x }
     let raw: view str = text[from..to]
     // The host sets a line's baseline `middle` under the middle of its box, and cuts what
@@ -1244,7 +1250,7 @@ priv fn words_at<Msg>(mut v: ui.View<Msg>, text: str, from: u64, to: u64, ty: ki
         return
     }
     let shown = untabbed(raw)
-    let w = advance(mut v, raw, ty)
+    let w = if known >= 0.0 { known } else { advance(mut v, raw, ty) }
     let _ = v.paint_text(shown, ui.PaintText { at: ui.Rect.new(left, top, w + ty.size * 0.5 + 2.0, h), color: ink, font: ty.font() })
 }
 
