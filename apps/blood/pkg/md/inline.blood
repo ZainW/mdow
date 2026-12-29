@@ -554,6 +554,23 @@ priv fn flush_email_run(
     mut out: Vec<Tok>,
 ) {
     if run_st >= run_en { return }
+    if sc.reader {
+        // Rust links only addresses written as source bytes; an entity- or escape-decoded
+        // character never joins one.
+        for k in run_st..run_en {
+            let t = sc.toks[k]
+            match t {
+                .TextSrc { st, en } => {
+                    let bytes = sb[st..en]
+                    let hit = find_email_from(bytes, 0u64, true)
+                    if auto_is_some(hit) { emit_email_splits(bytes, st, false, hit, true, mut out) }
+                    else { out.push(t) }
+                }
+                _ => out.push(t),
+            }
+        }
+        return
+    }
     if !has_at {
         for k in run_st..run_en { out.push(sc.toks[k]) }
         return
