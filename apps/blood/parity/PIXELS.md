@@ -20,12 +20,13 @@ than 8 of 255 in any colour (`--threshold`). `--out` has each picture and `summa
 
 | Pixels to a point | Mean off | Worst | Which |
 |---|---|---|---|
-| 1 | 0.029% | 0.076% | `companion-demo`, light |
-| 1.25 | 0.030% | 0.078% | `search`, light |
-| 1.5 | 0.022% | 0.071% | `diagrams-1`, dark |
+| 1 | 0.028% | 0.066% | `folder`, light |
+| 1.25 | 0.029% | 0.078% | `diagrams-2`, dark |
+| 1.5 | 0.022% | 0.070% | `diagrams-1`, dark |
 | 2 | 0.015% | 0.051% | `page-3`, light |
 
-No picture is over 0.1% at any of them.
+No picture is over 0.1% at any of them. `quick-open*` is left out: it shows the folder the app was built in, so it differs from
+one checkout to the next.
 
 ## What still differs
 
@@ -34,6 +35,8 @@ By how much of it there is:
 - Icons. Rust draws each of an icon's shapes by one of several rules of Skia's, and Blood fills them all by one: the area
   of the shape, its lines ending on quarters of a pixel above 18 pixels. Only edge pixels differ.
 - Inline code in the companion is 0.1% too wide.
+- A side of a split view whose edge falls on the middle of a pixel stops one column short of Rust's. Since 0.0.26 Blood's
+  shaders leave out a pixel whose middle is right on the far edge of a clip. It's 33 pixels of `split-long` at 1.
 - A few labels in the Mermaid diagrams and the count in the find bar, by a fraction of a pixel across.
 
 Letters are drawn from the same fonts by FreeType here and by Rune's own code there, so another version of FreeType can
