@@ -22,22 +22,6 @@ pub struct LoadedDoc {
     pub find_texts: Option<Vec<Vec<str>>> = .None
     /// The diagrams drawn so far, laid out, oldest first.
     pub diagrams: Vec<reader.diagram.Laid> = []
-    /// Whether each block may be memoized: a diagram asks to be laid out and a linked image
-    /// captures the tip state, both through messages a memo replay would repeat.
-    pub memo_ok: Vec<bool> = []
-}
-
-priv fn memo_ok_block(b: doc.Block) -> bool {
-    match b {
-        // A diagram tells the page its layout on every draw; a linked image captures the tip's
-        // state; a table hides lines far from the view by its row's place on the screen.
-        .Mermaid(_) | .Table(_) => return false
-        .Images(images) => for i in images { if i.link.is_some() { return false } }
-        _ => {}
-    }
-    let ok = true
-    b.children { list => for inner in list { if !memo_ok_block(inner) { ok = false } } }
-    ok
 }
 
 /// The most diagrams a document keeps laid out: more than can be on screen, or a draw would lay
@@ -76,11 +60,7 @@ pub fn LoadedDoc.load(path: str, version: u64) -> LoadedDoc needs { std.sys.Fs }
 fn LoadedDoc.set(mut d: LoadedDoc, move parsed: doc.Doc) {
     d.gaps = doc.gaps(parsed.blocks)
     d.rows = []
-    d.memo_ok = []
-    for b in parsed.blocks {
-        d.rows.push(d.rows.len().to_u32())
-        d.memo_ok.push(memo_ok_block(b))
-    }
+    for _ in parsed.blocks { d.rows.push(d.rows.len().to_u32()) }
     d.doc = move parsed
 }
 

@@ -190,6 +190,38 @@ pub fn Rows.place_rev(l: kit.Rows, i: u64) -> u64 {
     ui.stamp_mix(h, l.heights.top(i).to_u64())
 }
 
+/// Stamp of which lines of row `name`'s `count` tables are in or near a view `view` high with the
+/// row's top at `top`: the first and last of each table's lines drawn, or whole. None when the
+/// rows' tables aren't all laid out yet.
+pub fn Rows.grids_rev(l: kit.Rows, name: u32, count: u64, top: f32, view: f32) -> Option<u64> {
+    let found: u64 = 0
+    let h = ui.stamp_mix(0x5bd1_e995_7f4a_7c15u64, count)
+    for g in l.grids {
+        if g.name != name { continue }
+        found += 1u64
+        let .Some(y) = g.y else { return .None }
+        if g.widths.is_empty() || g.tops.len() < 2 { return .None }
+        let lines = g.tops.len() - 1
+        let whole = view > 0.0 && pt(g.tops[g.tops.len() - 1]) <= view
+        let gtop = top + y - g.pad
+        let reach = beyond(view)
+        let first = lines
+        let last: u64 = 0
+        for r in 1..lines {
+            if gtop + pt(g.tops[r + 1]) > -reach && gtop + pt(g.tops[r]) < view + reach {
+                if first == lines { first = r }
+                last = r
+            }
+        }
+        h = ui.stamp_mix(h, g.first.to_u64())
+        h = ui.stamp_mix(h, if whole { 1u64 } else { 0u64 })
+        h = ui.stamp_mix(h, if first == lines { lines } else { first })
+        h = ui.stamp_mix(h, last)
+    }
+    if found != count { return .None }
+    .Some(h)
+}
+
 /// Stamp of the sideways positions of row `name`'s parts.
 pub fn Rows.across_rev(l: kit.Rows, name: u32) -> u64 {
     let h = 0u64

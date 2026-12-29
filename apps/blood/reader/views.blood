@@ -36,7 +36,41 @@ priv fn details_rev(b: doc.Block, toggled: Set<u64>) -> u64 {
     h
 }
 
-priv fn row_rev(d: LoadedDoc, page: Page, i: u64, side: f32, st: ReadStyle, p: look.Palette, top: f32, bottom: f32, hits: [Hit]) -> u64 {
+/// Whether `b` or anything in it holds a picture in a link, whose tip handler reads the tip state.
+priv fn linked_image(b: doc.Block) -> bool {
+    match b {
+        .Images(images) => for i in images { if i.link.is_some() { return true } }
+        _ => {}
+    }
+    let found = false
+    b.children { list => for inner in list { if linked_image(inner) { found = true } } }
+    found
+}
+
+/// How many tables `b` or anything in it holds.
+priv fn table_count(b: doc.Block) -> u64 {
+    let n: u64 = match b { .Table(_) => 1u64, _ => 0u64 }
+    b.children { list => for inner in list { n += table_count(inner) } }
+    n
+}
+
+/// Which of `d`'s laid-out diagrams each Mermaid block in `b` would draw, or none: a diagram that
+/// is laid out and one that isn't rebuild differently.
+priv fn diagram_rev(d: LoadedDoc, b: doc.Block, of: reader.diagram.Setting) -> u64 {
+    let h = 0u64
+    match b {
+        .Mermaid(src) => {
+            let at = d.diagrams.find_index({ l => l.of == of && l.src == src })
+            h = mix(h, match at { .Some(i) => i + 1u64, .None => 0u64 })
+        }
+        _ => {}
+    }
+    b.children { list => for inner in list { h = mix(h, diagram_rev(d, inner, of)) } }
+    h
+}
+
+priv fn row_rev(d: LoadedDoc, page: Page, i: u64, side: f32, st: ReadStyle, p: look.Palette, top: f32, bottom: f32, hits: [Hit],
+    scale: f32, row_top: f32, view: f32) -> u64 {
     let h = mix(0x9e37_79b9_7f4a_7c15u64, d.version)
     let h = mix(h, page.pane)
     let h = mix(h, p.id.to_u64())
@@ -66,7 +100,21 @@ priv fn row_rev(d: LoadedDoc, page: Page, i: u64, side: f32, st: ReadStyle, p: l
         .Some((at, left)) => ui.stamp_mix(at, left.to_bits().to_u64())
         .None => 0u64
     })
-    let h = mix(h, details_rev(d.doc.blocks[i], d.toggled))
+    let block = d.doc.blocks[i]
+    let h = mix(h, details_rev(block, d.toggled))
+    let of = reader.diagram.Setting { palette: p.id, size: st.size, width: st.column, scale }
+    let h = mix(h, diagram_rev(d, block, of))
+    let tables = table_count(block)
+    if tables > 0 {
+        let rev = match page.list.grids_rev(d.rows[i], tables, row_top, view) {
+            .Some(r) => r,
+            .None => ui.stamp_mix(row_top.to_bits().to_u64(), view.to_bits().to_u64())
+        }
+        h = mix(h, rev)
+    }
+    if linked_image(block) {
+        h = mix(h, ui.stamp_mix(page.tips.target, if page.tips.by_focus { 1u64 } else { 0u64 }))
+    }
     let h = mix(h, hits.len())
     for hit in hits {
         h = mix(h, hit.text)
@@ -79,7 +127,7 @@ priv fn row_rev(d: LoadedDoc, page: Page, i: u64, side: f32, st: ReadStyle, p: l
 
 /// Draws row `i` of `d`, with the room around it, in a column `st.column` wide between margins of
 /// `side`.
-priv fn row(d: LoadedDoc, page: Page, i: u64, side: f32, st: ReadStyle, p: look.Palette, list: kit.Rows, mut pen: kit.Pen, mut v: ui.View<Msg>) {
+priv fn row(d: LoadedDoc, page: Page, i: u64, side: f32, st: ReadStyle, p: look.Palette, list: kit.Rows, mut pen: kit.Pen, mut v: ui.View<Msg>, scale: f32) {
     if i >= d.doc.blocks.len() { return }
     let hits: Vec<Hit> = []
     // Matches are in reading order.
@@ -97,9 +145,11 @@ priv fn row(d: LoadedDoc, page: Page, i: u64, side: f32, st: ReadStyle, p: look.
     let (top, bottom) = around(d, i, st)
     let key = row_key(page.pane, d.rows[i])
     let box = ui.Box { justify: .Center, pad: ui.Insets { left: side, right: side, top, bottom } }
-    let can_memo = i < d.memo_ok.len() && d.memo_ok[i] && list.drawn_row(d.rows[i])
+    let can_memo = list.drawn_row(d.rows[i])
     if can_memo {
-        if v.begin_memo(key, row_rev(d, page, i, side, st, p, top, bottom, hits)) is .Some(m) {
+        let row_top = kit.Pen.row_top(pen)
+        let view = kit.Pen.view_height(pen)
+        if v.begin_memo(key, row_rev(d, page, i, side, st, p, top, bottom, hits, scale, row_top, view)) is .Some(m) {
             let completed = false
             defer { if completed { v.end_memo(move m) } else { v.abort_memo(move m) } }
             let c = reader.blocks.Ctx {
@@ -142,10 +192,11 @@ pub fn document(d: LoadedDoc, page: Page, p: look.Palette, mut v: ui.View<Msg>) 
     let each = if d.doc.blocks.len() > ESTIMATED_ROWS && !page.list.fits(d.rows, look) { average_height(d, st) } else { 0.0 }
     // All of a document is copied as its text, with what's folded away and drawn as pictures.
     let whole = whole_from(d.doc, page)
+    let scale = v.font_box(kit.sans(13.0, kit.REGULAR).font()).scale
     kit.rows(mut v, scroll_key(page.pane), page.list, page.selection, d.rows, look,
         |i| if each > 0.0 { each } else { row_estimate(d, i, st) },
         |i| if whole.is_none() { pieces(d, page.media, st, p.id, i) } else if whole == .Some(i) { [kit.Piece { text: plain_text(d.doc) }] } else { [] }, said_by_list,
-        |mut v, mut pen, list, i| row(d, page, i, side, st, p, list, mut pen, mut v))
+        |mut v, mut pen, list, i| row(d, page, i, side, st, p, list, mut pen, mut v, scale))
 }
 
 /// The row a selection of the whole document starts in, if all of it is selected.
