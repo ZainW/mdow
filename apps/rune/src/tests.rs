@@ -370,6 +370,51 @@ fn a_reloaded_html_page_reloads_every_pane_showing_it() {
 }
 
 #[test]
+fn a_folder_deleted_and_made_again_still_reloads_the_document() {
+    let dir = TempDir::new("watch-reload");
+    let folder = dir.join("sub");
+    let doc = folder.join("doc.md");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(&doc, "# One\n").unwrap();
+    let env = Env { system_dark: false, scale: 2.0 };
+    let init = || App::new("test".into(), Vec::new());
+    let spec = rune::AppSpec::new("test", (1100.0, 800.0), init, crate::ui::view);
+    let mut rt = crate::ui::draw_menus(rune::App::new(spec)).headless_runtime((1100.0, 800.0), env);
+    rt.state = App::new("test".into(), vec![doc.clone()]);
+    rt.state.watcher.setup(std::sync::Arc::new(|| {}));
+    rt.poll = Some(|s, now, tx| s.poll(now, tx));
+    rt.frame(0.0);
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    std::fs::remove_dir_all(&folder).unwrap();
+    for _ in 0..10 {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        rt.update(|s, tx| {
+            let now = s.clock + 0.2;
+            s.poll(now, tx);
+        });
+    }
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(&doc, "# Two\n").unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let mut seen = false;
+    while std::time::Instant::now() < deadline {
+        rt.update(|s, tx| {
+            let now = s.clock + 0.2;
+            s.poll(now, tx);
+        });
+        if let Some(d) = rt.state.tab().pane().doc.as_ref()
+            && d.error.is_none()
+            && crate::reader::plain_text(&d.doc).contains("Two")
+        {
+            seen = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(seen, "the recreated folder is watched again");
+}
+
+#[test]
 fn an_html_page_fills_its_pane_below_the_find_bar_and_hides_behind_a_layer() {
     let dir = fixture();
     std::fs::write(dir.join("page.html"), "<p>A page.</p>").unwrap();
