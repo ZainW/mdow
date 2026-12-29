@@ -41,30 +41,52 @@ priv fn inline_media(xs: [doc.Inline]) -> bool {
     for x in xs {
         match x {
             .Image { .. } | .Math(_) => return true
+            .Strong(cs) | .Emph(cs) | .Strike(cs) | .Underline(cs) | .Mark(cs) | .Sup(cs) | .Sub(cs) => if inline_media(cs) { return true }
+            .Link { children: cs, .. } => if inline_media(cs) { return true }
             _ => {}
         }
-        let found = false
-        x.children { cs => if inline_media(cs) { found = true } }
-        if found { return true }
     }
     false
 }
 
+priv fn blocks_scan(bs: [doc.Block], mut flags: u8, mut tables: u32) {
+    for b in bs { block_scan(b, mut flags, mut tables) }
+}
+
+priv fn cells_scan(cells: [Vec<doc.Inline>], mut flags: u8) {
+    for cell in cells { if inline_media(cell) { flags = flags | ROW_MEDIA } }
+}
+
 priv fn block_scan(b: doc.Block, mut flags: u8, mut tables: u32) {
     match b {
-        .Details { .. } => flags = flags | ROW_DETAILS
+        .Heading { inlines, .. } => if inline_media(inlines) { flags = flags | ROW_MEDIA }
+        .Paragraph(inlines) => if inline_media(inlines) { flags = flags | ROW_MEDIA }
+        .Code(_) => flags = flags | ROW_CODE
         .Mermaid(_) => flags = flags | ROW_MERMAID
-        .Table(_) => tables += 1
+        .Quote(bs) | .Alert(_, _, bs) => blocks_scan(bs, mut flags, mut tables)
+        .List(l) => for item in l.items { blocks_scan(item.blocks, mut flags, mut tables) }
+        .Table(t) => {
+            tables += 1
+            cells_scan(t.head, mut flags)
+            for row in t.rows { cells_scan(row, mut flags) }
+        }
         .Images(images) => {
             flags = flags | ROW_MEDIA
             for i in images { if i.link.is_some() { flags = flags | ROW_LINKED_IMAGE } }
         }
+        .Rule => {}
         .Math(_) => flags = flags | ROW_MEDIA
-        .Code(_) => flags = flags | ROW_CODE
-        _ => {}
+        .Footnotes(notes) => for n in notes { blocks_scan(n.blocks, mut flags, mut tables) }
+        .Definitions(defs) => for d in defs {
+            if inline_media(d.term) { flags = flags | ROW_MEDIA }
+            for detail in d.details { blocks_scan(detail, mut flags, mut tables) }
+        }
+        .Details { summary, blocks, .. } => {
+            flags = flags | ROW_DETAILS
+            if inline_media(summary) { flags = flags | ROW_MEDIA }
+            blocks_scan(blocks, mut flags, mut tables)
+        }
     }
-    b.inlines { xs => if inline_media(xs) { flags = flags | ROW_MEDIA } }
-    b.children { cs => for c in cs { block_scan(c, mut flags, mut tables) } }
 }
 
 /// The most diagrams a document keeps laid out: more than can be on screen, or a draw would lay
