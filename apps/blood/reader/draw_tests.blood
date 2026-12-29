@@ -221,6 +221,64 @@ test "code scrolls sideways under the pointer over its padding too" {
     assert r.s.list.across[0].x == 30.0
 }
 
+
+/// The painted text mark containing `words`, as packed sRGB, if the current frame drew it.
+fn Rig.painted(r: Rig, words: str) -> Option<u64> {
+    let d = r.w.slab.v.decl
+    for mark in d.paint_texts {
+        let from = mark.byte_off.to_u64()
+        let len = mark.byte_len.to_u64()
+        if len > 0u64 && from + len <= d.bytes.len() {
+            if std.text.from_utf8_lossy(d.bytes[from..from + len]).contains(words) {
+                return .Some((mark.rgb[0].to_u64() << 16u64) | (mark.rgb[1].to_u64() << 8u64) | mark.rgb[2].to_u64())
+            }
+        }
+    }
+    .None
+}
+
+fn Rig.paints(r: Rig) -> u64 { r.w.slab.v.decl.paints.len() }
+
+fn Rig.has_opacity(r: Rig, opacity: f32) -> bool {
+    let d = r.w.slab.v.decl
+    for slot in d.style {
+        if d.styles[slot.to_u64()].opacity == opacity { return true }
+    }
+    false
+}
+
+fn Rig.ringed(r: Rig) -> Option<ui.Id> {
+    let d = r.w.slab.v.decl
+    for slot in d.style {
+        let st = d.styles[slot.to_u64()]
+        if st.opacity == 0.001 && !st.focus_for.is_none() { return .Some(st.focus_for) }
+    }
+    .None
+}
+
+fn Rig.first_fill(r: Rig) -> Option<ui.Color> {
+    let d = r.w.slab.v.decl
+    if d.paints.is_empty() { return .None }
+    .Some(d.paints[0u64].mark.fill)
+}
+
+fn Rig.details_id(r: Rig) -> u64 {
+    let id: u64 = 0
+    for b in r.s.d.doc.blocks {
+        match b {
+            .Details { id: at, .. } => { id = at; break }
+            _ => {}
+        }
+    }
+    id
+}
+
+fn Rig.ready_image(mut r: Rig, src: str, w: f32, h: f32) {
+    r.s.media.assets.insert(media.image_key(doc.ImageSrc.File(src.clone())), .Ready(ui.ImageId { raw: 7u32 }, [w, h]))
+    r.s.media.rev = r.s.media.rev + 1u64
+    r.settle()
+}
+
 test "a moved memoised row lands on the same whole pixels as a fresh draw" {
     let lines: Vec<str> = []
     for i in 0..30 { lines.push("Paragraph $i") }
@@ -246,4 +304,90 @@ test "a moved memoised row lands on the same whole pixels as a fresh draw" {
     fresh.settle()
     let want = fresh.find("CharlieDelta") ?? ui.Rect.new(-2.0, -2.0, 0.0, 0.0)
     assert got.x == want.x && got.y == want.y && got.w == want.w && got.h == want.h
+}
+
+test "a memoised row follows content, width, zoom and theme" {
+    let r = reading("A long sentence that wraps differently when the page is narrow and at larger text sizes for zoom.\n\nSecond paragraph stays here.\n")
+    let before = r.find("Second paragraph stays here.") ?? ui.Rect.new(-1.0, -1.0, 0.0, 0.0)
+    r.s.w = 420.0
+    r.settle()
+    let narrow = r.find("Second paragraph stays here.") ?? ui.Rect.new(-1.0, -1.0, 0.0, 0.0)
+    assert narrow.y > before.y
+    r.s.prefs.zoom = 1.5
+    r.settle()
+    let zoomed = r.find("Second paragraph stays here.") ?? ui.Rect.new(-1.0, -1.0, 0.0, 0.0)
+    assert zoomed.h > narrow.h && zoomed.y > narrow.y
+    let light = r.painted("Second")
+    r.s.dark = true
+    r.settle()
+    let dark = r.painted("Second")
+    assert light.is_some() && dark.is_some() && light != dark
+    let next = reader.of_text("Fresh content only.\n")
+    next.version = 1
+    r.s.d = move next
+    r.settle()
+    assert r.find("Fresh content only.").is_some() && r.find("Second paragraph stays here.").is_none()
+}
+
+test "a memoised row follows hover, selection, find hits and the focus ring" {
+    let code = reading("```rust\nfn main() {}\n```\n")
+    assert code.has_opacity(0.004)
+    let at = code.find("fn main() {}") ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+    code.send(.Move { x: at.x + 4.0, y: at.y + 4.0 })
+    assert !code.has_opacity(0.004)
+    code.send(.Move { x: 700.0, y: 740.0 })
+    assert code.has_opacity(0.004)
+
+    let text = reading("Select these words carefully.\n")
+    assert text.paints() == 0u64
+    text.s.selection.select_all(1)
+    text.settle()
+    assert text.paints() > 0u64
+
+    let find = reading("Needle one and needle two.\n")
+    find.s.matches = reader.find(mut find.s.d, "needle")
+    assert find.s.matches.len() == 2u64
+    find.s.current = .Some(0)
+    find.settle()
+    let first = find.first_fill()
+    assert first.is_some()
+    find.s.current = .Some(1)
+    find.settle()
+    let second = find.first_fill()
+    assert second.is_some() && first != second
+
+    let focus = reading("Look at [the water](water.md) now.\n")
+    assert focus.ringed().is_none()
+    for _ in 0..4 {
+        if focus.ringed().is_some() { break }
+        focus.send(.Key { key: .Tab })
+    }
+    let ring = focus.ringed()
+    assert ring.is_some() && ring == .Some(focus.w.focused())
+}
+
+test "a memoised row follows pictures arriving, details opened, and reduced motion" {
+    let picture = reading("Before.\n\n![Moon](moon.png)\n")
+    assert picture.w.slab.v.decl.images.len() == 0u64
+    picture.ready_image("/moon.png", 120.0, 60.0)
+    assert picture.w.slab.v.decl.images.len() == 1u64
+    picture.s.zoomed = .Some((1u64, 0u64))
+    picture.s.waning = 0.0
+    picture.settle()
+    assert picture.w.slab.v.decl.images.len() == 0u64
+    picture.s.waning = 0.5
+    picture.settle()
+    assert picture.w.slab.v.decl.images.len() == 1u64
+
+    let details = reading("<details>\n<summary>More</summary>\n\nsecret words\n\n</details>\n")
+    assert details.painted("secret words").is_none()
+    details.click("More")
+    assert details.find("secret words").is_some()
+
+    let closed = reading("<details>\n<summary>More</summary>\n\nsecret words\n\n</details>\n")
+    assert closed.painted("secret words").is_none()
+    let id = closed.details_id()
+    closed.s.folding = .Some((id, 0.5))
+    closed.settle()
+    assert closed.painted("secret words").is_some()
 }
