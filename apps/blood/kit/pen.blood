@@ -145,6 +145,10 @@ pub struct Pen {
 
 /// How many texts the row has so far: the number the next one gets.
 pub fn Pen.count(pen: kit.Pen) -> u64 { pen.next.to_u64() }
+/// The row's top in the view, which tables measure their visible lines against.
+pub fn Pen.row_top(pen: kit.Pen) -> f32 { pen.top }
+/// How high the view is.
+pub fn Pen.view_height(pen: kit.Pen) -> f32 { pen.view }
 /// Texts are drawn on `ground` from here on, which is opaque. Returns what they were on.
 pub fn Pen.on(mut pen: kit.Pen, ground: ui.Color) -> ui.Color { std.mem.replace(mut pen.ink.ground, ground) }
 /// The next text is a heading of this level.
@@ -211,6 +215,8 @@ fn stamp_of<Msg>(mut v: ui.View<Msg>, spans: [kit.Span], ty: kit.Type, wrap: kit
 /// it was broken at.
 fn stops_of<Msg>(mut v: ui.View<Msg>, text: str, spans: [kit.Span], ty: kit.Type, l: kit.Laid) -> Vec<kit.Stop> {
     let out: Vec<kit.Stop> = Vec.with_capacity(text.len() + 1)
+    let widths = [0.0f32; 128]
+    let cached: Option<kit.Type> = .None
     for i in 0..l.segs.len() {
         let s = l.segs[i]
         let rtl = s.level & 1u8 != 0u8
@@ -218,11 +224,14 @@ fn stops_of<Msg>(mut v: ui.View<Msg>, text: str, spans: [kit.Span], ty: kit.Type
         let whole = s.span != NO_SPAN && spans[s.span.to_u64()].object is .Some(_)
         if whole { out.push(kit.Stop { at: s.from.to_u32(), line: s.line, x: if rtl { s.x + s.w } else { s.x } }) } else {
             let own = type_of(spans, s.span, ty)
+            if cached is .None || cached != .Some(own) {
+                widths = [0.0f32; 128]
+                cached = .Some(own)
+            }
             // Letters by themselves, stretched to the run's own width: kerning is spread over it.
             let first = out.len()
             let x: f32 = 0.0
             let at = s.from
-            let widths = [0.0f32; 128]
             while at < s.to {
                 out.push(kit.Stop { at: at.to_u32(), line: s.line, x })
                 let simple = text.byte(at) < 128u8 && (at + 1 == s.to || text.byte(at + 1) < 128u8) && text.byte(at) != 13u8

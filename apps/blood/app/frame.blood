@@ -220,8 +220,9 @@ pub struct Button {
 }
 
 /// A button of the window's own: a 17 point icon, quiet until the pointer comes or it's `on`.
+fn keycaps_of(spec: str) -> Vec<str> { data.platform.keycaps(spec) }
+
 pub fn chrome_button(tips: kit.Tips, p: look.Palette, key: str, b: Button, move msg: mdow.Msg, mut v: ui.View<mdow.Msg>) {
-    let caps: Vec<str> = if b.keys.is_empty() { [] } else { data.platform.keycaps(b.keys) }
     let on = b.on
     let enabled = b.enabled
     let ground = if b.floats { p.on_elevated } else { p.on_chrome }
@@ -234,11 +235,14 @@ pub fn chrome_button(tips: kit.Tips, p: look.Palette, key: str, b: Button, move 
     v.row(key, ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), align: .Center, justify: .Center, style: st }) { mut v =>
         kit.press(mut v, move msg, b.label, (if on { ui.SELECTED } else { 0u8 }) | (if enabled { 0u8 } else { ui.DISABLED }), "")
         v.traits((if b.menu { ui.OPENS } else { 0u16 }) | (if b.toggles { ui.TOGGLES } else { 0u16 }))
-        if !caps.is_empty() && v.heard() { v.fact(.Keys, said(caps)) }
+        if v.heard() && !b.keys.is_empty() {
+            let caps = data.platform.keycaps(b.keys)
+            if !caps.is_empty() { v.fact(.Keys, said(caps)) }
+        }
         let rest = if !enabled { kit.on(p.secondary, 0.5, if b.floats { p.elevated } else { p.chrome }) } else if on { p.text } else { p.secondary }
         kit.icon_lit(mut v, "icon", b.glyph, 17.0, rest, if enabled { p.text } else { rest })
     }
-    kit.tip(mut v, tips, b.label, caps) { move act => mdow.Msg.Tip(move act) }
+    kit.tip_lazy_keys(mut v, tips, b.label, b.keys, keycaps_of) { move act => mdow.Msg.Tip(move act) }
 }
 
 /// A shortcut as a screen reader hears it: "Ctrl+K".
@@ -254,7 +258,7 @@ priv fn said(caps: [str]) -> str {
 /// `t` as the strip shows it.
 pub fn tab_item(g: mdow.Shared, t: mdow.Tab) -> kit.TabItem {
     let page = if t.path() is .Some(path) { g.notion.page_id(path).is_some() } else { false }
-    kit.TabItem { id: "t-${t.id}", title: t.title(), icon: .Some(if page { kit.icons.NOTION } else { kit.icons.DOC }) }
+    kit.TabItem { id: t.tag.clone(), x_key: t.x_key.clone(), w_key: t.w_key.clone(), seen_key: t.seen_key.clone(), title: t.title(), icon: .Some(if page { kit.icons.NOTION } else { kit.icons.DOC }) }
 }
 
 priv fn header(g: mdow.Shared, s: mdow.App, p: look.Palette, pal: kit.Pal, width: f32, mut v: ui.View<mdow.Msg>) {
@@ -266,7 +270,7 @@ priv fn header(g: mdow.Shared, s: mdow.App, p: look.Palette, pal: kit.Pal, width
             chrome_button(s.tips, p, "back", Button { glyph: kit.icons.BACK, label: "Back", keys: "mod+[", enabled: s.can_go(false) }, .Run(.Back), mut v)
             chrome_button(s.tips, p, "forward", Button { glyph: kit.icons.FORWARD, label: "Forward", keys: "mod+]", enabled: s.can_go(true) }, .Run(.Forward), mut v)
         }
-        let items: Vec<kit.TabItem> = []
+        let items: Vec<kit.TabItem> = Vec.with_capacity(s.tabs.len() + s.gone_tabs.len())
         let pending = s.companion.pending_review_paths()
         for i in 0..s.tabs.len() {
             for t in s.gone_tabs { if t.at == i { items.push(t.item.clone()) } }
@@ -281,7 +285,7 @@ priv fn header(g: mdow.Shared, s: mdow.App, p: look.Palette, pal: kit.Pal, width
                 ink: p.text, title: p.tertiary, icon: p.secondary, attention: p.alerts[3], focus: p.accent, radius: p.r(6.0), still: g.reduced_motion, eases: p.settled
                 separator: kit.Pal { paper: p.elevated, ..pal }.layer(if p.dark { 2 } else { 3 })
             }
-            kit.tab_strip(mut v, look, "tabs-scroll", items, "t-${s.tab().id}", s.tab_drag, strip_width(s, width), true, s.tips, { move act => mdow.Msg.Tip(move act) }) { act => mdow.Msg.Frame(.Tab(act)) }
+            kit.tab_strip(mut v, look, "tabs-scroll", items, s.tab().tag, s.tab_drag, strip_width(s, width), true, s.tips, { move act => mdow.Msg.Tip(move act) }) { act => mdow.Msg.Frame(.Tab(act)) }
             chrome_button(s.tips, p, "new-tab", Button { glyph: kit.icons.PLUS, label: "New Tab", keys: "mod+t" }, .Run(.NewTab), mut v)
         }
         v.row("trailing", ui.Box { w: .Fixed(TRAILING + s.controls.end), h: .Fixed(28.0), gap: 2.0, align: .Center }) { mut v =>
@@ -503,6 +507,7 @@ priv fn page(g: mdow.Shared, s: mdow.App, here: mdow.Pane, list: kit.Rows, id: u
         copied: if s.copied_code is .Some((code, _)) { .Some(code) } else { .None }
         zoomed: if s.zoomed is .Some(z) && z.pane == id { .Some((z.row, z.index)) } else { .None }
         waning: if g.reduced_motion { s.picture_left() } else { 0.0 }
+        focus_visible: s.focus_visible
     }
     v.scope_memo("doc", s.doc_memo, |move m: reader.Msg| -> mdow.Msg { .Reader(id, move m) }) { mut v =>
         if d.error is .Some(kind) { mdow.pages.unreadable(g, d, here.notion_title, kind, shown, p, mut v) }

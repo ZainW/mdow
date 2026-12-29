@@ -42,6 +42,11 @@ pub fn Pane.current_heading(p: Pane) -> Option<u64> {
 
 pub struct Tab {
     pub id: u64
+    /// Its identity words in the strip: the tab, its place, width and coming-in springs.
+    pub tag: str = ""
+    pub x_key: str = ""
+    pub w_key: str = ""
+    pub seen_key: str = ""
     pub panes: Vec<Pane>
     /// The pane that has the keyboard (0, or 1 in a split).
     pub focus: u64 = 0
@@ -356,6 +361,8 @@ pub struct App {
     pub copied_code: Option<(u64, f64)> = .None
     pub clock: f64 = 0.0
     pub focused: bool = false
+    /// The keyboard's ring is showing, for the page when a wheel changes nothing.
+    pub focus_visible: bool = false
     pub window_width: f32 = 1.0e9
     pub window_height: f32 = 800.0
     pub controls: Controls = Controls {}
@@ -474,6 +481,9 @@ pub fn App.tip(mut s: App, move act: kit.TipAct, mut tx: Tx) {
     }
     s.tips.apply(move act)
 }
+
+/// Whether a wheel that moves nothing still does something: it puts a tip away, or lights the caret.
+pub fn App.wheel_tells(s: App) -> bool { s.tips.pending() || s.focus_visible }
 
 /// Whether the window is drawn dark.
 pub fn App.dark(s: App, g: Shared) -> bool { s.palette(g).dark }

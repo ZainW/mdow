@@ -4,7 +4,7 @@ namespace mdow
 pub fn App.add_tab(mut s: App) -> u64 {
     let id = s.id()
     let pane = s.id()
-    let tab = Tab { id, panes: [Pane { id: pane }] }
+    let tab = Tab { id, tag: "t-${id}", x_key: "x-t-${id}", w_key: "w-t-${id}", seen_key: "seen-t-${id}", panes: [Pane { id: pane }] }
     // A new tab shows the same folder, kept current by the watcher: no need to read it again.
     if s.active < s.tabs.len() {
         tab.folder = s.tabs[s.active].folder.clone()

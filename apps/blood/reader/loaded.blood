@@ -22,22 +22,71 @@ pub struct LoadedDoc {
     pub find_texts: Option<Vec<Vec<str>>> = .None
     /// The diagrams drawn so far, laid out, oldest first.
     pub diagrams: Vec<reader.diagram.Laid> = []
-    /// Whether each block may be memoized: a diagram asks to be laid out and a linked image
-    /// captures the tip state, both through messages a memo replay would repeat.
-    pub memo_ok: Vec<bool> = []
+    /// The document mentions a keyboard symbol, which always looks among the fallback faces.
+    pub keyboard: bool = false
+    /// What each top-level row holds, worked out once from its block tree: `ROW_MEDIA`,
+    /// `ROW_DETAILS`, `ROW_MERMAID`, `ROW_LINKED_IMAGE`, `ROW_CODE`.
+    pub row_flags: Vec<u8> = []
+    /// How many tables each top-level row holds.
+    pub row_tables: Vec<u32> = []
 }
 
-priv fn memo_ok_block(b: doc.Block) -> bool {
-    match b {
-        // A diagram tells the page its layout on every draw; a linked image captures the tip's
-        // state; a table hides lines far from the view by its row's place on the screen.
-        .Mermaid(_) | .Table(_) => return false
-        .Images(images) => for i in images { if i.link.is_some() { return false } }
-        _ => {}
+pub const ROW_MEDIA: u8 = 1u8
+pub const ROW_DETAILS: u8 = 2u8
+pub const ROW_MERMAID: u8 = 4u8
+pub const ROW_LINKED_IMAGE: u8 = 8u8
+pub const ROW_CODE: u8 = 16u8
+
+priv fn inline_media(xs: [doc.Inline]) -> bool {
+    for x in xs {
+        match x {
+            .Image { .. } | .Math(_) => return true
+            .Strong(cs) | .Emph(cs) | .Strike(cs) | .Underline(cs) | .Mark(cs) | .Sup(cs) | .Sub(cs) => if inline_media(cs) { return true }
+            .Link { children: cs, .. } => if inline_media(cs) { return true }
+            _ => {}
+        }
     }
-    let ok = true
-    b.children { list => for inner in list { if !memo_ok_block(inner) { ok = false } } }
-    ok
+    false
+}
+
+priv fn blocks_scan(bs: [doc.Block], mut flags: u8, mut tables: u32) {
+    for b in bs { block_scan(b, mut flags, mut tables) }
+}
+
+priv fn cells_scan(cells: [Vec<doc.Inline>], mut flags: u8) {
+    for cell in cells { if inline_media(cell) { flags = flags | ROW_MEDIA } }
+}
+
+priv fn block_scan(b: doc.Block, mut flags: u8, mut tables: u32) {
+    match b {
+        .Heading { inlines, .. } => if inline_media(inlines) { flags = flags | ROW_MEDIA }
+        .Paragraph(inlines) => if inline_media(inlines) { flags = flags | ROW_MEDIA }
+        .Code(_) => flags = flags | ROW_CODE
+        .Mermaid(_) => flags = flags | ROW_MERMAID
+        .Quote(bs) | .Alert(_, _, bs) => blocks_scan(bs, mut flags, mut tables)
+        .List(l) => for item in l.items { blocks_scan(item.blocks, mut flags, mut tables) }
+        .Table(t) => {
+            tables += 1
+            cells_scan(t.head, mut flags)
+            for row in t.rows { cells_scan(row, mut flags) }
+        }
+        .Images(images) => {
+            flags = flags | ROW_MEDIA
+            for i in images { if i.link.is_some() { flags = flags | ROW_LINKED_IMAGE } }
+        }
+        .Rule => {}
+        .Math(_) => flags = flags | ROW_MEDIA
+        .Footnotes(notes) => for n in notes { blocks_scan(n.blocks, mut flags, mut tables) }
+        .Definitions(defs) => for d in defs {
+            if inline_media(d.term) { flags = flags | ROW_MEDIA }
+            for detail in d.details { blocks_scan(detail, mut flags, mut tables) }
+        }
+        .Details { summary, blocks, .. } => {
+            flags = flags | ROW_DETAILS
+            if inline_media(summary) { flags = flags | ROW_MEDIA }
+            blocks_scan(blocks, mut flags, mut tables)
+        }
+    }
 }
 
 /// The most diagrams a document keeps laid out: more than can be on screen, or a draw would lay
@@ -69,17 +118,44 @@ pub fn LoadedDoc.load(path: str, version: u64) -> LoadedDoc needs { std.sys.Fs }
             return d
         }
     }
+    d.keyboard = mentions_key(text)
     d.set(doc.parse(text, d.path))
     d
+}
+
+/// The keyboard's symbols, which the type never draws from its own face alone.
+priv fn key_symbol(c: u32) -> bool {
+    match c {
+        0x2318 | 0x21E7 | 0x2325 | 0x2303 | 0x23CE | 0x21A9 | 0x21B5 | 0x232B | 0x2326 | 0x238B | 0x21E5
+        | 0x21E4 | 0x21EA | 0x21DE | 0x21DF | 0x2324 | 0x2327 | 0x23CF => true
+        _ => false
+    }
+}
+
+fn mentions_key(text: str) -> bool {
+    let i: u64 = 0
+    let n = text.len()
+    while i < n {
+        if text.byte(i) < 0x80u8 { i += 1; continue }
+        let (c, next) = kit.char_at(text, i)
+        if key_symbol(c) { return true }
+        i = next
+    }
+    false
 }
 
 fn LoadedDoc.set(mut d: LoadedDoc, move parsed: doc.Doc) {
     d.gaps = doc.gaps(parsed.blocks)
     d.rows = []
-    d.memo_ok = []
+    d.row_flags = []
+    d.row_tables = []
     for b in parsed.blocks {
         d.rows.push(d.rows.len().to_u32())
-        d.memo_ok.push(memo_ok_block(b))
+        let flags: u8 = 0u8
+        let tables: u32 = 0u32
+        block_scan(b, mut flags, mut tables)
+        d.row_flags.push(flags)
+        d.row_tables.push(tables)
     }
     d.doc = move parsed
 }
