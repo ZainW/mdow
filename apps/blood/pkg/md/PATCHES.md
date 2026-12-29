@@ -1,9 +1,10 @@
-Copied from Blood v0.0.25 (`427981f4d5a53da52eaa1f70b75170bd23c2de46`), `pkg/md` (see LICENSE). Mdow uses
+Copied from Blood v0.0.26 (`5e39bf1df33b6f948a10ad29dc8060682bf0233d`), `pkg/md` (see LICENSE). Mdow uses
 the event stream.
 
 - The terminal renderer is gone (`render_ansi.blood`, `Renderer.ansi`, `to_ansi`, `RenderMode.Ansi`),
   and `ansi` with it. The output was chosen as it ran, so every parse kept both renderers in the program.
   `package.blood` keeps upstream's `html` dependency for named character references, from the toolchain.
+  The ANSI assertions in the other tests are gone with it.
 - `Inlines.math_dollars(true)` makes `$` and `$$` delimit opaque `Inline.Math`
   events with comrak's whitespace, backslash and digit rules. Off by default.
 - Expose the parser's entity and punctuation unescaper for fence info strings.
