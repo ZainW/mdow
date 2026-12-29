@@ -354,3 +354,25 @@ test "a drawing shows the pictures it links to in files beside it" {
         assert middle("<image href=\"red.png\" width=\"20\" height=\"10\"/>", .None) == [0, 0, 0, 0]
     }
 }
+
+test "media revision moves when what rows draw from it changes" {
+    let m = media.Media.new()
+    let r0 = m.rev
+    m.land(.Depth("math:0:16:x", 2.0))
+    assert m.rev != r0
+    let r1 = m.rev
+    m.land(.Failed("file:/no", "No image"))
+    assert m.rev != r1
+    let r2 = m.rev
+    m.request_image(.Missing)
+    assert m.rev != r2
+    let r3 = m.rev
+    m.recolored(0)
+    assert m.rev != r3
+    let r4 = m.rev
+    m.land(.Failed("file:/later", "Later"))
+    let r5 = m.rev
+    assert r5 != r4
+    m.retry(|p: str| p == "/later")
+    assert m.rev != r5
+}

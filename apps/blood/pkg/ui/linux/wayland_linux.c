@@ -782,14 +782,16 @@ UI_LINUX_INTERNAL void sync_wayland_min_size(LinuxShell *s) {
 }
 
 // A keymap is `size` bytes and its trailing NUL is optional: niri sends none. NULs that pad the end
-// are dropped; one inside the text is refused.
-static struct xkb_keymap *parse_keymap(struct xkb_context *ctx, const char *text, size_t size) {
+// are dropped; one inside the text is refused. The text waits for the first key or modifier, so a
+// window that only opens and draws does not compile it.
+static bool keymap_text_ok(const char *text, size_t size, size_t *len_out) {
     size_t len = strnlen(text, size);
     for (size_t i = len; i < size; i++) {
-        if (text[i] != '\0') return NULL;
+        if (text[i] != '\0') return false;
     }
-    if (len == 0u) return NULL;
-    return xkb_keymap_new_from_buffer(ctx, text, len, XKB_KEYMAP_FORMAT_TEXT_V1, XKB_KEYMAP_COMPILE_NO_FLAGS);
+    if (len == 0u) return false;
+    *len_out = len;
+    return true;
 }
 
 static void kbd_keymap(void *d, struct wl_keyboard *k, uint32_t fmt, int32_t fd, uint32_t size) {
@@ -797,6 +799,10 @@ static void kbd_keymap(void *d, struct wl_keyboard *k, uint32_t fmt, int32_t fd,
     LinuxShell *s = d;
     if (fmt == WL_KEYBOARD_KEYMAP_FORMAT_NO_KEYMAP) {
         compose_reset(s);
+        free(s->pending_keymap);
+        s->pending_keymap = NULL;
+        s->pending_keymap_len = 0u;
+        s->kbd_dep = s->kbd_lat = s->kbd_lock = s->kbd_grp = 0u;
         if (s->xkb_st) { xkb_state_unref(s->xkb_st); s->xkb_st = NULL; }
         if (s->xkb_map) { xkb_keymap_unref(s->xkb_map); s->xkb_map = NULL; }
         if (fd >= 0) close(fd);
@@ -807,20 +813,17 @@ static void kbd_keymap(void *d, struct wl_keyboard *k, uint32_t fmt, int32_t fd,
         if (fstat(fd, &st) == 0 && st.st_size > 0 && (uint64_t)st.st_size >= (uint64_t)size) {
             char *str = mmap(NULL, size, PROT_READ, MAP_PRIVATE, fd, 0);
             if (str != MAP_FAILED) {
-                struct xkb_keymap *map = parse_keymap(s->xkb_ctx, str, (size_t)size);
-                munmap(str, size);
-                if (map) {
-                    struct xkb_state *nst = xkb_state_new(map);
-                    if (nst) {
-                        compose_reset(s);
-                        if (s->xkb_st) xkb_state_unref(s->xkb_st);
-                        if (s->xkb_map) xkb_keymap_unref(s->xkb_map);
-                        s->xkb_map = map;
-                        s->xkb_st = nst;
-                    } else {
-                        xkb_keymap_unref(map);
+                size_t len = 0u;
+                if (keymap_text_ok(str, (size_t)size, &len)) {
+                    char *copy = malloc(len);
+                    if (copy) {
+                        memcpy(copy, str, len);
+                        free(s->pending_keymap);
+                        s->pending_keymap = copy;
+                        s->pending_keymap_len = len;
                     }
                 }
+                munmap(str, size);
             }
         }
     }
@@ -836,6 +839,7 @@ static void kbd_enter(void *d, struct wl_keyboard *k, uint32_t ser, struct wl_su
 // The pointer may stay over the surface after the keyboard stops reporting modifiers.
 static void reset_keyboard_state(LinuxShell *s) {
     s->rep_active = false;
+    s->kbd_dep = s->kbd_lat = s->kbd_lock = s->kbd_grp = 0u;
     compose_reset(s);
     if (s->xkb_st) xkb_state_update_mask(s->xkb_st, 0, 0, 0, 0, 0, 0);
 }
@@ -851,6 +855,8 @@ static void kbd_key(void *d, struct wl_keyboard *k, uint32_t ser, uint32_t t, ui
     if (s->no_key) return;
     uint32_t kc = key + 8u;
     if (state == WL_KEYBOARD_KEY_STATE_PRESSED) {
+        shell_ensure_keyboard(s);
+        ensure_compose(s);
         wl_clip_set_serial(s, ser);
         wl_activation_press(s, ser);
         key_down(s, kc);
@@ -867,6 +873,11 @@ static void kbd_mods(void *d, struct wl_keyboard *k, uint32_t ser, uint32_t dep,
     (void)k; (void)ser;
     LinuxShell *s = d;
     if (s->no_key) return;
+    s->kbd_dep = dep;
+    s->kbd_lat = lat;
+    s->kbd_lock = lock;
+    s->kbd_grp = grp;
+    if (!(s->pending_keymap && (dep | lat | lock | grp) == 0u)) shell_ensure_keyboard(s);
     if (s->xkb_st) {
         xkb_state_update_mask(s->xkb_st, dep, lat, lock, 0, 0, grp);
         ui_linux_push(s, (HostEvent){ .kind = EV_MODS, .mods = xkb_mods(s->xkb_st), .t_ns = mono_ns() });
@@ -975,6 +986,7 @@ static void ptr_button(void *d, struct wl_pointer *p, uint32_t ser, uint32_t t, 
     }
     uint32_t btn = 0u;
     if (wayland_button_code(button, &btn)) {
+        shell_ensure_keyboard(s);
         bool pressed = state == WL_POINTER_BUTTON_STATE_PRESSED;
         uint8_t bit = (uint8_t)(1u << btn);
         if (pressed) s->ptr_buttons |= bit; else s->ptr_buttons &= (uint8_t)~bit;
@@ -986,6 +998,7 @@ static void ptr_axis(void *d, struct wl_pointer *p, uint32_t t, uint32_t axis, w
     (void)p; (void)t;
     LinuxShell *s = d;
     if (axis != WL_POINTER_AXIS_VERTICAL_SCROLL && axis != WL_POINTER_AXIS_HORIZONTAL_SCROLL) return;
+    shell_ensure_keyboard(s);
     // A touchpad's gain is Chromium's on Wayland, and Rune's.
     double delta = -wl_fixed_to_double(v) * (s->axis_fine ? 12.0 : 2.4);
     // The modifier keys held, and whether the deltas are a touchpad's points or a wheel's notches.
@@ -1690,6 +1703,9 @@ UI_LINUX_INTERNAL void teardown_wayland(LinuxShell *s) {
     if (s->wl_reg) { wl_registry_destroy(s->wl_reg); s->wl_reg = NULL; }
     free(reg);
     if (s->wl_dpy) { wl_display_disconnect(s->wl_dpy); s->wl_dpy = NULL; }
+    free(s->pending_keymap);
+    s->pending_keymap = NULL;
+    s->pending_keymap_len = 0u;
     if (s->xkb_st) { xkb_state_unref(s->xkb_st); s->xkb_st = NULL; }
     if (s->xkb_map) { xkb_keymap_unref(s->xkb_map); s->xkb_map = NULL; }
     s->configured = false;

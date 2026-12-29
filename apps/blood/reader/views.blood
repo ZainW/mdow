@@ -1,6 +1,82 @@
 /// The document in a pane, and what stands there when it can't be read.
 namespace reader
 
+priv fn mix(h: u64, x: u64) -> u64 { ui.stamp_mix(h, x) }
+priv fn mix_f(h: u64, x: f32) -> u64 { ui.stamp_mix(h, x.to_bits().to_u64()) }
+
+priv fn body_tag(f: data.prefs.BodyFont) -> u64 {
+    match f {
+        .Charter => 0u64
+        .Inter => 1u64
+        .System => 2u64
+        .NewYork => 3u64
+        .Georgia => 4u64
+        .Avenir => 5u64
+    }
+}
+
+priv fn code_tag(f: data.prefs.CodeFont) -> u64 {
+    match f {
+        .GeistMono => 0u64
+        .SfMono => 1u64
+        .Menlo => 2u64
+        .Monaco => 3u64
+    }
+}
+
+/// Everything a row's drawn declaration and its handlers read. A change in any of it rebuilds
+/// the row; a scroll or hover elsewhere replays it and only moves it.
+priv fn details_rev(b: doc.Block, toggled: Set<u64>) -> u64 {
+    let h = 0u64
+    match b {
+        .Details { id, .. } => { h = mix(h, ui.stamp_mix(id, 1u64 + if toggled.contains(id) { 1u64 } else { 0u64 })) }
+        _ => {}
+    }
+    b.children { list => for inner in list { h = mix(h, details_rev(inner, toggled)) } }
+    h
+}
+
+priv fn row_rev(d: LoadedDoc, page: Page, i: u64, side: f32, st: ReadStyle, p: look.Palette, top: f32, bottom: f32, hits: [Hit]) -> u64 {
+    let h = mix(0x9e37_79b9_7f4a_7c15u64, d.version)
+    let h = mix(h, page.pane)
+    let h = mix(h, p.id.to_u64())
+    let h = mix(h, page.media.rev)
+    let h = mix(h, match page.copied { .Some(id) => 1u64 + id, .None => 0u64 })
+    let h = mix_f(h, page.width)
+    let h = mix_f(h, st.size)
+    let h = mix_f(h, st.line)
+    let h = mix_f(h, st.column)
+    let h = mix(h, body_tag(st.body))
+    let h = mix(h, code_tag(st.code))
+    let h = mix_f(h, side)
+    let h = mix(h, i)
+    let h = mix_f(h, top)
+    let h = mix_f(h, bottom)
+    let h = mix(h, page.selection.rev(page.pane))
+    let name = d.rows[i]
+    let h = mix(h, page.list.under_rev(name))
+    let h = mix(h, page.list.zone_rev(name))
+    let h = mix(h, page.list.across_rev(name))
+    let h = mix(h, page.list.ringed_rev())
+    let h = mix(h, page.list.place_rev(i))
+    let zr: u64 = if page.zoomed is .Some(z) && z.0 == i { 1u64 + z.1 } else { 0u64 }
+    let h = mix(h, zr)
+    let h = mix_f(h, page.waning)
+    let h = mix(h, match page.folding {
+        .Some((at, left)) => ui.stamp_mix(at, left.to_bits().to_u64())
+        .None => 0u64
+    })
+    let h = mix(h, details_rev(d.doc.blocks[i], d.toggled))
+    let h = mix(h, hits.len())
+    for hit in hits {
+        h = mix(h, hit.text)
+        h = mix(h, hit.range.start)
+        h = mix(h, hit.range.end)
+        h = mix(h, if hit.current { 1u64 } else { 0u64 })
+    }
+    h
+}
+
 /// Draws row `i` of `d`, with the room around it, in a column `st.column` wide between margins of
 /// `side`.
 priv fn row(d: LoadedDoc, page: Page, i: u64, side: f32, st: ReadStyle, p: look.Palette, list: kit.Rows, mut pen: kit.Pen, mut v: ui.View<Msg>) {
@@ -18,14 +94,36 @@ priv fn row(d: LoadedDoc, page: Page, i: u64, side: f32, st: ReadStyle, p: look.
         k += 1
     }
     let zoomed: Option<u64> = if page.zoomed is .Some(z) && z.0 == i { .Some(z.1) } else { .None }
-    let c = reader.blocks.Ctx {
-        p, st, pane: page.pane, row: i, list, media: page.media, hits: hits, copied: page.copied, toggled: d.toggled, folding: page.folding, diagrams: d.diagrams, zoomed, waning: page.waning, tips: page.tips
-    }
-    let pictures: u64 = 0
     let (top, bottom) = around(d, i, st)
-    v.row(row_key(page.pane, d.rows[i]), ui.Box { justify: .Center, pad: ui.Insets { left: side, right: side, top, bottom } }) { mut v =>
-        v.col("block", ui.Box { w: .Fixed(st.column) }) { mut v =>
-            reader.blocks.block(c, mut pen, mut pictures, d.doc.blocks[i], st.column, p.text, 0, mut v)
+    let key = row_key(page.pane, d.rows[i])
+    let box = ui.Box { justify: .Center, pad: ui.Insets { left: side, right: side, top, bottom } }
+    let can_memo = i < d.memo_ok.len() && d.memo_ok[i] && list.drawn_row(d.rows[i])
+    if can_memo {
+        if v.begin_memo(key, row_rev(d, page, i, side, st, p, top, bottom, hits)) is .Some(m) {
+            let completed = false
+            defer { if completed { v.end_memo(move m) } else { v.abort_memo(move m) } }
+            let c = reader.blocks.Ctx {
+                p, st, pane: page.pane, row: i, list, media: page.media, hits: hits, copied: page.copied, toggled: d.toggled, folding: page.folding, diagrams: d.diagrams, zoomed, waning: page.waning, tips: page.tips
+            }
+            let g = v.open_row(key, box)
+            defer v.end(move g)
+            if !v.is_probe || ui.engine.probe_enter(v) {
+                let pictures: u64 = 0
+                v.col("block", ui.Box { w: .Fixed(st.column) }) { mut v =>
+                    reader.blocks.block(c, mut pen, mut pictures, d.doc.blocks[i], st.column, p.text, 0, mut v)
+                }
+            }
+            completed = true
+        }
+    } else {
+        let c = reader.blocks.Ctx {
+            p, st, pane: page.pane, row: i, list, media: page.media, hits: hits, copied: page.copied, toggled: d.toggled, folding: page.folding, diagrams: d.diagrams, zoomed, waning: page.waning, tips: page.tips
+        }
+        let pictures: u64 = 0
+        v.row(key, box) { mut v =>
+            v.col("block", ui.Box { w: .Fixed(st.column) }) { mut v =>
+                reader.blocks.block(c, mut pen, mut pictures, d.doc.blocks[i], st.column, p.text, 0, mut v)
+            }
         }
     }
 }
@@ -36,7 +134,7 @@ pub fn document(d: LoadedDoc, page: Page, p: look.Palette, mut v: ui.View<Msg>) 
     let st = ReadStyle { column, ..page.style }
     let ink = kit.PageInk {
         selection: p.selection, selecting: p.selecting, ground: p.paper, radius: p.r(4.0), hit: p.find_match, hit_ink: p.text, current: p.find_current, current_ink: p.on_find_current
-        link: p.accent_text, thumb: p.wash(p.text, 0.2), thumb_rest: p.line
+        link: p.accent_text, thumb: p.thumb, thumb_rest: p.line
     }
     let sizing: u64 = 0xCBF29CE484222325
     for x in [st.size, st.line, st.column] { sizing = (sizing ^ x.to_bits().to_u64()).wrapping_mul(0x100000001B3) }

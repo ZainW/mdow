@@ -3,7 +3,7 @@
 namespace ui
 
 /// Linear sRGB RGBA color (straight alpha on input; premultiplied when encoded to GPU).
-@derive(Hash, Copy)
+@derive(Copy)
 pub struct Color {
     r: f32
     g: f32
@@ -14,6 +14,26 @@ pub struct Color {
 impl std.Eq for Color {
     @inline(always)
     fn eq(a: Color, b: Color) -> bool { a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a }
+}
+
+@inline
+priv fn color_bits(v: f32) -> u64 {
+    let b = v.to_bits()
+    let mag = b & (std.f32.SIGN - 1)
+    if mag > std.f32.INF { 0x7fc0_0000u64 }
+    else if b == std.f32.SIGN { 0u64 }
+    else { b.to_u64() }
+}
+
+/// Pack channels into two words and mix both lanes together instead of the
+/// derived four-step FNV chain, which ran for every style colour intern.
+impl std.Hash for Color {
+    @inline
+    fn hash(c: Color) -> u64 {
+        let lo = color_bits(c.r) | (color_bits(c.g) << 32)
+        let hi = color_bits(c.b) | (color_bits(c.a) << 32)
+        std.hash.mix64(lo.wrapping_mul(0x9e37_79b9_7f4a_7c15u64) ^ hi.wrapping_mul(0xc2b2_ae3d_27d4_eb4fu64))
+    }
 }
 
 @inline(always)

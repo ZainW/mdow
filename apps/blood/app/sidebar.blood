@@ -461,13 +461,14 @@ priv fn footer(s: mdow.App, p: look.Palette, mut v: ui.View<mdow.Msg>) {
     v.row("footer", ui.Box { pad: ui.Insets.all(8.0), gap: 4.0, align: .Center }) { mut v =>
         let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, s.sidebar_width(), 0.5), fill: p.line })
         let keys = data.platform.keys("mod+comma")
-        kit.chrome_button(mut v, p.kit(), "settings", kit.ChromeButton {
+        let pal = p.kit()
+        kit.chrome_button(mut v, pal, "settings", kit.ChromeButton {
             icon: .Some(kit.icons.GEAR), icon_size: 17.0, title: "Settings", keys_said: keys.clone()
         }, .Run(.Settings))
         kit.tip(mut v, s.tips, "Settings", [keys]) { move act => mdow.Msg.Tip(move act) }
         v.spacer("gap", .Fill, .Fixed(1.0))
         let title = if p.dark { "Switch to Light" } else { "Switch to Dark" }
-        kit.chrome_button(mut v, p.kit(), "appearance", kit.ChromeButton {
+        kit.chrome_button(mut v, pal, "appearance", kit.ChromeButton {
             icon: .Some(if p.dark { kit.icons.SUN } else { kit.icons.MOON }), icon_size: 17.0, title: title.clone()
         }, .Run(.ToggleAppearance))
         kit.tip(mut v, s.tips, title, []) { move act => mdow.Msg.Tip(move act) }
@@ -790,6 +791,32 @@ priv fn files_view(s: mdow.App, p: look.Palette, mut v: ui.View<mdow.Msg>) {
     }
 }
 
+priv fn outline_rev(g: mdow.Shared, s: mdow.App, p: look.Palette) -> u64 {
+    let h = ui.stamp_mix(0x8d3a_67c4_2f19_b5e1u64, p.id.to_u64())
+    let h = ui.stamp_mix(h, if p.settled { 1u64 } else { 0u64 })
+    let h = ui.stamp_mix(h, s.sidebar_width().to_bits().to_u64())
+    let h = ui.stamp_mix(h, s.sidebar.ringed.bits)
+    let h = ui.stamp_mix(h, match s.sidebar.reveal { .Some(v) => v + 1u64, .None => 0u64 })
+    let h = ui.stamp_mix(h, s.sidebar.area.bits)
+    let h = ui.stamp_mix(h, s.sidebar.top.to_bits().to_u64())
+    let h = ui.stamp_mix(h, s.sidebar.view.to_bits().to_u64())
+    let h = ui.stamp_mix(h, s.sidebar.revision)
+    let h = ui.stamp_mix(h, s.notion_revision)
+    let h = ui.stamp_mix(h, g.notion.revision())
+    let pane = s.here()
+    let h = ui.stamp_mix(h, pane.id)
+    match pane.doc {
+        .Some(d) => {
+            let h = ui.stamp_mix(h, d.version)
+            let h = ui.stamp_mix(h, if d.error.is_some() { 1u64 } else { 0u64 })
+            let h = ui.stamp_mix(h, d.doc.headings.len())
+            let h = ui.stamp_mix(h, match pane.current_heading() { .Some(v) => v + 1u64, .None => 0u64 })
+            h
+        }
+        .None => ui.stamp_mix(h, 0xffff_ffff_ffff_ffffu64)
+    }
+}
+
 pub fn view(g: mdow.Shared, s: mdow.App, p: look.Palette, mut v: ui.View<mdow.Msg>) {
     v.col("sidebar", ui.Box { w: .Fixed(s.sidebar_width()), h: .Fill, pad: ui.Insets { top: 2.0 } }) { mut v =>
         tabs(s, p, mut v)
@@ -797,7 +824,10 @@ pub fn view(g: mdow.Shared, s: mdow.App, p: look.Palette, mut v: ui.View<mdow.Ms
             kit.say(mut v, s.prefs.sidebar_mode.name(), 0, "")
             v.part(.Tabpanel)
             match s.prefs.sidebar_mode {
-                .Outline => outline(g, s, p, mut v)
+                .Outline => if v.begin_memo("outline-rows", outline_rev(g, s, p)) is .Some(m) {
+                    outline(g, s, p, mut v)
+                    v.end_memo(move m)
+                }
                 .Files => files_view(s, p, mut v)
                 .Recents => recents(g, s, p, mut v)
                 .Search => mdow.folder_search.view(g, s, p, mut v)

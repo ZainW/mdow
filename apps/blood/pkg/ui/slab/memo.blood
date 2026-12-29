@@ -71,7 +71,7 @@ struct Recording { slot: u64, start: MemoStart }
 
 /// Allocated only when an app opts in. The active count includes each
 /// requested key once, even when its producer has to run again.
-struct MemoBook<Msg> {
+pub struct MemoBook<Msg> {
     entries: Vec<MemoEntry<Msg>>
     buckets: Vec<u32> = []
     draw: u64 = 1
@@ -97,6 +97,11 @@ struct OpenMemo {
     read_measure_before: bool = false
     miss_measure_before: bool = false
 }
+
+namespace ui.engine
+
+/// A fresh memo book for one persistent scope.
+pub fn MemoBook.new<Msg>() -> MemoBook<Msg> { MemoBook { entries: [] } }
 
 namespace ui
 
@@ -450,25 +455,38 @@ priv fn append_nodes_with(src: Decl, a: MemoStart, parent: u32, msgs: u64, style
     }
     let n_nodes = src.len() - a.nodes
     if n_nodes > 0u64 {
-        dst.parent.reserve(n_nodes)
-        dst.end.reserve(n_nodes)
-        dst.text_at.reserve(n_nodes)
-        dst.msg.reserve(n_nodes)
-        dst.style.reserve(n_nodes)
-    }
-    for i in a.nodes..src.len() {
-        let p = src.parent[i]
-        dst.parent.push(if p == ui.NO_NODE || p.to_u64() < a.nodes { parent } else { shifted_index(p, a.nodes, base) })
-        dst.end.push(shifted_index(src.end[i], a.nodes, base))
-        dst.text_at.push(shifted_index(src.text_at[i], a.bytes, bytes))
-        let msg = src.msg[i]
-        if msg is .Some(k) { dst.msg.push(.Some(shifted_index(k, a.msgs, msgs))) }
-        else { dst.msg.push(.None) }
-        let old = src.style[i].to_u64()
-        let slot = if old == 0 { 0u32 }
-            else if styles.len() > 0 { styles[old] }
-            else { dst.intern_style((base + i - a.nodes).to_u32(), src.styles[old]) }
-        dst.style.push(slot)
+        append_tail(src.parent, a.nodes, mut dst.parent)
+        append_tail(src.end, a.nodes, mut dst.end)
+        append_tail(src.text_at, a.nodes, mut dst.text_at)
+        append_tail(src.msg, a.nodes, mut dst.msg)
+        let ps = dst.parent.slice_mut(base, base + n_nodes)
+        let es = dst.end.slice_mut(base, base + n_nodes)
+        let ts = dst.text_at.slice_mut(base, base + n_nodes)
+        let ms = dst.msg.slice_mut(base, base + n_nodes)
+        for j in 0..n_nodes {
+            let p = ps[j]
+            if p != ui.NO_NODE && p.to_u64() >= a.nodes { ps[j] = shifted_index(p, a.nodes, base) }
+            else { ps[j] = parent }
+            es[j] = shifted_index(es[j], a.nodes, base)
+            ts[j] = shifted_index(ts[j], a.bytes, bytes)
+            let msg = ms[j]
+            if msg is .Some(k) { ms[j] = .Some(shifted_index(k, a.msgs, msgs)) }
+        }
+        if styles.len() > 0u64 {
+            append_tail(src.style, a.nodes, mut dst.style)
+            let ss = dst.style.slice_mut(base, base + n_nodes)
+            for j in 0..n_nodes {
+                let old = ss[j].to_u64()
+                if old != 0 { ss[j] = styles[old] }
+            }
+        } else {
+            dst.style.reserve(n_nodes)
+            for j in 0..n_nodes {
+                let old = src.style[a.nodes + j].to_u64()
+                let slot = if old == 0 { 0u32 } else { dst.intern_style((base + j).to_u32(), src.styles[old]) }
+                dst.style.push(slot)
+            }
+        }
     }
     indexed
 }
@@ -494,72 +512,104 @@ priv fn has_extras(src: Decl, a: MemoStart) -> bool {
 fn append_extras(src: Decl, a: MemoStart, msgs: u64, mut dst: Decl) {
     let base = dst.len()
     let bytes = dst.bytes.len()
-    reserve_tail(src.slides.len(), a.slides, mut dst.slides)
-    for i in a.slides..src.slides.len() {
-        let item = src.slides[i]
-        dst.slides.push(TextSlide { node: shifted_index(item.node, a.nodes, base), ..item })
+    let n_slides = src.slides.len() - a.slides
+    if n_slides > 0u64 {
+        let at = dst.slides.len()
+        append_tail(src.slides, a.slides, mut dst.slides)
+        let xs = dst.slides.slice_mut(at, at + n_slides)
+        for i in 0..n_slides { xs[i].node = shifted_index(xs[i].node, a.nodes, base) }
     }
-    reserve_tail(src.live_boxes.len(), a.live_boxes, mut dst.live_boxes)
-    for i in a.live_boxes..src.live_boxes.len() {
-        let item = src.live_boxes[i]
-        dst.live_boxes.push(LiveAt { node: shifted_index(item.node, a.nodes, base), ..item })
+    let n_live = src.live_boxes.len() - a.live_boxes
+    if n_live > 0u64 {
+        let at = dst.live_boxes.len()
+        append_tail(src.live_boxes, a.live_boxes, mut dst.live_boxes)
+        let xs = dst.live_boxes.slice_mut(at, at + n_live)
+        for i in 0..n_live { xs[i].node = shifted_index(xs[i].node, a.nodes, base) }
     }
-    reserve_tail(src.paints.len(), a.paints, mut dst.paints)
-    for i in a.paints..src.paints.len() {
-        let item = src.paints[i]
-        dst.paints.push(PaintAt { node: shifted_index(item.node, a.nodes, base), ..item })
+    let n_paints = src.paints.len() - a.paints
+    if n_paints > 0u64 {
+        let at = dst.paints.len()
+        append_tail(src.paints, a.paints, mut dst.paints)
+        let xs = dst.paints.slice_mut(at, at + n_paints)
+        for i in 0..n_paints { xs[i].node = shifted_index(xs[i].node, a.nodes, base) }
     }
-    reserve_tail(src.paint_texts.len(), a.paint_texts, mut dst.paint_texts)
-    for i in a.paint_texts..src.paint_texts.len() {
-        let item = src.paint_texts[i]
-        dst.paint_texts.push(PaintTextAt {
-            node: shifted_index(item.node, a.nodes, base)
-            byte_off: shifted_index(item.byte_off, a.bytes, bytes)
-            ..item
-        })
+    let n_pt = src.paint_texts.len() - a.paint_texts
+    if n_pt > 0u64 {
+        let at = dst.paint_texts.len()
+        append_tail(src.paint_texts, a.paint_texts, mut dst.paint_texts)
+        let xs = dst.paint_texts.slice_mut(at, at + n_pt)
+        for i in 0..n_pt {
+            xs[i].node = shifted_index(xs[i].node, a.nodes, base)
+            xs[i].byte_off = shifted_index(xs[i].byte_off, a.bytes, bytes)
+        }
     }
-    reserve_tail(src.marks.len(), a.marks, mut dst.marks)
-    for i in a.marks..src.marks.len() {
-        let m = src.marks[i]
-        if m.draggable || m.input_handler { dst.has_routes = true }
-        let value_at = if m.value_len == 0u32 { 0u32 } else { shifted_index(m.value_at, a.bytes, bytes) }
-        let name: Option<(u32, u32)> = if m.name is .Some((at, len)) { .Some((shifted_index(at, a.bytes, bytes), len)) } else { .None }
-        dst.marks.push(Mark { node: shifted_index(m.node, a.nodes, base), value_at, name, ..m })
+    let n_marks = src.marks.len() - a.marks
+    if n_marks > 0u64 {
+        let at = dst.marks.len()
+        append_tail(src.marks, a.marks, mut dst.marks)
+        let xs = dst.marks.slice_mut(at, at + n_marks)
+        let routes = false
+        for i in 0..n_marks {
+            xs[i].node = shifted_index(xs[i].node, a.nodes, base)
+            if xs[i].value_len != 0u32 { xs[i].value_at = shifted_index(xs[i].value_at, a.bytes, bytes) }
+            let nm = xs[i].name
+            if nm is .Some(pair) {
+                let (off, len) = pair
+                xs[i].name = .Some((shifted_index(off, a.bytes, bytes), len))
+            }
+            if xs[i].draggable || xs[i].input_handler { routes = true }
+        }
+        if routes { dst.has_routes = true }
     }
-    reserve_tail(src.shares.len(), a.shares, mut dst.shares)
-    for i in a.shares..src.shares.len() {
-        let s = src.shares[i]
-        dst.shares.push(Share { node: shifted_index(s.node, a.nodes, base), ..s })
+    let n_shares = src.shares.len() - a.shares
+    if n_shares > 0u64 {
+        let at = dst.shares.len()
+        append_tail(src.shares, a.shares, mut dst.shares)
+        let xs = dst.shares.slice_mut(at, at + n_shares)
+        for i in 0..n_shares { xs[i].node = shifted_index(xs[i].node, a.nodes, base) }
     }
-    reserve_tail(src.images.len(), a.images, mut dst.images)
-    for i in a.images..src.images.len() {
-        let s = src.images[i]
-        dst.images.push(ImageAt { node: shifted_index(s.node, a.nodes, base), ..s })
+    let n_images = src.images.len() - a.images
+    if n_images > 0u64 {
+        let at = dst.images.len()
+        append_tail(src.images, a.images, mut dst.images)
+        let xs = dst.images.slice_mut(at, at + n_images)
+        for i in 0..n_images { xs[i].node = shifted_index(xs[i].node, a.nodes, base) }
     }
-    reserve_tail(src.icons.len(), a.icons, mut dst.icons)
-    for i in a.icons..src.icons.len() {
-        let s = src.icons[i]
-        dst.icons.push(IconAt { node: shifted_index(s.node, a.nodes, base), ..s })
+    let n_icons = src.icons.len() - a.icons
+    if n_icons > 0u64 {
+        let at = dst.icons.len()
+        append_tail(src.icons, a.icons, mut dst.icons)
+        let xs = dst.icons.slice_mut(at, at + n_icons)
+        for i in 0..n_icons { xs[i].node = shifted_index(xs[i].node, a.nodes, base) }
     }
-    reserve_tail(src.surfaces.len(), a.surfaces, mut dst.surfaces)
-    for i in a.surfaces..src.surfaces.len() {
-        let s = src.surfaces[i]
-        dst.surfaces.push(SurfaceAt { node: shifted_index(s.node, a.nodes, base), ..s })
+    let n_surfaces = src.surfaces.len() - a.surfaces
+    if n_surfaces > 0u64 {
+        let at = dst.surfaces.len()
+        append_tail(src.surfaces, a.surfaces, mut dst.surfaces)
+        let xs = dst.surfaces.slice_mut(at, at + n_surfaces)
+        for i in 0..n_surfaces { xs[i].node = shifted_index(xs[i].node, a.nodes, base) }
     }
-    reserve_tail(src.tris.len(), a.tris, mut dst.tris)
-    for i in a.tris..src.tris.len() {
-        let t = src.tris[i]
-        dst.tris.push(TriAt { node: shifted_index(t.node, a.nodes, base), ..t })
+    let n_tris = src.tris.len() - a.tris
+    if n_tris > 0u64 {
+        let at = dst.tris.len()
+        append_tail(src.tris, a.tris, mut dst.tris)
+        let xs = dst.tris.slice_mut(at, at + n_tris)
+        for i in 0..n_tris { xs[i].node = shifted_index(xs[i].node, a.nodes, base) }
     }
-    reserve_tail(src.sprung.len(), a.sprung, mut dst.sprung)
-    for i in a.sprung..src.sprung.len() {
-        dst.sprung.push(shifted_index(src.sprung[i], a.nodes, base))
+    let n_sprung = src.sprung.len() - a.sprung
+    if n_sprung > 0u64 {
+        let at = dst.sprung.len()
+        append_tail(src.sprung, a.sprung, mut dst.sprung)
+        let xs = dst.sprung.slice_mut(at, at + n_sprung)
+        for i in 0..n_sprung { xs[i] = shifted_index(xs[i], a.nodes, base) }
     }
-    reserve_tail(src.keys.len(), a.keys, mut dst.keys)
-    for i in a.keys..src.keys.len() {
-        let k = src.keys[i]
+    let n_keys = src.keys.len() - a.keys
+    if n_keys > 0u64 {
+        let at = dst.keys.len()
+        append_tail(src.keys, a.keys, mut dst.keys)
+        let xs = dst.keys.slice_mut(at, at + n_keys)
+        for i in 0..n_keys { xs[i].msg = shifted_index(xs[i].msg, a.msgs, msgs) }
         dst.has_routes = true
-        dst.keys.push(KeyBind { msg: shifted_index(k.msg, a.msgs, msgs), ..k })
     }
     let stroke_base = dst.strokes.len()
     if src.strokes.len() > a.strokes {
@@ -567,17 +617,16 @@ fn append_extras(src: Decl, a: MemoStart, msgs: u64, mut dst: Decl) {
         append_tail(src.canvas_clip, a.strokes, mut dst.canvas_clip)
         append_tail(src.drift, a.strokes, mut dst.drift)
     }
-    if src.canvases.len() > a.canvases {
-        reserve_tail(src.canvases.len(), a.canvases, mut dst.canvases)
-        for i in a.canvases..src.canvases.len() {
-            let rec = src.canvases[i]
-            dst.canvases.push(ui.canvas.Rec {
-                node: shifted_index(rec.node, a.nodes, base)
-                from: shifted_index(rec.from, a.strokes, stroke_base)
-                to: shifted_index(rec.to, a.strokes, stroke_base)
-                clip_ix: ui.engine.NO_CLIP
-                ..rec
-            })
+    let n_canvases = src.canvases.len() - a.canvases
+    if n_canvases > 0u64 {
+        let at = dst.canvases.len()
+        append_tail(src.canvases, a.canvases, mut dst.canvases)
+        let xs = dst.canvases.slice_mut(at, at + n_canvases)
+        for i in 0..n_canvases {
+            xs[i].node = shifted_index(xs[i].node, a.nodes, base)
+            xs[i].from = shifted_index(xs[i].from, a.strokes, stroke_base)
+            xs[i].to = shifted_index(xs[i].to, a.strokes, stroke_base)
+            xs[i].clip_ix = ui.engine.NO_CLIP
         }
     }
 }
@@ -697,7 +746,10 @@ priv fn View.begin_memo_slot<Msg: std.Clone>(mut v: View<Msg>, parent: u32, i: u
             v.next_ord[top] = v.next_ord[top].wrapping_add(ord_delta)
         }
         if v.memo.entries[i].reads_viewport { v.reads_viewport = true }
-        if v.memo.entries[i].reads_hover { v.reads_hover = true }
+        if v.memo.entries[i].reads_hover {
+            v.reads_hover = true
+            v.hover_reads.push(ui.HoverRead { kind: .Any, id: ui.Id.none(), hit: false })
+        }
         if v.memo.entries[i].reads_measure { v.reads_measure = true }
         if v.memo.entries[i].measure_miss { v.measure_miss = true }
         let first = v.decl.len()

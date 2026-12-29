@@ -1476,3 +1476,31 @@ test "View.scope marks child memo uncached so begin_memo skips claim and capture
     assert v.memo_poisoned && v.reads_viewport
     v.finish_build()
 }
+
+
+struct ScopeMemoRig { v: ui.View<CopyParent>, book: u64, runs: u64 = 0 }
+
+fn ScopeMemoRig.frame(mut r: ScopeMemoRig, stamp: u64) {
+    ui.scope_memo_advance<CopyChild>(r.book)
+    r.v.begin()
+    r.v.scope_memo("outer", r.book, wrap_copy_a, |mut child| {
+        if child.begin_memo("row", stamp) is .Some(mg) {
+            r.runs += 1
+            for _i in 0..10 { child.space() }
+            child.label("row")
+            child.end_memo(move mg)
+        }
+    })
+    r.v.finish_build()
+}
+
+test "scope_memo keeps inner memos across frames and rebuilds on a changed stamp" {
+    let r = ScopeMemoRig { v: ui.View.empty<CopyParent>(320.0, 200.0), book: ui.scope_memo_new<CopyChild>() }
+    for _frame in 0..3 { r.frame(7u64) }
+    assert r.runs == 1
+    r.frame(8u64)
+    assert r.runs == 2
+    r.frame(8u64)
+    assert r.runs == 2
+    ui.scope_memo_drop<CopyChild>(r.book)
+}

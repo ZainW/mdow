@@ -729,7 +729,7 @@ priv fn prepare_build_view<Msg>(mut w: Scene<Msg>) -> bool {
     w.staged_measure_dropped = false
     if w.staged && !measure_dropped && w.pending_focus_key.is_none()
         && w.draft.now_ns == w.now_ns && w.draft.vw == w.slab.v.vw && w.draft.vh == w.slab.v.vh
-        && (!w.draft.reads_hover || w.draft.hovered == w.eph.hover)
+        && !w.draft.hover_change_rebuilds(w.eph.hover, w.draft.decl)
         && !w.draft.measure_stale() && !(w.draft.springs.moving && w.draft.springs.pref != w.motion.pref) {
         swap_draw_target(mut w)
         w.staged = false
@@ -783,7 +783,7 @@ fn step_end_draw<Msg>(mut w: Scene<Msg>, kind: ui.engine.FrameKind) {
         w.refresh_pending_input_leave()
         w.drag_cleared_leave_target = if w.eph.pointer is .Touches { .. } { .None } else { w.eph.input_hover }
     }
-    if w.slab.v.reads_hover && w.eph.hover != w.slab.v.hovered {
+    if scene_hover_rebuilds(w) {
         w.pending = w.pending.join(ui.engine.FrameKind.Rebuild { cause: hover_cause(w) })
     }
     let _ = resolve_pending_focus_key(mut w)
@@ -920,7 +920,7 @@ priv fn begin_probe_draw<Msg>(mut w: Scene<Msg>, target: ui.Id, include_self: bo
                 if can_prune {
                     let stale = (w.pending is ui.engine.FrameKind.Rebuild { cause: ui.engine.Cause.Open })
                         || (w.pending is ui.engine.FrameKind.Rebuild { cause: ui.engine.Cause.Viewport })
-                        || (pv.reads_hover && pv.hovered != w.eph.hover)
+                        || pv.hover_change_rebuilds(w.eph.hover, pv.decl)
                         || (pv.reads_viewport && (pv.vw != w.slab.v.vw || pv.vh != w.slab.v.vh))
                     if !stale {
                         w.draft.seed_probe(pv.decl, target, include_self)
@@ -932,7 +932,7 @@ priv fn begin_probe_draw<Msg>(mut w: Scene<Msg>, target: ui.Id, include_self: bo
         }
     } else if can_prune {
         let stale = (w.pending is ui.engine.FrameKind.Rebuild { cause: _ })
-            || (w.slab.v.reads_hover && w.slab.v.hovered != w.eph.hover)
+            || w.slab.v.hover_change_rebuilds(w.eph.hover, w.slab.v.decl)
         if !stale {
             w.draft.seed_probe(w.slab.v.decl, target, include_self)
         }
@@ -1150,12 +1150,7 @@ fn step_begin<Msg, S: ui.engine.Backend>(mut w: ui.Scene<Msg>, mut shell: S) -> 
         hover_only = false
         w.scroll_moved = true
     }
-    let hover_stale = if w.staged {
-        w.draft.reads_hover && w.eph.hover != w.draft.hovered
-    } else {
-        w.slab.v.reads_hover && w.eph.hover != w.slab.v.hovered
-    }
-    if hover_stale {
+    if scene_hover_rebuilds(w) {
         kind = kind.join(ui.engine.FrameKind.Rebuild { cause: hover_cause(w) })
         hover_only = false
     }
@@ -1388,7 +1383,6 @@ priv fn can_reuse_shown_pose<Msg>(
         && !w.slab.shown.scrolling
         && !w.slab.shown.moving
         && !w.slab.shown.bounds_settled
-        && !w.slab.shown.has_hover_effects
         // `kind is .Paint` never calls `start_tracks`; with zero active tracks/handoffs,
         // `!morph.pending`, `!sizing && !stretching && !styling`, and no exiting ghosts,
         // `.Full` and `.Reduced` commit the same quiescent pose as `.Instant`.
@@ -1410,7 +1404,7 @@ priv fn can_reuse_shown_pose<Msg>(
         && w.eph.focus == w.last_commit_focus
         && w.eph.press == w.last_commit_press
         && w.eph.pointer_focus == w.last_commit_pointer_focus
-        && (!w.slab.v.reads_hover || w.eph.hover == w.slab.v.hovered)
+        && !scene_hover_rebuilds(w)
         && !w.eph.cancel_ime
         && w.eph.caret is .None
         && w.eph.selection is .None
@@ -1508,7 +1502,6 @@ priv fn Scene.step_finish_ops<Msg, S: ui.engine.Backend, T: ui.engine.TextSystem
             && !w.slab.prev.moving
             && !w.slab.prev.bounds_settled
             && !w.slab.prev.cancel_ime
-            && !w.slab.prev.has_hover_effects
             && w.last_projects_paint == projects_paint
             && (w.a11y.asleep || (w.eph.voice == w.a11y.voice
                 && w.eph.focus == w.a11y.focus
@@ -1521,7 +1514,13 @@ priv fn Scene.step_finish_ops<Msg, S: ui.engine.Backend, T: ui.engine.TextSystem
             // rewrite only the hover bit on the rotated `slab.shown` and projected quads.
             w.hover_fast_hits = w.hover_fast_hits.wrapping_add(1u64)
             w.slab.swap_shown()
-            sync_hover_state(mut w.slab.shown, mut w.slab.out, projects_paint, w.eph.hover)
+            if w.slab.shown.has_hover_effects {
+                ui.engine.sync_hover_effects(w.slab.v.decl, w.eph, mut w.slab.shown)
+                sync_scene_hover_sidecars(mut w)
+                ui.engine.project(w.slab.v.decl, w.slab.shown, projects_paint, mut w.slab.out)
+            } else {
+                sync_hover_state(mut w.slab.shown, mut w.slab.out, projects_paint, w.eph.hover)
+            }
             let _ = w.routing.prepare_at(mut w.latch, w.members, w.slab.v.decl, w.slab.laid, w.slab.shown,
                 w.slab.out.hits, w.slab.v.fields, w.slab.v.field_stops, false, w.eph.pointer_x, w.eph.pointer_y,
                 w.slab.v.vw, w.slab.v.vh, w.eph.focus, !w.staged && w.slab.v.decl.has_routes)
@@ -1599,7 +1598,7 @@ priv fn Scene.step_finish_ops<Msg, S: ui.engine.Backend, T: ui.engine.TextSystem
                     } else {
                         sync_hover_state(mut w.slab.shown, mut w.slab.out, projects_paint, next_hover)
                     }
-                    if w.slab.v.reads_hover {
+                    if scene_hover_rebuilds(w) {
                         w.pending = w.pending.join(ui.engine.FrameKind.Rebuild { cause: hover_cause(w) })
                     }
                 }
@@ -1679,15 +1678,17 @@ fn paint_if(moved: bool) -> ui.engine.FrameKind {
     if moved { ui.engine.FrameKind.Paint } else { ui.engine.FrameKind.Idle }
 }
 
+/// Whether the hover change from the last draw to `w.eph.hover` changes a hover query result.
 @budget(max_heap_allocs: 0)
-fn scene_reads_hover<Msg>(w: ui.Scene<Msg>) -> bool {
-    if w.staged { w.draft.reads_hover } else { w.slab.v.reads_hover }
+fn scene_hover_rebuilds<Msg>(w: ui.Scene<Msg>) -> bool {
+    if w.staged { w.draft.hover_change_rebuilds(w.eph.hover, w.draft.decl) }
+    else { w.slab.v.hover_change_rebuilds(w.eph.hover, w.slab.v.decl) }
 }
 
 /// Internal to `pkg/ui`: upgrades pending work to a rebuild when hover changed while active draw reads hover.
 @budget(max_heap_allocs: 0)
 fn Scene.note_hover_changed<Msg>(mut w: ui.Scene<Msg>) {
-    if scene_reads_hover(w) {
+    if scene_hover_rebuilds(w) {
         w.hover_only_paint = false
         w.pending = w.pending.join(ui.engine.FrameKind.Rebuild { cause: hover_cause(w) })
     }
@@ -2218,7 +2219,7 @@ fn InputDriver.abort<Msg>(mut d: InputDriver, mut w: ui.Scene<Msg>) {
         w.eph.input_hover = .None
         w.eph.input_ancestors.clear()
         w.eph.input_clicks.reset()
-        if left && ui.scene_reads_hover(w) {
+        if left && ui.scene_hover_rebuilds(w) {
             ui.engine.FrameKind.Rebuild { cause: ui.engine.Cause.Msg }
         } else {
             ui.paint_if(released || left || flushed || unstretched)
@@ -2626,7 +2627,7 @@ priv fn update_hover_for_input<Msg>(mut d: InputDriver, mut w: ui.Scene<Msg>, x:
     // A container can handle Move while the child keeps its own hover style.
     let moved = w.eph.hover_to(ui.pick_hover_id(w, x, y))
     if moved {
-        d.need = d.need.join(if ui.scene_reads_hover(w) {
+        d.need = d.need.join(if ui.scene_hover_rebuilds(w) {
             ui.engine.FrameKind.Rebuild { cause: ui.engine.Cause.Msg }
         } else {
             ui.engine.FrameKind.Paint
@@ -2949,7 +2950,7 @@ fn InputDriver.begin_input_with_meta<Msg: std.Clone>(mut w: ui.Scene<Msg>, ev: u
     let pointer_lifted = w.eph.follow_pointer(ev, serial)
     if pointer_lifted && w.eph.hover_to(ui.Id.none()) {
         ui.clear_hover_only_paint(mut w)
-        w.pending = w.pending.join(if ui.scene_reads_hover(w) { .Rebuild { cause: .Msg } } else { .Paint })
+        w.pending = w.pending.join(if ui.scene_hover_rebuilds(w) { .Rebuild { cause: .Msg } } else { .Paint })
     }
     if w.input_pending_leave is .Some(pl) && (!w.eph.tracks_input(pl) || !input_owner_live(w.authority, w.members, pl)) {
         w.refresh_pending_input_leave()
@@ -3082,7 +3083,7 @@ fn InputDriver.begin_input_with_meta<Msg: std.Clone>(mut w: ui.Scene<Msg>, ev: u
                     queue_input_leave(mut d, mut w, ih)
                 }
                 let moved = w.eph.hover_to(ui.pick_hover_id(w, x, y))
-                d.need = d.need.join(if moved && ui.scene_reads_hover(w) { .Rebuild { cause: .Msg } } else { .Paint })
+                d.need = d.need.join(if moved && ui.scene_hover_rebuilds(w) { .Rebuild { cause: .Msg } } else { .Paint })
                 if start_next_leave_probe(mut d, mut w) is .Some(lp) { return (move d, move lp) }
                 ui.input_finish(mut w, d.need)
                 return (InputDriver {}, .Done)
@@ -3503,7 +3504,7 @@ fn InputDriver.after_draw<Msg: std.Clone>(mut d: InputDriver, mut w: ui.Scene<Ms
                     let top_pick = w.pick(.Control, x, y)
                     let hover_id = if top_pick is .Some(hp) { ui.pointer_hover_id(w, ui.Id { bits: hp.target.owner.key }) } else { ui.Id.none() }
                     if w.eph.hover_to(hover_id) {
-                        d.need = d.need.join(if ui.scene_reads_hover(w) {
+                        d.need = d.need.join(if ui.scene_hover_rebuilds(w) {
                             ui.engine.FrameKind.Rebuild { cause: ui.engine.Cause.Msg }
                         } else {
                             ui.engine.FrameKind.Paint
@@ -4678,7 +4679,7 @@ fn input_begin<Msg: std.Clone>(mut w: Scene<Msg>, ev: Input, serial: u64) -> Inp
             w.eph.pointer_x = x
             w.eph.pointer_y = y
             let moved = w.eph.hover_to(pick_hover_id(w, x, y))
-            let hover_need = if moved && scene_reads_hover(w) {
+            let hover_need = if moved && scene_hover_rebuilds(w) {
                 ui.engine.FrameKind.Rebuild { cause: ui.engine.Cause.Msg }
             } else {
                 let already_hover_paint = w.pending is ui.engine.FrameKind.Paint && prev_hover_only
@@ -4762,7 +4763,7 @@ fn input_begin<Msg: std.Clone>(mut w: Scene<Msg>, ev: Input, serial: u64) -> Inp
             let unstretched = w.eph.stretch_release_all(w.now_ns)
             if unstretched { w.scroll_moved = true }
             let flushed = ui.engine.flush_deferred_selection(mut w)
-            let need = if left && scene_reads_hover(w) {
+            let need = if left && scene_hover_rebuilds(w) {
                 ui.engine.FrameKind.Rebuild { cause: ui.engine.Cause.Msg }
             } else {
                 paint_if(released || left || flushed || unstretched)

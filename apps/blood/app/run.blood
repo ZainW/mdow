@@ -87,7 +87,7 @@ priv fn tend(mut d: Desk, mut r: ui.app.Runner<u64, Event>, now: u64)
         if d.windows[i].poll(mut d.shared, tx.now, mut tx) { r.invalidate(key) }
         let cursor = ui.PointerCursor.Default
         if r.find_slot(key) is .Some(ix) && r.take_slot(ix) is .Some(slot) {
-            kit.focus_ring(mut slot.session.scene, d.windows[i].palette(d.shared).kit())
+            slot.session.scene.set_focus_ring(d.windows[i].palette(d.shared).accent, 2.0, 4.0)
             cursor = mdow.frame.cursor(slot.session.scene, d.windows[i])
             if mdow.frame.blink(mut d.windows[i], mut slot.session.scene, d.shared.reduced_motion, tx.now) is .Some(at) {
                 let due = (at * 1.0e9).to_u64()

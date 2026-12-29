@@ -123,12 +123,12 @@ priv fn set_node_editor(mut m: Membership, i: u64, ed: EditorTarget) {
 }
 
 @budget(max_heap_allocs: 0)
-fn role_tag(d: Decl, i: u64) -> Action {
+fn role_tag(d: Decl, i: u64, flags: u8) -> Action {
     if d.kind[i] is .Scroll { return .Scroll }
     if d.msg[i] is .Some(_) { return .Press }
     if d.kind[i] is .Button {
-        if is_draggable_node(d, i) { .Press } else { .Field }
-    } else if takes_input(d, i) {
+        if (flags & MOUNT_DRAGGABLE) != 0u8 { .Press } else { .Field }
+    } else if (flags & (MOUNT_DRAGGABLE | MOUNT_INPUT_HANDLER)) != 0u8 {
         .Press
     } else {
         .Scope
@@ -280,7 +280,7 @@ fn retire_local(mut a: ui.authority.ControlRegistry, window: u64, owner: ui.auth
 fn prune(mut m: Membership, mut a: ui.authority.ControlRegistry, window: u64, d: Decl) {
     for old in m.live {
         if d.has_routes && m.index.find(m.ids, ui.Id { bits: old.owner.key }) is .Some(i) {
-            if (m.flags[i] & MOUNT_WANTED) != 0u8 && role_tag(d, i) == old.action && editor_matches(m, i, old.editor) {
+            if (m.flags[i] & MOUNT_WANTED) != 0u8 && role_tag(d, i, m.flags[i]) == old.action && editor_matches(m, i, old.editor) {
                 if old.blocked && a.right(old.owner.key) is .Some(r) && r.target.owner == old.owner {
                     m.flags[i] |= MOUNT_BLOCKED
                 }
@@ -319,7 +319,7 @@ pub fn Membership.sync(mut m: Membership, mut a: ui.authority.ControlRegistry, w
         if p != ui.NO_NODE && parent is .None { continue }
         let at = ui.authority.Mount { window, parent }
         let key = d.id[i].bits
-        let action = role_tag(d, i)
+        let action = role_tag(d, i, f)
         let action_u32 = action.to_u32()
         let kept = (f & MOUNT_KEPT) != 0u8
         let cx0 = m.cold_ix[i]

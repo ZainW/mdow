@@ -575,7 +575,7 @@ struct Talk {
 priv fn page_ink(p: look.Palette) -> kit.PageInk {
     kit.PageInk {
         selection: p.selection, selecting: p.selecting, ground: p.chrome, radius: p.r(4.0), hit: p.find_match, hit_ink: p.text, current: p.find_current, current_ink: p.on_find_current
-        link: p.accent_text, thumb: p.wash(p.text, 0.2), thumb_rest: p.line
+        link: p.accent_text, thumb: p.thumb, thumb_rest: p.line
     }
 }
 

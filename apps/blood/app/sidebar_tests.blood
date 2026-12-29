@@ -782,3 +782,113 @@ test "a_recent_says_its_path" {
         assert r.side_says("recent-0").contains(path)
     }
 }
+
+/// The painted text mark containing `words`, as packed sRGB, in the window's current draw.
+fn outline_painted(r: Rig, words: str) -> Option<u64> {
+    let d = r.scene.slab.v.decl
+    for mark in d.paint_texts {
+        let from = mark.byte_off.to_u64()
+        let len = mark.byte_len.to_u64()
+        if len > 0u64 && from + len <= d.bytes.len() {
+            if std.text.from_utf8_lossy(d.bytes[from..from + len]).contains(words) {
+                return .Some((mark.rgb[0].to_u64() << 16u64) | (mark.rgb[1].to_u64() << 8u64) | mark.rgb[2].to_u64())
+            }
+        }
+    }
+    .None
+}
+
+fn outline_has(r: Rig, label: str) -> bool {
+    r.side_shown().any({ e => e.1 == label })
+}
+
+fn outline_selected(r: Rig, label: str) -> bool {
+    let sem = r.scene.a11y.curr
+    for node in sem.nodes() {
+        let at = node.label_at.to_u64()
+        let len = node.label_len.to_u64()
+        if std.text.from_utf8_lossy(sem.bytes()[at..at + len]) == label && (node.flags & ui.SELECTED) != 0u8 { return true }
+    }
+    false
+}
+
+fn outline_focus_style(r: Rig, id: ui.Id) -> bool {
+    let d = r.scene.slab.v.decl
+    for slot in d.style {
+        if d.styles[slot.to_u64()].focus_for == id { return true }
+    }
+    false
+}
+
+test "the_memoised_outline_follows_content_theme_current_heading_and_focus" {
+    provide { std.sys.Host, ui.WindowHost, SidebarWork } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let path = temp.join("guide.md")?
+        std.sys.write_text(path, "# Alpha\n\n## Beta\n\n# Gamma\n")?
+        let r = sidebar_rig([path.clone()])?
+        defer r.close()
+        r.side_mode(.Outline)
+        r.frame(1.0)
+        assert outline_has(r, "Alpha")
+        let light = outline_painted(r, "Alpha")
+        assert light.is_some()
+
+        let filler = "A paragraph of filler that makes the page tall enough to scroll.\n\n".repeat(30)
+        r.rewrite(path, "# Delta\n\n$filler## Beta\n\n$filler# Gamma\n\n$filler")?
+        r.frame(1.0)
+        assert outline_has(r, "Delta") && !outline_has(r, "Alpha")
+
+        let day = outline_painted(r, "Delta")
+        r.update { mut g, mut s, mut _ => s.prefs = g.prefs.update { mut p => p.appearance = .Dark } }
+        r.frame(1.0)
+        let night = outline_painted(r, "Delta")
+        assert day.is_some() && night.is_some() && day != night
+
+        assert !outline_selected(r, "Gamma")
+        let pane = r.state().here().id
+        let row = if r.state().here().doc is .Some(d) { d.doc.headings[2].row } else { 0u64 }
+        r.desk.windows[0].scroll_to_row(pane, row)
+        r.frame(1.0)
+        r.frame(1.0)
+        assert r.state().here().current_heading() == .Some(2u64)
+        assert outline_selected(r, "Gamma")
+
+        let id = element(r.scene, "outline-0") ?? return
+        assert !outline_focus_style(r, id)
+        r.side_focus("outline-0")
+        r.frame(1.0)
+        r.frame(1.0)
+        assert outline_focus_style(r, id)
+    }
+}
+
+test "the_memoised_outline_follows_width" {
+    provide { std.sys.Host, ui.WindowHost, SidebarWork } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let path = temp.join("wide.md")?
+        let heading = "A heading that fits wide but clips narrow"
+        std.sys.write_text(path, "# $heading\n\n## End\n")?
+        let r = sidebar_rig([path.clone()])?
+        defer r.close()
+        r.side_mode(.Outline)
+        r.update { mut g, mut s, mut _ => s.prefs = g.prefs.update { mut p => p.sidebar_width = 420.0 } }
+        r.frame(1.0)
+        let row = r.side_rect("outline-0")
+        r.pointer_move(row.x + 40.0, row.y + 12.0)
+        r.frame(1.0)
+        r.frame(1.0 / 60.0)
+        assert r.state().tips.target == 0u64
+
+        r.update { mut g, mut s, mut _ => s.prefs = g.prefs.update { mut p => p.sidebar_width = 180.0 } }
+        r.frame(1.0)
+        r.pointer_move(700.0, 700.0)
+        r.frame(1.0 / 60.0)
+        let narrow = r.side_rect("outline-0")
+        r.pointer_move(narrow.x + 40.0, narrow.y + 12.0)
+        r.frame(1.0)
+        r.frame(1.0 / 60.0)
+        assert r.state().tips.target != 0u64 && !r.state().tips.quiet
+    }
+}

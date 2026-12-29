@@ -4274,7 +4274,9 @@ static void types(int32_t ch) {
 static void accepted(const char *bytes, size_t len, int32_t ch) {
     struct xkb_state *before = s.xkb_st;
     send_keymap(bytes, len, (uint32_t)len);
-    assert(s.xkb_map && s.xkb_st && s.xkb_st != before);
+    assert(s.pending_keymap && s.pending_keymap_len > 0u && s.xkb_st == before);
+    shell_ensure_keyboard(&s);
+    assert(!s.pending_keymap && s.xkb_map && s.xkb_st && s.xkb_st != before);
     types(ch);
 }
 
@@ -4282,8 +4284,32 @@ static void refused(const char *bytes, size_t len, uint32_t size) {
     struct xkb_keymap *map = s.xkb_map;
     struct xkb_state *st = s.xkb_st;
     send_keymap(bytes, len, size);
-    assert(s.xkb_map == map && s.xkb_st == st);
+    shell_ensure_keyboard(&s);
+    assert(!s.pending_keymap && s.xkb_map == map && s.xkb_st == st);
     types('a');
+}
+
+// A key or modifier right after a keymap compiles it before it is read.
+static void early(const char *bytes, size_t len, int32_t ch) {
+    send_keymap(bytes, len, (uint32_t)len);
+    assert(s.pending_keymap && s.pending_keymap_len > 0u);
+    types(ch);
+    assert(!s.pending_keymap);
+}
+
+static void early_shifted(const char *bytes, size_t len, int32_t ch) {
+    send_keymap(bytes, len, (uint32_t)len);
+    assert(s.pending_keymap);
+    xkb_mod_index_t shift = xkb_keymap_mod_get_index(s.xkb_map, XKB_MOD_NAME_SHIFT);
+    assert(shift != XKB_MOD_INVALID);
+    kbd_mods(&s, NULL, 0, 1u << shift, 0, 0, 0);
+    assert(!s.pending_keymap);
+    assert(s.tail - s.head == 1u && s.inbox[s.head].kind == EV_MODS && s.inbox[s.head].mods == MOD_SHIFT);
+    s.head = (s.head + 1u) % INBOX_CAP;
+    types(ch);
+    kbd_mods(&s, NULL, 0, 0, 0, 0, 0);
+    assert(s.tail - s.head == 1u && s.inbox[s.head].kind == EV_MODS && s.inbox[s.head].mods == 0u);
+    s.head = (s.head + 1u) % INBOX_CAP;
 }
 
 static char *layout(const char *name) {
@@ -4305,6 +4331,8 @@ int main(void) {
 
     accepted(us, un, 'q');
     accepted(fr, fn + 1u, 'a');
+    early(us, un, 'q');
+    early_shifted(fr, fn, 'A');
     // The last byte counts when the text ends at its closing semicolon.
     assert(us[un - 2u] == ';' && us[un - 1u] == '\n');
     accepted(us, un - 1u, 'q');
@@ -4339,6 +4367,151 @@ int main(void) {
     free(fr);
     xkb_state_unref(s.xkb_st);
     xkb_keymap_unref(s.xkb_map);
+    xkb_context_unref(s.xkb_ctx);
+    pthread_mutex_destroy(&s.mu);
+    return 0;
+}
+"##
+        assert run_wayland_probe(probe)?
+    }
+}
+
+test "Wayland's deferred keymap compiles on the first key, a held modifier, and a layout change" {
+    if std.os.target_os() != 0u8 { return }
+    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let probe: str = r##"#define _POSIX_C_SOURCE 200809L
+#include <assert.h>
+#include <unistd.h>
+#include "pkg/ui/linux/shell_linux.c"
+
+void ui_gpu_resize(UiGpu *, uint32_t, uint32_t, float) {}
+
+static LinuxShell s = { .mu = PTHREAD_MUTEX_INITIALIZER, .wake_fds = { -1, -1 } };
+
+static void fresh(void) {
+    if (s.xkb_st) { xkb_state_unref(s.xkb_st); s.xkb_st = NULL; }
+    if (s.xkb_map) { xkb_keymap_unref(s.xkb_map); s.xkb_map = NULL; }
+    free(s.pending_keymap);
+    s.pending_keymap = NULL;
+    s.pending_keymap_len = 0u;
+    s.kbd_dep = s.kbd_lat = s.kbd_lock = s.kbd_grp = 0u;
+    compose_close(&s);
+    s.compose_tried = false;
+    s.head = s.tail = 0u;
+    s.rep_active = false;
+}
+
+static char *layout_text(const char *name) {
+    struct xkb_rule_names names = { .layout = name };
+    struct xkb_keymap *map = xkb_keymap_new_from_names(s.xkb_ctx, &names, XKB_KEYMAP_COMPILE_NO_FLAGS);
+    assert(map);
+    char *text = xkb_keymap_get_as_string(map, XKB_KEYMAP_FORMAT_TEXT_V1);
+    assert(text);
+    xkb_keymap_unref(map);
+    return text;
+}
+
+static xkb_mod_index_t shift_index(void) {
+    struct xkb_rule_names names = { .layout = "us" };
+    struct xkb_keymap *map = xkb_keymap_new_from_names(s.xkb_ctx, &names, XKB_KEYMAP_COMPILE_NO_FLAGS);
+    assert(map);
+    xkb_mod_index_t shift = xkb_keymap_mod_get_index(map, XKB_MOD_NAME_SHIFT);
+    assert(shift != XKB_MOD_INVALID);
+    xkb_keymap_unref(map);
+    return shift;
+}
+
+static void send_keymap(const char *text) {
+    size_t len = strlen(text);
+    FILE *f = tmpfile();
+    assert(f);
+    assert(fwrite(text, 1, len, f) == len && fflush(f) == 0);
+    int fd = dup(fileno(f));
+    assert(fd >= 0);
+    fclose(f);
+    kbd_keymap(&s, NULL, WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1, fd, (uint32_t)len);
+    assert(fcntl(fd, F_GETFD) == -1 && errno == EBADF);
+}
+
+// The key right of Tab: q on us and a on fr.
+static void press_q(void) {
+    kbd_key(&s, NULL, 0, 0, 16, WL_KEYBOARD_KEY_STATE_PRESSED);
+    kbd_key(&s, NULL, 0, 0, 16, WL_KEYBOARD_KEY_STATE_RELEASED);
+}
+
+static HostEvent only(void) {
+    assert(s.tail - s.head == 1u);
+    return s.inbox[s.head++];
+}
+
+int main(void) {
+    s.xkb_ctx = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
+    assert(s.xkb_ctx);
+    xkb_context_set_log_level(s.xkb_ctx, XKB_LOG_LEVEL_CRITICAL);
+    xkb_mod_index_t shift = shift_index();
+    char *us = layout_text("us"), *fr = layout_text("fr");
+
+    // The window's very first input event is a key, with the keymap still pending.
+    fresh();
+    send_keymap(us);
+    assert(s.pending_keymap && !s.xkb_map && !s.xkb_st && !s.compose && !s.compose_tried);
+    press_q();
+    assert(!s.pending_keymap && s.xkb_map && s.xkb_st && s.compose_tried);
+    HostEvent ev = only();
+    assert(ev.kind == EV_TEXT && ev.b == 'q');
+
+    // A modifier already held arrives before the first key and must compile the keymap.
+    fresh();
+    send_keymap(us);
+    assert(s.pending_keymap && !s.xkb_st);
+    kbd_mods(&s, NULL, 0, 1u << shift, 0, 0, 0);
+    assert(!s.pending_keymap && s.xkb_map && s.xkb_st);
+    ev = only();
+    assert(ev.kind == EV_MODS && ev.mods == MOD_SHIFT);
+    press_q();
+    ev = only();
+    assert(ev.kind == EV_TEXT && ev.b == 'Q' && ev.mods == MOD_SHIFT);
+
+    // A layout change before the first key replaces the pending map; the next key uses it.
+    fresh();
+    send_keymap(us);
+    assert(s.pending_keymap);
+    send_keymap(fr);
+    assert(s.pending_keymap && !s.xkb_map);
+    press_q();
+    ev = only();
+    assert(ev.kind == EV_TEXT && ev.b == 'a');
+
+    // A layout change after an active keymap also compiles on the next key.
+    fresh();
+    send_keymap(us);
+    press_q();
+    ev = only();
+    assert(ev.kind == EV_TEXT && ev.b == 'q');
+    send_keymap(fr);
+    assert(s.pending_keymap && s.xkb_map && s.xkb_st);
+    press_q();
+    ev = only();
+    assert(ev.kind == EV_TEXT && ev.b == 'a');
+
+    // A modifier held across a layout change stays held when the new map is compiled.
+    fresh();
+    send_keymap(us);
+    press_q();
+    ev = only();
+    assert(ev.kind == EV_TEXT && ev.b == 'q');
+    kbd_mods(&s, NULL, 0, 1u << shift, 0, 0, 0);
+    ev = only();
+    assert(ev.kind == EV_MODS && ev.mods == MOD_SHIFT);
+    send_keymap(fr);
+    assert(s.pending_keymap);
+    press_q();
+    ev = only();
+    assert(ev.kind == EV_TEXT && ev.b == 'A' && ev.mods == MOD_SHIFT);
+
+    fresh();
+    free(us);
+    free(fr);
     xkb_context_unref(s.xkb_ctx);
     pthread_mutex_destroy(&s.mu);
     return 0;
@@ -4562,6 +4735,23 @@ int main(void) {
         press(APOSTROPHE); press(E); typed(0xE9);
         compose_close(&s);
     }
+    // Without an explicit open, the first key opens the table (X11 path).
+    setenv("LC_ALL", "C", 1);
+    compose_close(&s);
+    s.compose_tried = false;
+    load("intl");
+    press(APOSTROPHE); press(E); typed(0xE9);
+    assert(s.compose);
+    compose_close(&s);
+    // And on Wayland, where the key also compiles the keymap first.
+    x11 = false;
+    s.compose_tried = false;
+    load("intl");
+    assert(s.pending_keymap);
+    press(APOSTROPHE); press(E); typed(0xE9);
+    assert(!s.pending_keymap && s.compose);
+    compose_close(&s);
+    x11 = true;
     unlink(path);
 
     xkb_state_unref(s.xkb_st);

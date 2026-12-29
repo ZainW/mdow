@@ -665,3 +665,28 @@ test "a line half a pixel down goes down, whichever side of the page's top it's 
     assert kit.to_pixel(271.75, 2.0) == 272.0
     assert kit.to_pixel(-928.25, 2.0) == -928.0
 }
+
+test "row revision stamps change with pointer, zone, sideways position and selection" {
+    let l = kit.Rows {}
+    assert l.under_rev(1u32) == 0u64 && l.zone_rev(1u32) == 0u64 && l.across_rev(1u32) == 0u64
+    l.apply(kit.RowsAct.Under { what: .Link(1u32, 2u32, 3u32), row: .Some(1u32), zone: .Some((1u32, 4u32)) })
+    assert l.under_rev(1u32) != 0u64 && l.under_rev(2u32) == 0u64
+    let under = l.under_rev(1u32)
+    let zone = l.zone_rev(1u32)
+    assert zone != 0u64 && l.zone_rev(2u32) == 0u64
+    l.apply(kit.RowsAct.Under { what: .Link(1u32, 2u32, 4u32), row: .Some(1u32), zone: .Some((1u32, 5u32)) })
+    assert l.under_rev(1u32) != under && l.zone_rev(1u32) != zone
+    l.apply(kit.RowsAct.Under { what: .Text, row: .Some(1u32) })
+    assert l.under_rev(1u32) == 0u64 && l.zone_rev(1u32) == 0u64
+
+    let s = kit.Selection {}
+    assert s.rev(1u64) == 0u64
+    s.apply(1u64, .Press { from: kit.Caret { name: 1u32, text: 0u32, at: 0u32 }, to: kit.Caret { name: 1u32, text: 0u32, at: 0u32 }, grain: 1u32, extend: false, x: 0.0, y: 0.0, link: "" })
+    assert s.rev(1u64) != 0u64 && s.rev(2u64) == 0u64
+    let pressed = s.rev(1u64)
+    s.apply(1u64, .Drag { from: kit.Caret { name: 1u32, text: 0u32, at: 0u32 }, to: kit.Caret { name: 1u32, text: 0u32, at: 3u32 }, x: 10.0, y: 0.0 })
+    assert s.rev(1u64) != pressed
+    let dragged = s.rev(1u64)
+    s.select_all(1u64)
+    assert s.rev(1u64) != dragged
+}

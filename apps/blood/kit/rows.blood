@@ -156,6 +156,47 @@ pub struct Rows {
     pulled: u64 = 0
     /// Counts the documents shown. What a draw of an earlier one says comes too late.
     epoch: u64 = 0
+    /// Rows that were in the draw range last frame, whose sidecars the list still holds.
+    drawn: Vec<u32> = []
+}
+
+/// Whether row `name` was built in the last frame, so a replay of it can keep its texts and zones.
+pub fn Rows.drawn_row(l: kit.Rows, name: u32) -> bool { l.drawn.any({ n => n == name }) }
+
+/// Stamp of the pointer on a link in row `name`, for a memo of that row.
+pub fn Rows.under_rev(l: kit.Rows, name: u32) -> u64 {
+    match l.under {
+        .Link(n, text, link) if n == name => ui.stamp_mix(1u64, (text.to_u64() << 32u64) | link.to_u64()),
+        _ => 0u64,
+    }
+}
+
+/// Stamp of the zone the pointer is over in row `name`, for a memo of that row.
+pub fn Rows.zone_rev(l: kit.Rows, name: u32) -> u64 {
+    match l.zone {
+        .Some((n, i)) if n == name => i.to_u64() + 1u64,
+        _ => 0u64,
+    }
+}
+
+/// Stamp of the keyboard ring id the list draws on a row's link, for a memo of that row.
+pub fn Rows.ringed_rev(l: kit.Rows) -> u64 { l.ringed.bits }
+
+/// Stamp of where row `i` stands in its list and on the pixel grid, for a memo of its paints.
+/// Measured rows above it can move its content offset, and its paints round against that.
+pub fn Rows.place_rev(l: kit.Rows, i: u64) -> u64 {
+    let h = ui.stamp_mix(l.corner.x.to_bits().to_u64(), l.corner.y.to_bits().to_u64())
+    if i >= l.names.len() { return h }
+    ui.stamp_mix(h, l.heights.top(i).to_u64())
+}
+
+/// Stamp of the sideways positions of row `name`'s parts.
+pub fn Rows.across_rev(l: kit.Rows, name: u32) -> u64 {
+    let h = 0u64
+    for a in l.across {
+        if a.name == name { h = ui.stamp_mix(h, (a.index.to_u64() << 32u64) | a.x.to_bits().to_u64()) }
+    }
+    h
 }
 
 /// What the pointer is over: a link by its row, its text there and its place among its links.
@@ -437,6 +478,7 @@ fn Rows.named(l: kit.Rows, names: [u32], version: u64, sizing: u64, estimate: |u
         version: .Some((version, sizing)), view: l.view, ask: l.ask, tries: l.tries, ease: l.ease, moves: l.moves, bar: l.bar
         node: l.node, texts: l.texts.clone(), across: l.across.clone(), zones: l.zones.clone(), current: l.current, part: l.part
         under: l.under, over: l.over, zone: l.zone, pull: l.pull, pull_in: l.pull_in, pulled: l.pulled, epoch: l.epoch
+        drawn: l.drawn.clone()
         carried: if same { l.carried } else { 0 }
     }
     if l.len() == 0 { return out }
@@ -633,6 +675,8 @@ pub fn Rows.after_draw<M>(mut l: kit.Rows, mut w: ui.Scene<M>) -> bool {
         if i < drawn.0 { l.carried += l.heights.height(i) - guess }
         tops.push((l.names[i], at.y))
     }
+    l.drawn.clear()
+    for t in tops { l.drawn.push(t.0) }
     if l.texts.len() > 0 { l.place_texts(w, box, tops) }
     l.row = drawn.0
     l.within = drawn.1

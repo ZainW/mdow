@@ -829,7 +829,7 @@ test "hover_opacity, pressed_opacity, and inherit_hover stay Paint-only across h
     w.input_with(mut app, ui.Input.Move { x: cx, y: cy }, hover_ink_app_draw, hover_ink_app_on)
     let k2 = w.step_with(app, mut sh, text, hover_ink_app_draw)
     assert k2 is ui.engine.FrameKind.Paint
-    assert !w.slab.v.reads_hover && w.hover_fast_hits == 0u64
+    assert !w.slab.v.reads_hover && w.hover_fast_hits == 1u64
     assert w.eph.hover == close_id
     assert node_alpha(w, actions_id) == 1.0
     assert node_has_state(w, label_id, ui.engine.HOVER)
@@ -841,7 +841,7 @@ test "hover_opacity, pressed_opacity, and inherit_hover stay Paint-only across h
     w.input_with(mut app, ui.Input.Down { x: cx, y: cy }, hover_ink_app_draw, hover_ink_app_on)
     let k3 = w.step_with(app, mut sh, text, hover_ink_app_draw)
     assert k3 is ui.engine.FrameKind.Paint
-    assert w.eph.press == close_id && !w.slab.v.reads_hover && w.hover_fast_hits == 0u64
+    assert w.eph.press == close_id && !w.slab.v.reads_hover && w.hover_fast_hits == 1u64
     assert node_has_state(w, close_id, ui.engine.PRESS)
     assert node_has_state(w, x_id, ui.engine.PRESS)
     assert node_has_state(w, actions_id, ui.engine.PRESS)
@@ -860,7 +860,7 @@ test "hover_opacity, pressed_opacity, and inherit_hover stay Paint-only across h
     w.input_with(mut app, ui.Input.Move { x: -1.0, y: -1.0 }, hover_ink_app_draw, hover_ink_app_on)
     let k4 = w.step_with(app, mut sh, text, hover_ink_app_draw)
     assert k4 is ui.engine.FrameKind.Paint
-    assert w.eph.hover.is_none() && !w.slab.v.reads_hover && w.hover_fast_hits == 0u64
+    assert w.eph.hover.is_none() && !w.slab.v.reads_hover && w.hover_fast_hits == 1u64
     assert node_alpha(w, actions_id) == 0.0
     assert !node_has_state(w, label_id, ui.engine.HOVER)
     assert !has_hit(w, close_id)
@@ -871,7 +871,7 @@ test "hover_opacity, pressed_opacity, and inherit_hover stay Paint-only across h
     w.input_with(mut app, ui.Input.Move { x: sx, y: sy }, hover_ink_app_draw, hover_ink_app_on)
     let k5 = w.step_with(app, mut sh, text, hover_ink_app_draw)
     assert k5 is ui.engine.FrameKind.Paint
-    assert w.eph.hover == self_id && !w.slab.v.reads_hover && w.hover_fast_hits == 0u64
+    assert w.eph.hover == self_id && !w.slab.v.reads_hover && w.hover_fast_hits == 2u64
     assert node_has_state(w, self_id, ui.engine.HOVER)
     assert node_alpha(w, self_id) == 0.8
     assert quad_alpha(w, self_id) == 0.8
@@ -897,7 +897,7 @@ test "hover_opacity, pressed_opacity, and inherit_hover stay Paint-only across h
     w.input_with(mut app, ui.Input.Move { x: fx, y: fy }, hover_ink_app_draw, hover_ink_app_on)
     let k8 = w.step_with(app, mut sh, text, hover_ink_app_draw)
     assert k8 is ui.engine.FrameKind.Paint
-    assert w.eph.hover == fallback_id && !w.slab.v.reads_hover && w.hover_fast_hits == 0u64
+    assert w.eph.hover == fallback_id && !w.slab.v.reads_hover && w.hover_fast_hits == 3u64
     assert node_has_state(w, fallback_id, ui.engine.HOVER)
     assert node_alpha(w, fallback_id) == 0.8
     w.input_with(mut app, ui.Input.Down { x: fx, y: fy }, hover_ink_app_draw, hover_ink_app_on)
@@ -922,7 +922,7 @@ test "hover_opacity, pressed_opacity, and inherit_hover stay Paint-only across h
     assert w.eph.press.is_none() && w.eph.hover.is_none()
     assert !node_has_state(w, fallback_id, ui.engine.PRESS)
     assert node_alpha(w, fallback_id) == 0.4
-    assert w.hover_fast_hits == 0u64 && !w.slab.v.reads_hover
+    assert w.hover_fast_hits == 3u64 && !w.slab.v.reads_hover
 }
 
 @derive(Copy)
@@ -1209,4 +1209,58 @@ test "scroll repick updates hover effects, marks surfaces dirty, reroutes hits, 
     assert w.eph.focus.is_none() && !w.slab.shown.focus_visible
     assert !node_has_state(w, btn_id, ui.engine.FOCUS)
     assert w.step_with(app, mut sh, text, scroll_hover_repick_app_draw) is ui.engine.FrameKind.Idle
+}
+
+@derive(Copy)
+priv struct HoverDepApp {}
+
+priv fn hover_dep_app_draw(_s: HoverDepApp, mut v: ui.View<Msg>) {
+    v.col("root", ui.Box { w: .Fixed(240.0), h: .Fixed(160.0), gap: 8.0 }, |mut v| {
+        let panel_id = v.scope_id().child("panel")
+        v.col("panel", ui.Box { w: .Fixed(140.0), h: .Fixed(40.0) }, |mut v| {
+            v.button_box("inside", "In", .Fixed(120.0), .Fixed(30.0), ui.StyleId.none(), .ClickA)
+        })
+        if v.hover_within(panel_id) { v.text("panel_hot", "H", ui.StyleId.none()) }
+        v.button_box("a", "A", .Fixed(100.0), .Fixed(30.0), ui.StyleId.none(), .ClickA)
+        v.button_box("b", "B", .Fixed(100.0), .Fixed(30.0), ui.StyleId.none(), .ClickB)
+    })
+}
+
+priv fn hover_dep_app_on(mut _s: HoverDepApp, move _msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    cmds
+}
+
+test "unrelated hover moves stay Paint when hover_within results do not change" {
+    let app = HoverDepApp {}
+    let w = ui.Scene.open<Msg>(64u64, 260.0, 200.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let text = ui.OutlineText {}
+    let _ = w.step_with(app, mut sh, text, hover_dep_app_draw)
+    assert w.slab.v.reads_hover
+    let root = ui.key("root")
+    let panel = root.child("panel")
+    let panel_hot = root.child("panel_hot")
+    let inside = panel.child("inside")
+    let a = root.child("a")
+    let b = root.child("b")
+    assert !has_node(w, panel_hot)
+    let (ax, ay) = center_of(w, a)
+    let (ix, iy) = center_of(w, inside)
+    let (bx, by) = center_of(w, b)
+
+    w.input_with(mut app, ui.Input.Move { x: ax, y: ay }, hover_dep_app_draw, hover_dep_app_on)
+    assert w.pending is ui.engine.FrameKind.Paint
+    assert w.step_with(app, mut sh, text, hover_dep_app_draw) is ui.engine.FrameKind.Paint
+    assert !has_node(w, panel_hot)
+
+    w.input_with(mut app, ui.Input.Move { x: ix, y: iy }, hover_dep_app_draw, hover_dep_app_on)
+    assert w.pending is ui.engine.FrameKind.Rebuild { cause: ui.engine.Cause.Msg }
+    assert w.step_with(app, mut sh, text, hover_dep_app_draw) is ui.engine.FrameKind.Rebuild { cause: ui.engine.Cause.Msg }
+    assert has_node(w, panel_hot)
+
+    w.input_with(mut app, ui.Input.Move { x: bx, y: by }, hover_dep_app_draw, hover_dep_app_on)
+    assert w.pending is ui.engine.FrameKind.Rebuild { cause: ui.engine.Cause.Msg }
+    assert w.step_with(app, mut sh, text, hover_dep_app_draw) is ui.engine.FrameKind.Rebuild { cause: ui.engine.Cause.Msg }
+    assert !has_node(w, panel_hot)
 }

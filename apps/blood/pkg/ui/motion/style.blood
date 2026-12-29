@@ -289,6 +289,7 @@ fn Tracks.style_change(mut t: Tracks, id: ui.Id, old: ui.Style, next: ui.Style, 
     let opted = returning || next.animate || next.transition is .Curve(_)
     if !opted {
         if t.items.len() == 0 { return }
+        if !t.has_any(id) { return }
         if !t.is_pinned(id, .Rotation) { t.drop(id, .Rotation) }
         if !t.is_pinned(id, .Scale) { t.drop(id, .Scale) }
         let ai = slot(t, id, .Alpha)
@@ -305,13 +306,14 @@ fn Tracks.style_change(mut t: Tracks, id: ui.Id, old: ui.Style, next: ui.Style, 
         }
         return
     }
-    if old.rotation != next.rotation || slot(t, id, .Rotation) < t.items.len() {
+    let has_any = t.items.len() != 0 && t.has_any(id)
+    if old.rotation != next.rotation || (has_any && slot(t, id, .Rotation) < t.items.len()) {
         t.toward(id, .Rotation, old.rotation, 0.0, next.rotation, now, next.transition)
     }
-    if old.scale != next.scale || slot(t, id, .Scale) < t.items.len() {
+    if old.scale != next.scale || (has_any && slot(t, id, .Scale) < t.items.len()) {
         t.toward(id, .Scale, old.scale, 0.0, next.scale, now, next.transition)
     }
-    if returning || old.opacity != next.opacity || slot(t, id, .Alpha) < t.items.len() {
+    if returning || old.opacity != next.opacity || (has_any && slot(t, id, .Alpha) < t.items.len()) {
         t.toward(id, .Alpha, ui.clamp01(old.opacity), 0.0, ui.clamp01(next.opacity), now, next.transition)
     }
     if t.styling || old.radius != next.radius || old.border_w != next.border_w || old.bg != next.bg {

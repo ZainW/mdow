@@ -18,10 +18,36 @@ order.
 
 - `linux/shell_linux.c`: `blood_ui_interface_setting` reads the two GNOME theme
   keys through optional libgio, checking the schema before opening settings.
+- `linux/shell_linux.c`, `shell_linux.h`, `wayland_linux.c`, `x11_linux.c`: the Compose
+  table is opened and a Wayland keymap is compiled on the first key or modifier, not before
+  the first frame; an early key compiles both before it is read, and a modifier held across a
+  keymap change is replayed onto the new keymap's state. Launch 255.6 to 241.7 Minstr.
 
 - `linux/wayland_linux.c`: the pointer's place is told as it enters, so a window that opens under a
   resting pointer scrolls and lights without a motion first; and a touchpad's deltas get the gain of
   12 that Chromium and Rune give them on Wayland.
+- `view.blood`, `step.blood`, `slab/memo.blood`: hover queries record their result so a hover change
+  rebuilds only when `hovered`, `is_hovered` or `hover_within` would answer differently. Fast
+  hover-only Paint also handles `inherit_hover`, `hover_opacity` and `pressed_opacity` through
+  `sync_hover_effects`. Tests cover unrelated hover moves staying Paint and inherited hover styles.
+- `view.blood`, `slab/memo.blood`, `scope_tests.blood`: `View.scope_memo` keeps a child `MemoBook` in a
+  `std.hot` box across frames (`scope_memo_new`/`advance`/`drop`, `MemoBook.new`), so `View.begin_memo`
+  and memoised rows replay inside app scopes; `View.scope` still marks child memos uncached. A test covers
+  a replay and a rebuild when the stamp changes. Row memoisation took scroll Minstr/s from 709 to 566
+  (long), 234 to 216 (features) and 58 to 48 (hover) against r25-start.
+- `slab/memo.blood`: memo capture and replay copy node column tails and sidecar records in bulk before
+  patching indices in the placed slice, instead of pushing each item individually; declarations and
+  sidecars are unchanged. Tests cover replay and sidecar placement through `ui` memo tests.
+- `slab/slab.blood`, `gpu/abi.blood`: `ui.Style` and `ui.Color` hash through fixed-lane mixes over exact
+  canonical float bits (four multiply lanes for `Style`, two packed words for `Color`) instead of derived
+  serial FNV chains. Equality stays exact; the intern tables hold the same values.
+- `routing/authority.blood`: membership tagging takes node roles from the draggable and input-handler flags
+  already stored in `mark_paths` rather than binary-searching `Decl.marks` for every node.
+- `routing/projection.blood`, `slab/motion.blood`, `motion/style.blood`: projection reads each active
+  motion property and style-surface id once per frame instead of probing every node for every lane, and
+  `Tracks.style_change` skips lane probes for nodes with no track (`Tracks.has_any`). Restoring morphs
+  and active style tracks, including returning fill ghosts, keep the original work; `ui` motion tests cover
+  both.
 - `step.blood`: `Scene.preference` reads what `Scene.prefer` set, so a list that eases by itself can stop.
 - `pump.blood`: let Mdow's offscreen window route secondary clicks through the same input driver as the host.
 - `step.blood`: apply a focus request between frames, after the target has been drawn and the input pump has finished.

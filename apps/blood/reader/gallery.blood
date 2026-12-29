@@ -13,6 +13,7 @@ struct State {
     pub d: reader.LoadedDoc
     prefs: data.prefs.Prefs
     pub matches: Vec<reader.Match> = []
+    pub current: Option<u64> = .None
     pub w: f32
     pub h: f32
     pub dark: bool = false
@@ -22,6 +23,8 @@ struct State {
     /// What was last pressed.
     copied: Option<u64> = .None
     zoomed: Option<(u64, u64)> = .None
+    pub folding: Option<(u64, f32)> = .None
+    pub waning: f32 = 0.0
     followed: str = ""
     tips: kit.Tips = kit.Tips {}
 }
@@ -48,7 +51,8 @@ fn draw(s: State, mut v: ui.View<reader.Msg>) {
     let p = look.Palette.get(s.dark)
     let page = reader.Page {
         pane: 1, width: s.w, height: s.h, prefs: s.prefs, list: s.list, selection: s.selection, media: s.media, tips: s.tips
-        copied: s.copied, zoomed: s.zoomed, matches: s.matches, current: if s.matches.is_empty() { .None } else { .Some(0) }
+        copied: s.copied, zoomed: s.zoomed, matches: s.matches, current: if s.matches.is_empty() { .None } else { .Some(s.current ?? 0u64) }
+        folding: s.folding, waning: s.waning
         style: style_of(s.prefs)
     }
     let paper = v.style(ui.Style { bg: .Some(p.paper), clip_children: true })
