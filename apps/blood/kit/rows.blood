@@ -190,6 +190,29 @@ pub fn Rows.place_rev(l: kit.Rows, i: u64) -> u64 {
     ui.stamp_mix(h, l.heights.top(i).to_u64())
 }
 
+/// Whether a wheel by `dy` points (`precise`) would move the page or change its state: a notch
+/// always asks, and an ease or a pending ask may be cancelled even at an end.
+pub fn Rows.wheel_moves(l: kit.Rows, dy: f32, precise: bool) -> bool {
+    if !(l.ask is .None) || l.ease is .Some(_) { return true }
+    let was = l.at()
+    if precise {
+        let (row, within) = l.seek(was + units(dy), l.view)
+        return l.heights.top(row) + within != was
+    }
+    let here = pt(was).to_f64()
+    let most = std.num.max<f64>((l.total() - l.view).to_f64(), 0.0)
+    let to = std.num.min<f64>(std.num.max<f64>(here + (dy * NOTCH).to_f64(), 0.0), most)
+    std.f64.abs(to - here) >= 0.01
+}
+
+/// Whether a sideways wheel by `dx` points (`precise`) would move row `name`'s part `index`.
+pub fn Rows.across_moves(l: kit.Rows, name: u32, index: u32, dx: f32, precise: bool) -> bool {
+    if !precise { return true }
+    let .Some(i) = l.across.find_index({ o => o.name == name && o.index == index }) else { return false }
+    let was = l.across[i].x
+    std.num.min<f32>(std.num.max<f32>(was + dx, 0.0), l.across[i].most) != was
+}
+
 /// Stamp of which lines of row `name`'s `count` tables are in or near a view `view` high with the
 /// row's top at `top`: the first and last of each table's lines drawn, or whole. None when the
 /// rows' tables aren't all laid out yet.

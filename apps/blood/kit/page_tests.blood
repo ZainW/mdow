@@ -7,7 +7,7 @@ struct Block { name: u32, cells: Vec<str>, above: f32 = 0.0, link: str = "", wid
 
 struct Side { list: kit.Rows = kit.Rows {}, blocks: Vec<Block> = [], names: Vec<u32> = [], version: u64 = 1 }
 
-struct App { sides: Vec<Side> = [], sel: kit.Selection = kit.Selection {}, followed: str = "", menu: Option<(u64, u32)> = .None, drawn: u64 = 0 }
+struct App { sides: Vec<Side> = [], sel: kit.Selection = kit.Selection {}, followed: str = "", menu: Option<(u64, u32)> = .None, drawn: u64 = 0, rows_msgs: u64 = 0, keep_wheel: bool = false }
 
 enum Msg { Page(u64, kit.PageAct) }
 
@@ -82,7 +82,7 @@ fn draw(a: App, mut v: ui.View<Msg>) {
 
 fn one(a: App, k: u64, mut v: ui.View<Msg>) {
     let s: view Side = a.sides[k]
-    kit.rows(mut v, "page", s.list, a.sel, s.names, kit.RowsLook { pane: k, version: s.version, ink: INK }, { _ => 30.0 },
+    kit.rows(mut v, "page", s.list, a.sel, s.names, kit.RowsLook { pane: k, version: s.version, keep_wheel: a.keep_wheel, ink: INK }, { _ => 30.0 },
         { i => pieces(s.blocks[i]) }, { move act => Msg.Page(k, move act) }, { mut v, mut pen, l, i => draw_block(mut v, mut pen, l, s.blocks[i]) })
 }
 
@@ -95,7 +95,7 @@ fn pieces(b: Block) -> Vec<kit.Piece> {
 fn on(mut a: App, move m: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     match move m {
         .Page(k, act) => match move act {
-            .Rows(r) => a.sides[k].list.apply(move r)
+            .Rows(r) => { a.rows_msgs += 1u64; a.sides[k].list.apply(move r) }
             .Selection(s) => a.sel.apply(k, move s)
             .Link(to) => a.followed = "${a.followed}$to;"
             .Menu { row, text, .. } => a.menu = .Some((row, text))
@@ -689,4 +689,29 @@ test "row revision stamps change with pointer, zone, sideways position and selec
     let dragged = s.rev(1u64)
     s.select_all(1u64)
     assert s.rev(1u64) != dragged
+}
+
+test "a wheel that cannot move a list sends nothing unless something outside listens" {
+    let r = rig([numbered(30)], 300.0)
+    r.a.sides[0].list.apply(.Wheel { dy: 100000.0, precise: true, now: r.now })
+    let _ = r.settle()
+    assert r.a.sides[0].list.offset() > 0.0
+    r.a.rows_msgs = 0u64
+    r.send(.Wheel { x: 50.0, y: 50.0, dx: 0.0, dy: 30.0, precise: true })
+    let _ = r.frame(16)
+    assert r.a.rows_msgs == 0u64
+    r.send(.Wheel { x: 50.0, y: 50.0, dx: 0.0, dy: 30.0, precise: false })
+    let _ = r.frame(16)
+    assert r.a.rows_msgs == 0u64
+    r.a.keep_wheel = true
+    r.send(.Wheel { x: 50.0, y: 50.0, dx: 0.0, dy: 30.0, precise: true })
+    let _ = r.frame(16)
+    assert r.a.rows_msgs == 1u64
+    r.a.sides[0].list.apply(.Wheel { dy: -100000.0, precise: true, now: r.now })
+    let _ = r.settle()
+    r.a.keep_wheel = false
+    r.a.rows_msgs = 0u64
+    r.send(.Wheel { x: 50.0, y: 50.0, dx: 0.0, dy: -30.0, precise: true })
+    let _ = r.frame(16)
+    assert r.a.rows_msgs == 0u64
 }
