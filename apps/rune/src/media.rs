@@ -111,7 +111,7 @@ struct Queue {
 
 impl Queue {
     /// The first picture whose server isn't busy, which is now being fetched.
-    fn next(&mut self, patience: Duration) -> Option<(Heard, Job)> {
+    fn next(&mut self, patience: Duration) -> Option<(String, Heard, Job)> {
         if self.waiting.is_empty() || self.fetching.len() >= REMOTE_THREADS {
             return None;
         }
@@ -128,7 +128,11 @@ impl Queue {
         let (key, heard, job) = self.waiting.remove(at);
         *heard.lock().unwrap() = Instant::now();
         self.fetching.push((host(&key).to_string(), heard.clone()));
-        Some((heard, job))
+        Some((key, heard, job))
+    }
+
+    fn done(&mut self, heard: &Heard) {
+        self.fetching.retain(|(_, h)| !Arc::ptr_eq(h, heard));
     }
 }
 
@@ -149,18 +153,26 @@ impl Remote {
     fn fill(&self) {
         let patience = self.patience;
         loop {
-            let Some(mut next) = self.queue.lock().unwrap().next(patience) else { return };
+            let Some(first) = self.queue.lock().unwrap().next(patience) else { return };
+            let (give, take) = channel::<(String, Heard, Job)>();
             let queue = self.queue.clone();
-            let _ = std::thread::Builder::new().name("mdow-remote".into()).spawn(move || {
-                loop {
-                    let (heard, job) = next;
+            let thread = std::thread::Builder::new().name("mdow-remote".into()).spawn(move || {
+                let mut next = take.recv().ok();
+                while let Some((_, heard, job)) = next {
                     job();
                     let mut queue = queue.lock().unwrap();
-                    queue.fetching.retain(|(_, h)| !Arc::ptr_eq(h, &heard));
-                    let Some(after) = queue.next(patience) else { return };
-                    next = after;
+                    queue.done(&heard);
+                    next = queue.next(patience);
                 }
             });
+            if thread.is_err() {
+                // It waits for a thread that's running, or for the next `poll`.
+                let mut queue = self.queue.lock().unwrap();
+                queue.done(&first.1);
+                queue.waiting.insert(0, first);
+                return;
+            }
+            let _ = give.send(first);
         }
     }
 }
