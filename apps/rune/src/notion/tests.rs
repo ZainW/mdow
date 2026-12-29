@@ -462,7 +462,9 @@ fn a_library_without_an_owner_resumes_in_its_workspace() {
     let server = serve(&dir);
     let credentials = shared().credentials.clone();
     connect_and_list();
-    wait("saved", || dir.join("notion/library.json").is_file());
+    // Workers hold their own Arc until their last save. Wait until only SHARED and
+    // this temporary clone remain before rewriting the library on disk.
+    wait("saved", || Arc::strong_count(&shared()) == 2);
     let library_file = shared().library_file();
     let mut legacy: Value = serde_json::from_slice(&std::fs::read(&library_file).unwrap()).unwrap();
     legacy.as_object_mut().unwrap().remove("owner");
@@ -473,6 +475,7 @@ fn a_library_without_an_owner_resumes_in_its_workspace() {
     reopen(&base, &dir, credentials.clone());
     shared().start(true);
     wait("listed", || server.asked.lock().unwrap().iter().any(|r| r.contains("/v1/search")));
+    wait("saved after resume", || Arc::strong_count(&shared()) == 2);
     assert_eq!(status(), Status::On);
     assert_eq!(library().owner, "u1");
     assert!(library().get(PROPOSAL).is_some());
