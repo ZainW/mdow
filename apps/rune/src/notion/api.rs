@@ -4,7 +4,7 @@ use super::library::{Entry, plain_id};
 use super::ntn::Ntn;
 use rune::SecretString;
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub const VERSION: &str = "2026-12-01";
 /// The most read of one answer, and of one picture.
@@ -13,6 +13,10 @@ pub const MAX_BYTES: u64 = 32 * 1024 * 1024;
 const TRIES: usize = 4;
 /// The most parts of a long page asked for one by one.
 const MAX_LEFT_OUT: usize = 20;
+/// How many parts, or pictures, of a page are asked for at a time.
+pub const AT_ONCE: usize = 6;
+/// How soon a request has to fail to be worth making again: one that hung took a minute.
+const SOON: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Error {
@@ -23,6 +27,8 @@ pub enum Error {
     Offline,
     /// `ntn` is logged in as someone else than when it was connected.
     Changed,
+    /// Notion has too much to do, or trouble of its own: it may answer later.
+    Busy(String),
     Other(String),
 }
 
@@ -35,7 +41,7 @@ impl std::fmt::Display for Error {
                 "ntn is logged in as someone else now. Connect again to read their pages."
             }
             Error::Offline => "Couldn’t reach Notion. Check your connection.",
-            Error::Other(why) => why,
+            Error::Busy(why) | Error::Other(why) => why,
         })
     }
 }
@@ -121,6 +127,17 @@ impl Api {
     }
 
     fn call(&self, way: &Way, path: &str, body: Option<Value>) -> Result<Value, Error> {
+        self.call_while(&|| true, way, path, body)
+    }
+
+    /// [`Api::call`], trying again only while it's `wanted`: the connection may end meanwhile.
+    fn call_while(
+        &self,
+        wanted: &dyn Fn() -> bool,
+        way: &Way,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<Value, Error> {
         let mut tried = 0;
         loop {
             tried += 1;
@@ -132,6 +149,9 @@ impl Api {
             };
             if matches!(status, 429 | 500 | 502 | 503 | 504 | 529) && tried < TRIES {
                 std::thread::sleep(Duration::from_secs(wait.unwrap_or(1 << tried).min(60)));
+                if !wanted() {
+                    return Err(Error::Offline);
+                }
                 continue;
             }
             return match status {
@@ -139,11 +159,12 @@ impl Api {
                 401 => Err(Error::Token),
                 // A database's id where a page's belongs is a 400.
                 400 | 403 | 404 if body.is_none() => Err(Error::Missing),
-                429 | 529 => Err(Error::Other("Notion is busy. Try again in a minute.".into())),
+                429 | 529 => Err(Error::Busy("Notion is busy. Try again in a minute.".into())),
                 _ => {
                     let why = json.get("message").and_then(Value::as_str);
                     let why = why.map_or(format!("error {status}"), str::to_string);
-                    Err(Error::Other(format!("Notion couldn’t do that: {why}")))
+                    let why = format!("Notion couldn’t do that: {why}");
+                    Err(if status >= 500 { Error::Busy(why) } else { Error::Other(why) })
                 }
             };
         }
@@ -195,32 +216,79 @@ impl Api {
         Entry::from_json(&page).ok_or(Error::Missing)
     }
 
-    /// A page's text. Notion leaves parts out of a very long one, and those are asked for after.
-    pub fn markdown(&self, way: &Way, id: &str) -> Result<String, Error> {
-        let get = |id: &str| {
-            let page =
-                self.call(way, &format!("/v1/pages/{id}/markdown?markdown_version=v2"), None)?;
-            let text = page.get("markdown").and_then(Value::as_str).ok_or(Error::Missing)?;
-            Ok((text.to_string(), page))
-        };
-        let (mut text, page) = get(id)?;
-        let left_out = page.get("unknown_block_ids").and_then(Value::as_array);
-        // The same list has what the token's owner can't see, so not every one has an answer.
-        for block in left_out.into_iter().flatten().filter_map(Value::as_str).take(MAX_LEFT_OUT) {
-            if let Some(at) = left_out_at(&text, block)
-                && let Ok((part, _)) = get(block)
-            {
-                text.replace_range(at, &part);
+    /// A page's text, and the ids of the parts Notion left out of it, for [`Api::part`].
+    pub fn markdown(
+        &self,
+        wanted: &dyn Fn() -> bool,
+        way: &Way,
+        id: &str,
+    ) -> Result<(String, Vec<String>), Error> {
+        let path = format!("/v1/pages/{id}/markdown?markdown_version=v2");
+        let page = self.call_while(wanted, way, &path, None)?;
+        let text = page.get("markdown").and_then(Value::as_str).ok_or(Error::Missing)?;
+        let listed = page.get("unknown_block_ids").and_then(Value::as_array);
+        let mut left_out: Vec<String> = Vec::new();
+        for id in listed.into_iter().flatten().filter_map(Value::as_str).take(MAX_LEFT_OUT) {
+            if left_out_at(text, id).is_some() && !left_out.iter().any(|other| other == id) {
+                left_out.push(id.into());
             }
         }
-        Ok(text)
+        Ok((text.into(), left_out))
     }
 
-    /// A picture's bytes, from a link that needs no token.
-    pub fn picture(&self, url: &str) -> Option<Vec<u8>> {
-        let config = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(60)));
-        let response = ureq::Agent::new_with_config(config.build()).get(url).call().ok()?;
-        response.into_body().with_config().limit(MAX_BYTES).read_to_vec().ok()
+    /// The text of part `id` of a page. It's missing if the token's owner can't see it: Notion
+    /// lists those with the ones a long page has no room for. The page is there to read by now, so
+    /// a connection that drops is worth two more tries.
+    pub fn part(&self, wanted: &dyn Fn() -> bool, way: &Way, id: &str) -> Result<String, Error> {
+        let started = Instant::now();
+        let mut pauses = [0, 2].into_iter();
+        loop {
+            let got = self.markdown(wanted, way, id);
+            if got == Err(Error::Offline)
+                && started.elapsed() < SOON
+                && let Some(pause) = pauses.next()
+            {
+                std::thread::sleep(Duration::from_secs(pause));
+                if wanted() {
+                    continue;
+                }
+            }
+            return got.map(|(text, _)| text);
+        }
+    }
+}
+
+/// What the pictures of one page are asked with. It keeps its connections from one to the next.
+pub fn pictures() -> ureq::Agent {
+    let config = ureq::Agent::config_builder()
+        .max_idle_connections_per_host(AT_ONCE)
+        .timeout_global(Some(Duration::from_secs(60)))
+        .build();
+    ureq::Agent::new_with_config(config)
+}
+
+/// A picture's bytes, from a link that needs no token. A connection that drops is made again, once.
+pub fn picture(agent: &ureq::Agent, url: &str) -> Option<Vec<u8>> {
+    let get = || {
+        let response = agent.get(url).call()?;
+        response.into_body().with_config().limit(MAX_BYTES).read_to_vec()
+    };
+    let started = Instant::now();
+    match get() {
+        Err(ureq::Error::StatusCode(_)) => None,
+        Err(_) if started.elapsed() < SOON => get().ok(),
+        got => got.ok(),
+    }
+}
+
+/// Puts `part` where `text` has a tag for `block`.
+pub fn put_in(text: &mut String, block: &str, part: &str) {
+    let mut from = 0;
+    while let Some(at) = left_out_at(&text[from..], block) {
+        let at = from + at.start..from + at.end;
+        // The part may have a tag for itself.
+        from = at.start + part.len();
+        text.replace_range(at, part);
     }
 }
 

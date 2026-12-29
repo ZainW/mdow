@@ -2,6 +2,7 @@
 //! writes callouts, toggles, columns, mentions and the like as XML tags; each becomes its nearest
 //! plain form, so the saved page is an ordinary document for the reader and the companion alike.
 
+use super::library::plain_id;
 use crate::doc::decode_entities;
 
 pub struct Context<'a> {
@@ -9,7 +10,13 @@ pub struct Context<'a> {
     pub page_url: &'a str,
     /// The title of a page by id, for mentions that carry none.
     pub title_of: &'a dyn Fn(&str) -> Option<String>,
+    /// The parts Notion left out of the text that it may still give, by id.
+    pub awaited: &'a [String],
 }
+
+/// What the text says of a part that's awaited. It has to stay true if the part never comes, or
+/// Mdow is quit before it does.
+pub const AWAITED: &str = "*This part hasn’t arrived yet.*";
 
 #[derive(Debug, Default, PartialEq)]
 pub struct Converted {
@@ -517,7 +524,11 @@ impl Converter<'_> {
                 }
                 let what = if what.is_empty() { "part of this page".into() } else { what };
                 let url = tag.attr("url").unwrap_or(self.cx.page_url);
-                link(&format!("See {} in Notion", escape(&what)), url)
+                let see = link(&format!("See {} in Notion", escape(&what)), url);
+                let of = |id: &String| {
+                    tag.attrs.iter().any(|(_, value)| plain_id(value).contains(&plain_id(id)))
+                };
+                if self.cx.awaited.iter().any(of) { format!("{AWAITED} {see}") } else { see }
             }
             _ => self.blocks(inner),
         }
@@ -803,8 +814,8 @@ mod tests {
 
     fn text(source: &str) -> String {
         let title_of = |id: &str| (id == ID).then(|| "Known page".to_string());
-        convert(source, &Context { page_url: "https://www.notion.so/page", title_of: &title_of })
-            .text
+        let page_url = "https://www.notion.so/page";
+        convert(source, &Context { page_url, title_of: &title_of, awaited: &[] }).text
     }
 
     const ID: &str = "0123456789abcdef0123456789abcdef";
@@ -906,7 +917,7 @@ mod tests {
             )
         };
         let source = format!("![The plan]({})\n\n![Web](https://x.dev/a.png)", signed("1"));
-        let cx = Context { page_url: "", title_of: &|_| None };
+        let cx = Context { page_url: "", title_of: &|_| None, awaited: &[] };
         let got = convert(&source, &cx);
         assert_eq!(got.images.len(), 1);
         let (url, name) = &got.images[0];
