@@ -52,9 +52,10 @@ Kept performance commits on this branch (non-merge):
   `ui --all-reaching --asan` run hits the existing cohort-runtime LeakSanitizer report (293 tests,
   same 256-byte `realloc`/`pthread_once` leak from the test harness, not this change); targeted
   Wayland tests run clean with leak detection on.
-- `tools/motion.py --all --jobs 4`: final sum of Pixels is **73.31** over 128 plays (other full runs
-  gave 73.36 and 73.52; only the real-clock `answer`/`answer-still` plays vary by ~0.1). That is
-  the earlier 126-play sum 70.97 plus the two press films 1.19 and 1.20; `find-next` 0.01 and
+- `tools/motion.py --all --jobs 4`: final sum of Pixels is **73.31** over 128 plays, which is
+  **70.92** over the earlier 126 plus `press-back` 1.19 and `press-quick` 1.20. (The motion lane's
+  nominal earlier-126 sum is 70.97; only the real-clock `answer`/`answer-still` plays vary by
+  ~0.1 between runs, giving 73.36 and 73.52 on other full runs.) `find-next` 0.01 and
   `picture-still` 0.25 after the memo-key fixes; no play worse than the `45bc4e48` baseline.
 - Parity against `~/.cache/mdow-blood-parity/ref-{1,1.25,1.5,2}` (253 pictures each, 0 errors):
   mean off **0.0304% / 0.0310% / 0.0237% / 0.0164%**, worst **0.160% / 0.134% / 0.131% / 0.107%**
