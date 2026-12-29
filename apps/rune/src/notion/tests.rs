@@ -363,6 +363,13 @@ fn a_failed_keychain_write_deletes_the_old_token() {
     assert!(!account().kept);
     assert!(credentials.read(SERVICE).unwrap().is_none(), "the old token is deleted");
 
+    // It's saved after it's connected.
+    let saved = shared().library_file();
+    wait("the new account saved", || {
+        let saved = std::fs::read(&saved).unwrap_or_default();
+        serde_json::from_slice::<Library>(&saved).is_ok_and(|saved| saved.owner == "u2")
+    });
+
     let base = shared().api.base.clone();
     reopen(&base, &dir, credentials);
     shared().start(true);
