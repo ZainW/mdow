@@ -1251,9 +1251,15 @@ static CTFontDescriptorRef family_desc(CFStringRef name, uint8_t w) {
     // The machine's own: CoreText has no family by these names, or keeps it out of its lists.
     bool mono = CFEqual(name, CFSTR("monospace")), serif = CFEqual(name, CFSTR("New York"));
     if (mono || serif || CFEqual(name, CFSTR("system-ui"))) {
+#if TARGET_OS_IOS
+        UIFont *own = mono ? [UIFont monospacedSystemFontOfSize:12.0 weight:weight_trait(w)] : [UIFont systemFontOfSize:12.0 weight:weight_trait(w)];
+        UIFontDescriptor *desc = own.fontDescriptor;
+        if (serif) desc = [desc fontDescriptorWithDesign:UIFontDescriptorSystemDesignSerif];
+#else
         NSFont *own = mono ? [NSFont monospacedSystemFontOfSize:12.0 weight:weight_trait(w)] : [NSFont systemFontOfSize:12.0 weight:weight_trait(w)];
         NSFontDescriptor *desc = own.fontDescriptor;
         if (serif) desc = [desc fontDescriptorWithDesign:NSFontDescriptorSystemDesignSerif];
+#endif
         return desc ? (CTFontDescriptorRef)CFBridgingRetain(desc) : NULL;
     }
     CTFontDescriptorRef found = NULL;
