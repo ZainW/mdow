@@ -85,7 +85,7 @@ pub fn contrast(a: ui.Color, b: ui.Color) -> f32 {
 
 /// Whether the renderer lays one colour over another in sRGB, as Rune does. It does on Linux; on a
 /// Mac it mixes in linear light, and `for_blend` makes up for it.
-pub const MIXES_ENCODED: bool = std.os.target() is .Linux
+pub const MIXES_ENCODED: bool = std.os.target() is .Linux || std.os.target() is .MacOs
 
 /// `top` laid over an opaque `bottom`: the colour a translucent fill comes to on a surface.
 pub fn over(top: ui.Color, bottom: ui.Color) -> ui.Color {

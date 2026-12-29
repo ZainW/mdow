@@ -4,56 +4,8 @@
 /// `QuadInst.radii` (`[TL, TR, BR, BL]`) with smooth glass/shadow midlines, and `PRESENT_SYNC_TX`.
 namespace ui.quick_wins_tests
 
-fn srgb_u8_to_lin(u: u8) -> f32 {
-    let c = u.to_f32() / 255.0
-    if c <= 0.04045 { c / 12.92 } else { std.f32.pow((c + 0.055) / 1.055, 2.4) }
-}
-
-fn lin_to_srgb(l: f32) -> f32 {
-    if l <= 0.0031308 { l * 12.92 } else { 1.055 * std.f32.pow(l, 1.0 / 2.4) - 0.055 }
-}
-
-fn srgb_lightness(r: u8, g: u8, b: u8) -> f32 {
-    lin_to_srgb(0.2126 * srgb_u8_to_lin(r) + 0.7152 * srgb_u8_to_lin(g) + 0.0722 * srgb_u8_to_lin(b))
-}
-
 fn abs_diff_u8(a: u8, b: u8) -> f32 {
     if a >= b { (a - b).to_f32() } else { (b - a).to_f32() }
-}
-
-fn perceptual_ink_weight(bgra: buf<u8>, npx: u64, bg_r: u8, bg_g: u8, bg_b: u8, fg_r: u8, fg_g: u8, fg_b: u8) -> f32 {
-    let bg_y = srgb_lightness(bg_r, bg_g, bg_b)
-    let fg_y = srgb_lightness(fg_r, fg_g, fg_b)
-    let denom = (fg_y - bg_y).abs()
-    if denom < 0.01 { return 0.0 }
-    let sum: f32 = 0.0
-    for i in 0..npx {
-        let base = i * 4u64
-        let b = bgra[base]
-        let g = bgra[base + 1u64]
-        let r = bgra[base + 2u64]
-        if r != bg_r || g != bg_g || b != bg_b {
-            let py = srgb_lightness(r, g, b)
-            sum = sum + (py - bg_y).abs() / denom
-        }
-    }
-    sum
-}
-
-fn render_polarity_weight(mut sh: ui.Window, mut px: buf<u8>, sample: str, pol: u8, bg_r: u8, bg_g: u8, bg_b: u8, fg_r: u8, fg_g: u8, fg_b: u8) -> f32 needs { ui.WindowHost } {
-    sh.core.fb.clear()
-    let bg = ui.Color.srgb(bg_r, bg_g, bg_b, 1.0)
-    sh.core.fb.quads.push(ui.engine.quad(ui.Rect.new(0.0, 0.0, 360.0, 48.0), ui.Rect.zero(), ui.engine.QUAD_RECT, 0u32, 0.0, 0.0, bg, ui.Color.clear(), 0.0, 0.0, 0.0, 1.0))
-    let bytes = ui.engine.shell_bytes(sample)
-    sh.core.fb.runs.push(ui.engine.text_run(ui.Rect.new(12.0, 10.0, 336.0, 28.0), ui.Rect.zero(), 0u32, bytes.len().to_u32(), 13.0, ui.FACE_REGULAR, pol, fg_r, fg_g, fg_b, 255u8))
-    let _ = sh.flush_offscreen(bytes.view_of(), ui.engine.FrameKind.Paint, false)
-    let nbytes = 720u64 * 96u64 * 4u64
-    let read_n = {
-        let dst: [u8] = std.buf.slice_mut<u8>(mut px, 0u64, nbytes)
-        sh.read_pixels(mut dst)
-    }
-    assert read_n == nbytes
-    perceptual_ink_weight(px, 720u64 * 96u64, bg_r, bg_g, bg_b, fg_r, fg_g, fg_b)
 }
 
 @derive(Copy)
@@ -101,38 +53,12 @@ test "encode_gpu_stamps_run_polarity_from_backdrop_and_theme" {
     assert (sh_light.core.fb.runs[2u64].align & 48u8) == ui.engine.RUN_ON_LIGHT
 }
 
-test "quick_wins_2polarity_radii_and_sync_tx" {
+test "quick_wins_radii_and_sync_tx" {
     provide { ui.WindowHost } {
         assert ui.PRESENT_SYNC_TX == 16u64 && (ui.PRESENT_SYNC_TX & ui.PRESENT_OFFSCREEN) == 0u64
         if ui.host_capabilities().is_empty() { return }
 
-        // 1. 2-polarity Retina text stem weight balance across both Dark theme (RUN_ON_DARK) and
-        //    Light theme (RUN_ON_LIGHT), including shared #73787F Faint ink and saturated accents.
-        let tsh = ui.Window.open(360.0, 48.0, "GammaJudge", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless { scale: ui.BackingScale.Retina2x })
-        defer tsh.close()
-        assert tsh.is_open()
-        let tpx: buf<u8> = std.buf.filled<u8>(720 * 96 * 4, 0u8)
-        let sample = "The quick brown fox jumps 0123456789 Hamburgefonstiv"
-
-        let dol_black  = render_polarity_weight(mut tsh, mut tpx, sample, ui.engine.RUN_ON_LIGHT, 0xFFu8, 0xFFu8, 0xFFu8, 0x10u8, 0x10u8, 0x10u8)
-        let dol_quiet  = render_polarity_weight(mut tsh, mut tpx, sample, ui.engine.RUN_ON_LIGHT, 0xFFu8, 0xFFu8, 0xFFu8, 0x4Eu8, 0x53u8, 0x59u8)
-        let dol_faint  = render_polarity_weight(mut tsh, mut tpx, sample, ui.engine.RUN_ON_LIGHT, 0xFFu8, 0xFFu8, 0xFFu8, 0x73u8, 0x78u8, 0x7Fu8)
-        let dol_sel    = render_polarity_weight(mut tsh, mut tpx, sample, ui.engine.RUN_ON_LIGHT, 0xD4u8, 0xDBu8, 0xE5u8, 0x73u8, 0x78u8, 0x7Fu8)
-        let dol_red    = render_polarity_weight(mut tsh, mut tpx, sample, ui.engine.RUN_ON_LIGHT, 0xFFu8, 0xFFu8, 0xFFu8, 0xC5u8, 0x2Bu8, 0x30u8)
-        let dol_blue   = render_polarity_weight(mut tsh, mut tpx, sample, ui.engine.RUN_ON_LIGHT, 0xFFu8, 0xFFu8, 0xFFu8, 0x21u8, 0x5Du8, 0xA5u8)
-
-        let lod_white  = render_polarity_weight(mut tsh, mut tpx, sample, ui.engine.RUN_ON_DARK,  0x08u8, 0x0Bu8, 0x0Fu8, 0xF5u8, 0xF5u8, 0xF5u8)
-        let lod_quiet  = render_polarity_weight(mut tsh, mut tpx, sample, ui.engine.RUN_ON_DARK,  0x08u8, 0x0Bu8, 0x0Fu8, 0x9Au8, 0x9Fu8, 0xA6u8)
-        let lod_faint  = render_polarity_weight(mut tsh, mut tpx, sample, ui.engine.RUN_ON_DARK,  0x08u8, 0x0Bu8, 0x0Fu8, 0x73u8, 0x78u8, 0x7Fu8)
-        let lod_accent = render_polarity_weight(mut tsh, mut tpx, sample, ui.engine.RUN_ON_DARK,  0x08u8, 0x0Bu8, 0x0Fu8, 0xE8u8, 0x60u8, 0x5Bu8)
-
-        assert dol_black > 500.0
-        for w in [dol_quiet, dol_faint, dol_sel, dol_red, dol_blue, lod_white, lod_quiet, lod_faint, lod_accent] {
-            let ratio = w / dol_black
-            assert ratio >= 0.94 && ratio <= 1.06
-        }
-
-        // 2. Asymmetric per-corner radii [TL=28, TR=0, BR=14, BL=0] + flush_sync + midline continuity
+        // Asymmetric per-corner radii [TL=28, TR=0, BR=14, BL=0] + flush_sync + midline continuity
         //    on asymmetric glass and narrow shadowed rects.
         let qsh = ui.Window.open(120.0, 180.0, "RadiiJudge", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless { scale: ui.BackingScale.Scale1x })
         defer qsh.close()

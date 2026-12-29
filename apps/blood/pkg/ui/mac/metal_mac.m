@@ -1052,15 +1052,70 @@ static CTFontRef copy_key_font(CTFontRef like) {
     return out;
 }
 
-// `str` in `attrs`, with the keys' symbols in the system's font.
+#define EMOJI_FACE "AppleColorEmoji"
+
+// The emoji's font with an emoji as wide as `pt`, as Rune draws them. CoreText makes one up to a quarter
+// wider when text is small, by less and less as it grows, so the size to ask for is closed in on.
+static CTFontRef copy_emoji_font(double pt) {
+    double ask = pt;
+    for (int i = 0; ; i++) {
+        CTFontRef font = CTFontCreateWithName(CFSTR(EMOJI_FACE), ask, NULL);
+        UniChar smile[2] = { 0xD83D, 0xDE00 };
+        CGGlyph glyphs[2] = { 0, 0 };
+        if (!font || !CTFontGetGlyphsForCharacters(font, smile, glyphs, 2)) return font;
+        double wide = CTFontGetAdvancesForGlyphs(font, kCTFontOrientationHorizontal, glyphs, NULL, 1);
+        if (i == 6 || !(wide > 0.0) || fabs(wide - pt) < 0.01) return font;
+        ask *= pt / wide;
+        CFRelease(font);
+    }
+}
+
+static bool may_be_emoji(UniChar c) {
+    return (c >= 0x2100u && c < 0x2C00u) || (c >= 0xD83Cu && c <= 0xD83Eu) || c == 0x20E3u || c == 0xFE0Fu
+        || c == 0x3030u || c == 0x303Du || c == 0x3297u || c == 0x3299u;
+}
+
+// Sets what CoreText takes from the emoji's font in `text` at Rune's size for it.
+static CFAttributedStringRef with_emoji(CFAttributedStringRef text, CTFontRef font) {
+    CTLineRef line = CTLineCreateWithAttributedString(text);
+    CFArrayRef runs = line ? CTLineGetGlyphRuns(line) : NULL;
+    CFMutableAttributedStringRef out = NULL;
+    CTFontRef emoji = NULL;
+    for (CFIndex i = 0, n = runs ? CFArrayGetCount(runs) : 0; i < n; i++) {
+        CTRunRef run = (CTRunRef)CFArrayGetValueAtIndex(runs, i);
+        CTFontRef used = (CTFontRef)CFDictionaryGetValue(CTRunGetAttributes(run), kCTFontAttributeName);
+        CFStringRef name = used ? CTFontCopyPostScriptName(used) : NULL;
+        bool is = name && CFEqual(name, CFSTR(EMOJI_FACE));
+        if (name) CFRelease(name);
+        if (!is) continue;
+        if (!emoji) emoji = copy_emoji_font(CTFontGetSize(font));
+        if (!out) out = CFAttributedStringCreateMutableCopy(NULL, 0, text);
+        if (!emoji || !out) break;
+        CFAttributedStringSetAttribute(out, CTRunGetStringRange(run), kCTFontAttributeName, emoji);
+    }
+    if (emoji) CFRelease(emoji);
+    if (line) CFRelease(line);
+    if (!out) return text;
+    CFRelease(text);
+    return out;
+}
+
+// `str` in `attrs`, with the keys' symbols in the system's font and emoji at their size.
 static CFAttributedStringRef copy_styled(CFStringRef str, CFDictionaryRef attrs) {
-    CFIndex n = CFStringGetLength(str), at = 0;
+    CFIndex n = CFStringGetLength(str), at = n;
     CFStringInlineBuffer chars;
     CFStringInitInlineBuffer(str, &chars, CFRangeMake(0, n));
-    while (at < n && !key_symbol(CFStringGetCharacterFromInlineBuffer(&chars, at))) at++;
+    bool emoji = false;
+    for (CFIndex i = 0; i < n; i++) {
+        UniChar c = CFStringGetCharacterFromInlineBuffer(&chars, i);
+        if (at == n && key_symbol(c)) at = i;
+        emoji = emoji || may_be_emoji(c);
+    }
     CFAttributedStringRef plain = CFAttributedStringCreate(NULL, str, attrs);
     CTFontRef font = (CTFontRef)CFDictionaryGetValue(attrs, kCTFontAttributeName);
-    if (at == n || !plain || !font) return plain;
+    if (!plain || !font) return plain;
+    if (emoji) plain = with_emoji(plain, font);
+    if (at == n) return plain;
     CTFontRef keys = copy_key_font(font);
     CFMutableAttributedStringRef out = keys ? CFAttributedStringCreateMutableCopy(NULL, 0, plain) : NULL;
     for (; out && at < n; at++) {
@@ -1935,7 +1990,6 @@ static float strike_of(CTFontRef font, bool thickness) {
     return units * (float)CTFontGetSize(font) / (float)CTFontGetUnitsPerEm(font);
 }
 
-#define EMOJI_FACE "AppleColorEmoji"
 #define MATHS_FACE "STIXTwoMath-Regular"
 
 // Which of `text`'s characters CoreText takes from the emoji face (1) and from the one for formulas (2).
@@ -1967,8 +2021,8 @@ bool ui_metal_measure_box(UiMetal *m, const uint8_t *text, uint64_t len, float s
     uint16_t sm = txb_size_milli(size);
     if (!sm) return true;
     bool emoji = what == 'A' || what == 'D', maths = what == 'B' || what == 'E';
-    CTFontRef font = emoji || maths
-        ? CTFontCreateWithName(emoji ? CFSTR(EMOJI_FACE) : CFSTR(MATHS_FACE), size, NULL)
+    CTFontRef font = emoji ? copy_emoji_font(size)
+        : maths ? CTFontCreateWithName(CFSTR(MATHS_FACE), size, NULL)
         : copy_font(m, sm, face < FACE_SLOTS ? (uint8_t)face : 0u);
     if (!font) return true;
     float sc = m->scale > 0.0f ? m->scale : 1.0f;
@@ -2948,6 +3002,15 @@ static uint8_t glyph_steps(const UiMetal *m, CTFontRef font) {
     return (uint8_t)fmin(1.0 + floor(100.0 / 3.0 / ppem), 5.0);
 }
 
+// A font of private characters alone is one of icons, which are shapes and not letters.
+static bool draws_icons(CTFontRef font) {
+    CFDataRef os2 = CTFontCopyTable(font, kCTFontTableOS2, kCTFontTableOptionNoOptions);
+    const UInt8 *at = os2 && CFDataGetLength(os2) >= 66 ? CFDataGetBytePtr(os2) : NULL;
+    bool icons = at && ((at[64] << 8) | at[65]) >= 0xE000;
+    if (os2) CFRelease(os2);
+    return icons;
+}
+
 static const AtlasEntry *atlas_lookup_or_raster(
     UiMetal *m, CTFontRef font, uint32_t font_id, CGGlyph glyph, uint8_t steps, uint8_t step, uint8_t light
 ) {
@@ -3048,8 +3111,9 @@ miss:;
     CGContextSaveGState(ctx);
     CGContextSetAllowsAntialiasing(ctx, true);
     CGContextSetShouldAntialias(ctx, true);
-    CGContextSetAllowsFontSmoothing(ctx, m->smooth);
-    CGContextSetShouldSmoothFonts(ctx, m->smooth);
+    bool smooth = m->smooth && !draws_icons(font);
+    CGContextSetAllowsFontSmoothing(ctx, smooth);
+    CGContextSetShouldSmoothFonts(ctx, smooth);
     CGContextSetShouldSubpixelPositionFonts(ctx, true);
     CGContextSetAllowsFontSubpixelPositioning(ctx, true);
     // The pen is already on one of CoreGraphics' own places: rounding it again could take the one before.
@@ -3212,7 +3276,7 @@ static bool emit_glyph_inst(
 
     // At rest a glyph is the raster of its place in the pixel on a whole pixel, and its
     // baseline is on a whole pixel: that rounding is what keeps resting text sharp.
-    float snap_y = roundf(gy_px);
+    float snap_y = floorf(roundf(gy_px * 64.0f) / 64.0f + 0.5f);
     if (*out_count == out_glyphs->capacity && !grow_glyphs(m, out_glyphs)) return false;
     glyph_textures(out_glyphs)[*out_count] = e->texture;
     GlyphInst *gi = &((GlyphInst *)out_glyphs->items)[(*out_count)++];
@@ -3481,7 +3545,7 @@ static inline void single_line_origin(
     float above = roundf(asc * sc), below = roundf(desc * sc);
     float by = (trim_cap && cap > 0.0f)
         ? (tr->rect[1] + (tr->rect[3] + cap) * 0.5f)
-        : (tr->rect[1] + (above + floorf((tr->rect[3] * sc - above - below) * 0.5f)) / sc);
+        : (tr->rect[1] + (tr->rect[3] + (above - below) / sc) * 0.5f);
     *out_ox = ox;
     *out_by = by;
 }
@@ -5859,6 +5923,8 @@ UiMetal *ui_metal_create(void *ca_metal_layer_or_null, uint32_t width_pt, uint32
     m->scale = (isfinite(scale) && scale > 0.0f) ? scale : 2.0f;
     m->headless = headless;
     m->smooth = font_smoothing(headless);
+    m->blend_srgb = true;
+    m->pipelines.format = target_format(m);
     m->shelf_x = 1; m->shelf_y = 1; m->shelf_h = 0;
     m->icon_shelf_x = 2; m->icon_shelf_y = 2; m->icon_shelf_h = 0;
     atomic_init(&m->offscreen_fresh, false);
