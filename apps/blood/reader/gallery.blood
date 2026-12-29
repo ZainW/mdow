@@ -164,18 +164,20 @@ priv fn shot(mut s: State, out: str, json: str, row: u64, top: f32, at: (f32, f3
     if ok && kept.is_ok() { 0 } else { 5 }
 }
 
-pub fn main() -> u8 {
-    let a = provide { std.sys.Host } { std.os.args() }
+pub bundle Gallery = { std.sys.Env, std.sys.Fs, std.sys.Stdio, ui.WindowHost, media.Works }
+
+pub fn main() -> u8 needs { Gallery } {
+    let a = std.os.args()
     if a.len() < 6 { return 1 }
     let n: Vec<f32> = []
     for i in [3u64, 4, 6, 7, 8, 9] { n.push(if i < a.len() { std.num.parse_f32(a[i]) ?? -1.0 } else if i < 8 { 0.0 } else { -1.0 }) }
     let s = State {
-        d: provide { std.sys.Host } { reader.LoadedDoc.load(a[0], 1) }
+        d: reader.LoadedDoc.load(a[0], 1)
         prefs: data.prefs.Prefs {}, media: media.Media {}, w: n[0], h: n[1], dark: a[5] == "dark"
     }
     for i in 10..a.len() {
         if a[i].starts_with("open=") { let _ = s.d.toggled.insert(std.num.parse_u64(a[i][5..]) ?? 0) }
         if a[i].starts_with("find=") { s.matches = reader.find(mut s.d, a[i][5..]) }
     }
-    provide { ui.WindowHost, std.sys.Host } { shot(mut s, a[1], a[2], n[2].to_u64(), n[3], (n[4], n[5])) }
+    shot(mut s, a[1], a[2], n[2].to_u64(), n[3], (n[4], n[5]))
 }
