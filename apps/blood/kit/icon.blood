@@ -20,8 +20,65 @@ pub fn Icon.glyph(i: kit.Icon) -> str {
 }
 
 priv fn icon_glyph(cp: u32) -> str {
-    let b: [u8; 3] = [(224u32 | (cp >> 12)).to_u8(), (128u32 | ((cp >> 6) & 63u32)).to_u8(), (128u32 | (cp & 63u32)).to_u8()]
-    try { std.text.from_utf8_slice(b)? } catch { std.Malformed { .. } => "\u{FFFD}" }
+    match cp {
+        // The icon font's private-use range, as static strings: no UTF-8 work on each draw.
+        0xE000u32 => "\u{E000}"
+        0xE001u32 => "\u{E001}"
+        0xE002u32 => "\u{E002}"
+        0xE003u32 => "\u{E003}"
+        0xE004u32 => "\u{E004}"
+        0xE005u32 => "\u{E005}"
+        0xE006u32 => "\u{E006}"
+        0xE007u32 => "\u{E007}"
+        0xE008u32 => "\u{E008}"
+        0xE009u32 => "\u{E009}"
+        0xE00Au32 => "\u{E00A}"
+        0xE00Bu32 => "\u{E00B}"
+        0xE00Cu32 => "\u{E00C}"
+        0xE00Du32 => "\u{E00D}"
+        0xE00Eu32 => "\u{E00E}"
+        0xE00Fu32 => "\u{E00F}"
+        0xE010u32 => "\u{E010}"
+        0xE011u32 => "\u{E011}"
+        0xE012u32 => "\u{E012}"
+        0xE013u32 => "\u{E013}"
+        0xE014u32 => "\u{E014}"
+        0xE015u32 => "\u{E015}"
+        0xE016u32 => "\u{E016}"
+        0xE017u32 => "\u{E017}"
+        0xE018u32 => "\u{E018}"
+        0xE019u32 => "\u{E019}"
+        0xE01Au32 => "\u{E01A}"
+        0xE01Bu32 => "\u{E01B}"
+        0xE01Cu32 => "\u{E01C}"
+        0xE01Du32 => "\u{E01D}"
+        0xE01Eu32 => "\u{E01E}"
+        0xE01Fu32 => "\u{E01F}"
+        0xE020u32 => "\u{E020}"
+        0xE021u32 => "\u{E021}"
+        0xE022u32 => "\u{E022}"
+        0xE023u32 => "\u{E023}"
+        0xE024u32 => "\u{E024}"
+        0xE025u32 => "\u{E025}"
+        0xE026u32 => "\u{E026}"
+        0xE027u32 => "\u{E027}"
+        0xE028u32 => "\u{E028}"
+        0xE029u32 => "\u{E029}"
+        0xE02Au32 => "\u{E02A}"
+        0xE02Bu32 => "\u{E02B}"
+        0xE02Cu32 => "\u{E02C}"
+        0xE02Du32 => "\u{E02D}"
+        0xE02Eu32 => "\u{E02E}"
+        0xE02Fu32 => "\u{E02F}"
+        0xE030u32 => "\u{E030}"
+        0xE031u32 => "\u{E031}"
+        0xE032u32 => "\u{E032}"
+        0xE033u32 => "\u{E033}"
+        _ => {
+            let b: [u8; 3] = [(224u32 | (cp >> 12)).to_u8(), (128u32 | ((cp >> 6) & 63u32)).to_u8(), (128u32 | (cp & 63u32)).to_u8()]
+            try { std.text.from_utf8_slice(b)? } catch { std.Malformed { .. } => "\u{FFFD}" }
+        }
+    }
 }
 
 /// `icon` in a `size` point square, inked `color`: Rune's `icon(&ICON, size).color(c)`.

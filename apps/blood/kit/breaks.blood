@@ -69,7 +69,12 @@ pub fn char_at(text: str, at: u64) -> (u32, u64) {
     (c, next)
 }
 
+/// Line breaking classes of the ASCII bytes, from `LINE_CLASSES`. Every one is its plain
+/// class: none is wide, a quote, or an unassigned picture.
+priv const ASCII_LB: [u8; 128] = [9, 9, 9, 9, 9, 9, 9, 9, 9, 4, 17, 6, 6, 10, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 26, 11, 23, 2, 22, 21, 2, 23, 20, 36, 2, 22, 16, 13, 16, 27, 19, 19, 19, 19, 19, 19, 19, 19, 19, 19, 16, 16, 2, 2, 2, 11, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 20, 22, 36, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 20, 4, 8, 2, 9]
+
 fn tok_of(ch: u32) -> kit.Tok {
+    if ch < 128u32 { return kit.Tok { ch, lb: ASCII_LB[ch.to_u64()], f: 0u8 } }
     let lo: u64 = 0
     let hi: u64 = LINE_CLASSES.len()
     let c = ch.to_u64()
@@ -221,6 +226,8 @@ fn may_break(b: kit.Before, r: kit.Tok, text: str, after: u64) -> bool {
     !((a == LB_EB || l.has(UNASSIGNED)) && z == LB_EM)
 }
 
+/// An ASCII letter.
+fn latin(c: u32) -> bool { (c >= 65u32 && c <= 90u32) || (c >= 97u32 && c <= 122u32) }
 fn alnum(c: u32) -> bool { (c >= 48u32 && c <= 57u32) || (c >= 65u32 && c <= 90u32) || (c >= 97u32 && c <= 122u32) }
 
 /// Chromium's own answer for two ASCII characters (`c0` stands before them, 0 for none): 1 breaks,
@@ -247,8 +254,40 @@ pub fn line_breaks(text: str) -> Vec<u64> {
     let c0: u32 = 0u32
     let c1: u32 = 0u32
     if plain {
-        for i in 0u64..n {
+        let i: u64 = 0
+        while i < n {
             let c = text.byte(i).to_u32()
+            if c == 32u32 {
+                // A space never breaks before itself; the run's state is always space followed by space.
+                let j = i + 1
+                while j < n && text.byte(j) == 32u8 { j = j + 1 }
+                c0 = 32u32
+                c1 = 32u32
+                i = j
+                continue
+            }
+            if (c >= 48u32 && c <= 57u32) || (c >= 65u32 && c <= 90u32) || (c >= 97u32 && c <= 122u32) {
+                // After a letter or digit the rules never break before another one.
+                let j = i + 1
+                while j < n {
+                    let b = text.byte(j)
+                    if (b >= 48u8 && b <= 57u8) || (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) { j = j + 1; continue }
+                    break
+                }
+                if i > 0 && c1 != 10u32 && c1 != 13u32 {
+                    let k = ascii_break(c0, c1, c)
+                    if k == 1u8 || (k == 2u8 && c1 == 9u32) { out.push(i) }
+                }
+                if j >= i + 2u64 {
+                    c0 = text.byte(j - 2u64).to_u32()
+                    c1 = text.byte(j - 1u64).to_u32()
+                } else {
+                    c0 = c1
+                    c1 = c
+                }
+                i = j
+                continue
+            }
             if i > 0 && c1 != 10u32 && c1 != 13u32 && c != 10u32 && c != 13u32 {
                 let k = ascii_break(c0, c1, c)
                 // Nothing is left to the rules in ASCII but a tab (it breaks after) and spaces.
@@ -256,6 +295,7 @@ pub fn line_breaks(text: str) -> Vec<u64> {
             }
             c0 = c1
             c1 = c
+            i = i + 1
         }
         return out
     }
@@ -291,6 +331,31 @@ pub fn line_breaks(text: str) -> Vec<u64> {
         c0 = c1
         c1 = c
         at = next
+        if latin(c) && at < n {
+            let byte = text.byte(at)
+            if latin(byte.to_u32()) {
+                // A run of ASCII letters keeps together: no rule breaks between two letters, and
+                // its state is the last two tokens and nothing else. A digit's is more: what
+                // follows a number depends on it.
+                let j = at + 1
+                while j < n {
+                    let k = text.byte(j)
+                    if latin(k.to_u32()) { j = j + 1; continue }
+                    break
+                }
+                let second: u32 = if j == at + 1 { c } else { text.byte(j - 2u64).to_u32() }
+                let prev: u32 = text.byte(j - 1u64).to_u32()
+                b = kit.Before {
+                    two: .Some(kit.Tok { ch: second, lb: LB_AL, f: 0u8 })
+                    prev: kit.Tok { ch: prev, lb: LB_AL, f: 0u8 }
+                    after_zwj: false, run: RUN_NONE, ri_odd: false, number: 0u8, quote: false
+                    lone_hyphen: false, hebrew_hyphen: false, virama: false
+                }
+                c0 = second
+                c1 = prev
+                at = j
+            }
+        }
     }
     out
 }

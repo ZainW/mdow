@@ -32,6 +32,8 @@ pub struct RowsLook {
     pub rows_light: bool = false
     /// A drag may start between the texts too, not only on one.
     pub from_gaps: bool = false
+    /// Send a wheel that changes nothing inside the list, to put a tip away or light a caret.
+    pub keep_wheel: bool = false
     pub ink: kit.PageInk
 }
 
@@ -282,9 +284,12 @@ fn input<Msg>(mut v: ui.View<Msg>, l: kit.Rows, sel: kit.Selection, look: kit.Ro
                 let side = if e.mods.shift && dx == 0.0 { dy } else { dx }
                 if std.f32.abs(side) > std.f32.abs(dy) || e.mods.shift {
                     let .Some(i) = l.across_at(e.x, e.y) else { return ui.Reply.Pass }
-                    return ui.Reply.Send(send(.Rows(.Across { name: l.across[i].name, index: l.across[i].index, dx: if precise { side } else { side * NOTCH } })))
+                    let dx = if precise { side } else { side * NOTCH }
+                    if !look.keep_wheel && !l.across_moves(l.across[i].name, l.across[i].index, dx) { return ui.Reply.Pass }
+                    return ui.Reply.Send(send(.Rows(.Across { name: l.across[i].name, index: l.across[i].index, dx })))
                 }
-                if dy == 0.0 { ui.Reply.Pass } else { ui.Reply.Send(send(.Rows(.Wheel { dy, precise, now: e.time_ns }))) }
+                if dy == 0.0 { ui.Reply.Pass } else if !look.keep_wheel && !l.wheel_moves(dy, precise) { ui.Reply.Pass }
+                else { ui.Reply.Send(send(.Rows(.Wheel { dy, precise, now: e.time_ns }))) }
             }
             .Key { key, repeat: _ } => if key_act(key, e.mods, e.time_ns) is .Some(act) { ui.Reply.Send(send(.Rows(move act))) } else { ui.Reply.Pass }
             _ => ui.Reply.Pass

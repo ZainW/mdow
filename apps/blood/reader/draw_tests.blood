@@ -391,3 +391,186 @@ test "a memoised row follows pictures arriving, details opened, and reduced moti
     closed.settle()
     assert closed.painted("secret words").is_some()
 }
+
+fn Rig.canvases(r: Rig) -> u64 { r.w.slab.v.decl.canvases.len() }
+fn Rig.images(r: Rig) -> u64 { r.w.slab.v.decl.images.len() }
+fn Rig.has_fill(r: Rig, color: ui.Color) -> bool {
+    for p in r.w.slab.v.decl.paints {
+        if p.mark.fill == color { return true }
+    }
+    false
+}
+fn Rig.has_bg(r: Rig, color: ui.Color) -> bool {
+    let d = r.w.slab.v.decl
+    for i in 0..d.styles.len() {
+        if d.styles[i].bg is .Some(c) && c == color { return true }
+    }
+    false
+}
+
+test "a memoised table follows content, width, zoom, theme, selection and find hits" {
+    let r = reading("| A | B |\n|---|---|\n| one long cell that wraps when narrow | two |\n| three | four |\n")
+    assert r.find("one long cell that wraps when narrow").is_some()
+    let wide = r.height(0)
+    r.s.w = 300.0
+    r.settle()
+    let narrow = r.height(0)
+    assert narrow > wide
+    r.s.prefs.zoom = 1.5
+    r.settle()
+    assert r.height(0) > narrow
+    let light = r.painted("one")
+    r.s.dark = true
+    r.settle()
+    let dark = r.painted("one")
+    assert light.is_some() && dark.is_some() && light != dark
+
+    let sel = reading("| A | B |\n|---|---|\n| one | two |\n")
+    let plain = sel.paints()
+    sel.s.selection.select_all(1)
+    sel.settle()
+    assert sel.paints() > plain
+
+    let find = reading("| A | B |\n|---|---|\n| needle | x |\n")
+    find.s.matches = reader.find(mut find.s.d, "needle")
+    assert find.s.matches.len() == 1u64
+    find.s.current = .Some(0)
+    find.settle()
+    let pal = look.Palette.get(false)
+    assert find.has_fill(pal.find_current)
+    find.s.current = .Some(1)
+    find.settle()
+    assert find.has_fill(pal.find_match) && !find.has_fill(pal.find_current)
+
+    let next = reader.of_text("| X | Y |\n|---|---|\n| fresh | cell |\n")
+    next.version = 1
+    r.s.d = move next
+    r.settle()
+    assert r.find("fresh").is_some() && r.find("one long cell").is_none()
+}
+
+test "a memoised table follows hover, sideways scroll, the focus ring and its far lines" {
+    let hover = reading("| A | B |\n|---|---|\n| [Teal](notes/plan.md) | x |\n")
+    let at = hover.find("Teal") ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+    let pal = look.Palette.get(false)
+    assert hover.has_fill(pal.underline_link)
+    hover.send(.Move { x: at.x + 2.0, y: at.y + at.h / 2.0 })
+    assert hover.s.list.pointed() is .Link(_, _, _)
+    assert hover.has_fill(pal.accent_text) && !hover.has_fill(pal.underline_link)
+
+    let focus = reading("| A | B |\n|---|---|\n| [Teal](notes/plan.md) | x |\n")
+    assert focus.ringed().is_none()
+    for _ in 0..8 {
+        if focus.ringed().is_some() { break }
+        focus.send(.Key { key: .Tab })
+    }
+    let ring = focus.ringed()
+    assert ring.is_some() && ring == .Some(focus.w.focused())
+
+    let sides = reading("| A | B | C | D | E | F |\n|---|---|---|---|---|---|\n| alphaalphaalpha | betabetabeta | gammagammagamma | deltadeltadelta | epsilonepsilon | zetazetazeta |\n")
+    assert sides.s.list.across.len() > 0u64 && sides.s.list.across[0].most > 0.0
+    let part = sides.s.list.across[0]
+    let cell = sides.find("alphaalphaalpha") ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+    sides.send(.Wheel { x: part.at.x + 5.0, y: part.at.y + 5.0, dx: 30.0, dy: 0.0, precise: true })
+    assert sides.s.list.across[0].x == 30.0
+    let moved = sides.find("alphaalphaalpha") ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+    assert moved.x < cell.x
+
+    let lines = ""
+    for i in 0..400 { lines.push("| row $i | word |\n") }
+    let tall = reading("| A | B |\n|---|---|\n$lines\n\nEnd.\n")
+    assert tall.find("row 3").is_some() && tall.find("row 300").is_none()
+    tall.s.list.scroll_into_view(tall.s.d.rows[1])
+    tall.settle()
+    assert tall.find("row 399").is_some() && tall.find("row 3").is_none()
+    tall.s.list.scroll_to(tall.s.d.rows[0], -6000.0)
+    tall.settle()
+    assert tall.find("row 3").is_none() && tall.find("row 399").is_none()
+    let middle = false
+    for i in 150..250 { if tall.find("row $i").is_some() { middle = true } }
+    assert middle
+}
+
+test "a memoised diagram follows layout arriving, width, zoom, theme, content and hover, and a replay tells nothing" {
+    let r = reading("```mermaid\nflowchart LR\n  A[Alpha] --> B[Beta]\n```\n\nAfter.\n")
+    assert r.s.d.diagrams.len() == 1u64 && r.s.diagram_tells == 1u64
+    assert r.find("Alpha").is_some() && r.find("Beta").is_some()
+    r.settle()
+    assert r.s.diagram_tells == 1u64
+
+    // Losing the layout makes the row ask for it again, and it is drawn once it arrives.
+    r.s.d.diagrams = []
+    r.settle()
+    assert r.s.d.diagrams.len() == 1u64 && r.s.diagram_tells == 2u64
+    assert r.find("Alpha").is_some()
+
+    r.s.w = 320.0
+    r.settle()
+    assert r.s.diagram_tells == 3u64 && r.s.d.diagrams.len() == 2u64
+    assert r.find("Alpha").is_some()
+    r.s.prefs.zoom = 1.5
+    r.settle()
+    assert r.s.diagram_tells == 4u64 && r.find("Alpha").is_some()
+    r.s.dark = true
+    r.settle()
+    assert r.s.diagram_tells == 5u64
+    assert r.s.d.diagrams.len() == 1u64 && r.s.d.diagrams[0].of.palette == look.Palette.get(true).id
+    assert r.find("Alpha").is_some()
+
+    let at = r.find("Alpha") ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+    let before = r.canvases()
+    r.send(.Move { x: at.x + at.w / 2.0, y: at.y + at.h / 2.0 })
+    assert r.canvases() > before
+    r.send(.Move { x: 5.0, y: 5.0 })
+    assert r.canvases() == before
+    let beta = r.find("Beta") ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+    r.send(.Move { x: beta.x + beta.w / 2.0, y: beta.y + beta.h / 2.0 })
+    assert r.canvases() > before
+
+    let next = reader.of_text("```mermaid\nflowchart LR\n  C[Gamma] --> D[Delta]\n```\n")
+    next.version = 1
+    r.s.d = move next
+    r.settle()
+    assert r.find("Gamma").is_some() && r.find("Alpha").is_none()
+}
+
+test "a memoised linked image follows tip, picture arriving, width, zoom, theme and content" {
+    let r = reading("[![Badge](/badge.png)](https://example.com)\n\nEnd.\n")
+    r.s.media.assets.insert(media.image_key(doc.ImageSrc.File("/badge.png")), .Failed("gone"))
+    r.s.media.rev = r.s.media.rev + 1u64
+    r.settle()
+    assert r.has_bg(look.Palette.get(false).well)
+    r.s.dark = true
+    r.settle()
+    assert r.has_bg(look.Palette.get(true).well) && !r.has_bg(look.Palette.get(false).well)
+    r.s.dark = false
+    r.settle()
+    assert r.images() == 0u64
+    r.ready_image("/badge.png", 1000.0, 500.0)
+    assert r.images() == 1u64
+    assert r.find("Badge").is_some()
+    r.s.w = 1000.0
+    r.settle()
+
+    let wide = r.find("Badge") ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+    r.s.prefs.zoom = 1.5
+    r.settle()
+    let zoomed = r.find("Badge") ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+    assert zoomed.w != wide.w
+    r.s.w = 400.0
+    r.settle()
+    let narrow = r.find("Badge") ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+    assert narrow.w < zoomed.w
+
+    let at = r.find("Badge") ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+    r.send(.Move { x: at.x + at.w / 2.0, y: at.y + at.h / 2.0 })
+    assert r.s.tips.target != 0u64 && r.s.tips.text == "https://example.com"
+    r.send(.Move { x: 700.0, y: 740.0 })
+    assert r.s.tips.target == 0u64
+
+    let next = reader.of_text("[![Other](/other.png)](https://example.org)\n")
+    next.version = 1
+    r.s.d = move next
+    r.settle()
+    assert r.find("Other").is_some() && r.find("Badge").is_none()
+}

@@ -315,8 +315,9 @@ const DARK_NS: u64 = 50_000_000
 
 /// Whether the colours depend on the desktop being dark.
 priv fn asks_dark(g: Shared) -> bool {
-    let prefs = g.prefs.get()
-    prefs.appearance == .System && g.worn(prefs) != look.current(prefs, true, g.omarchy_palette)
+    // With Omarchy's palette worn, or once the system is already dark, dark and light give the
+    // same palette; while it is light they always differ in their dark flag.
+    g.prefs.get().appearance == .System && g.omarchy_palette.is_none() && !g.system_dark
 }
 
 /// Takes in what the desktop said. True when it said whether it's dark.
