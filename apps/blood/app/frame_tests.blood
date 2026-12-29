@@ -278,6 +278,40 @@ test "a_reloaded_html_page_reloads_every_pane_showing_it" {
     }
 }
 
+test "a_folder_deleted_and_made_again_still_reloads_the_document" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.with_prefix("mdow-watch-reload")?
+        let root = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let folder = data.paths.join(root, "sub")
+        let page = data.paths.join(folder, "doc.md")
+        std.sys.Fs.make_dir_all(folder)?
+        std.sys.write_text(page, "# One\n")?
+        let r = settings_rig(false, 1100.0, 800.0, .Retina2x, [page.clone()])?
+        defer r.close()
+        defer r.desk.windows[0].watcher.close()
+        r.frame(0.0)
+        std.sys.Fs.remove_tree(folder)?
+        let _ = r.desk.windows[0].watcher.wait(1000)
+        for _ in 0..10 {
+            r.frame(0.2)
+            let _ = r.desk.windows[0].watcher.wait(20)
+        }
+        std.sys.Fs.make_dir_all(folder)?
+        std.sys.write_text(page, "# Two\n")?
+        let seen = false
+        for _ in 0..100 {
+            r.frame(0.2)
+            if r.state().here().doc is .Some(d) && d.error.is_none() && reader.plain_text(d.doc).contains("Two") {
+                seen = true
+                break
+            }
+            let _ = r.desk.windows[0].watcher.wait(20)
+        }
+        assert seen
+    }
+}
+
 test "a_document_that_goes_away_shows_why" {
     provide { std.sys.Host, ui.WindowHost, SettingsWork } {
         let dir = std.r#test.TempDir.new()?
