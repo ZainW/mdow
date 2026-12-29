@@ -11,6 +11,10 @@ pub enum TabFace { Plain, Under, Front }
 
 pub struct TabItem {
     pub id: str
+    /// Cached spring keys for this tab's place, width and coming-in, when the caller can keep them.
+    pub x_key: str = ""
+    pub w_key: str = ""
+    pub seen_key: str = ""
     pub title: str
     pub icon: Option<kit.Icon> = .None
     pub attention: bool = false
@@ -269,14 +273,17 @@ priv fn tab_slot<Msg>(mut v: ui.View<Msg>, look: TabLook, item: TabItem, before:
     // It stays under the pointer that holds it, and glides to its place otherwise: quicker while
     // another is dragged past it. The spring is asked for its place while it's held too, to let it go from there.
     let to = i.to_f32() * pitch + tab_shift(drag, i, pitch)
-    let glide = v.spring("x-${item.id}", to, if held { HELD } else if drag.grab.is_some() { ASIDE } else { PLACE })
+    let x_key = if item.x_key.is_empty() { "x-${item.id}" } else { item.x_key }
+    let w_key = if item.w_key.is_empty() { "w-${item.id}" } else { item.w_key }
+    let seen_key = if item.seen_key.is_empty() { "seen-${item.id}" } else { item.seen_key }
+    let glide = v.spring(x_key, to, if held { HELD } else if drag.grab.is_some() { ASIDE } else { PLACE })
     // Tabs that slide under a pointer that has just closed one light up once they're in place.
     let resting = glide == to || held || drag.width_lock.is_none()
     let hover = resting && v.hover_within(here)
     let fill = if on || held { look.selected } else if hover { look.hover } else { look.ground }
-    let wide_now = v.spring("w-${item.id}", layout.width, PLACE)
+    let wide_now = v.spring(w_key, layout.width, PLACE)
     // It grows as it comes, and has this to shrink from once it has closed.
-    let seen = v.spring_from("seen-${item.id}", 0.0, 1.0, motion.SNAP)
+    let seen = v.spring_from(seen_key, 0.0, 1.0, motion.SNAP)
     let place = v.style(ui.Style { offset_x: if held { to } else { glide }, scale: 0.95 + 0.05 * seen })
     // Its way out is `tab_gone`'s, except with less motion, when the springs go straight there.
     let face = v.style(ui.Style {

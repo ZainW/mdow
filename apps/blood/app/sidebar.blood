@@ -93,7 +93,32 @@ pub enum Msg {
     Area(ui.Id)
 }
 
-priv fn tab_key(mode: data.prefs.SidebarMode) -> str { "sidebar-${mode.name().lower()}" }
+priv fn tab_key(mode: data.prefs.SidebarMode) -> str {
+    match mode {
+        .Outline => "sidebar-outline"
+        .Files => "sidebar-files"
+        .Recents => "sidebar-recents"
+        .Search => "sidebar-search"
+    }
+}
+
+priv fn tab_lit_key(mode: data.prefs.SidebarMode) -> str {
+    match mode {
+        .Outline => "lit-sidebar-outline"
+        .Files => "lit-sidebar-files"
+        .Recents => "lit-sidebar-recents"
+        .Search => "lit-sidebar-search"
+    }
+}
+
+priv fn tab_ink_key(mode: data.prefs.SidebarMode) -> str {
+    match mode {
+        .Outline => "ink-sidebar-outline"
+        .Files => "ink-sidebar-files"
+        .Recents => "ink-sidebar-recents"
+        .Search => "ink-sidebar-search"
+    }
+}
 
 priv fn TreeModel.first_document(m: TreeModel) -> Option<str> {
     for i in m.visible { if !m.nodes[i].entry.dir { return .Some(m.nodes[i].entry.path.clone()) } }
@@ -439,15 +464,15 @@ priv fn tabs(s: mdow.App, p: look.Palette, mut v: ui.View<mdow.Msg>) {
             }
             let on = mode == s.prefs.sidebar_mode
             // Under the pointer it eases from one look to the other too, and so does its icon.
-            let lit = v.spring("lit-${tab_key(mode)}", if on { 1.0 } else { 0.0 }, TAB_LIT)
-            let inked = v.spring("ink-${tab_key(mode)}", if on { 1.0 } else { 0.0 }, TAB_INK)
+            let lit = v.spring(tab_lit_key(mode), if on { 1.0 } else { 0.0 }, TAB_LIT)
+            let inked = v.spring(tab_ink_key(mode), if on { 1.0 } else { 0.0 }, TAB_INK)
             let g = p.on_chrome
             let st = v.style(ui.Style { hover_bg: .Some(kit.ease_colour(g.hover, g.lit, lit)), ..row_style(p, on) })
-            let keys: Vec<RowKey> = [
+            let keys: Vec<RowKey> = if on { [
                 RowKey { key: .Left, msg: .Sidebar(.Tab((i + 3) % 4, true)) }, RowKey { key: .Right, msg: .Sidebar(.Tab((i + 1) % 4, true)) }
                 RowKey { key: .Home, msg: .Sidebar(.Tab(0, true)) }, RowKey { key: .End, msg: .Sidebar(.Tab(3, true)) }
                 RowKey { key: .Enter, msg: .Sidebar(.Tab(i, true)) }, RowKey { key: .Space, msg: .Sidebar(.Tab(i, true)) }
-            ]
+            ] } else { [] }
             pressable(s, p, tab_key(mode), .Sidebar(.Tab(i, false)), mode.name(), selected(on), What { part: .Tab, pos: i + 1, of: 4 }, on,
                 ui.Box { h: .Fixed(28.0), align: .Center, justify: .Center, style: st }, move keys, mut v) { mut v =>
                 kit.icon(mut v, "icon", glyph, 15.0, kit.ease_colour(p.secondary, p.text, inked))

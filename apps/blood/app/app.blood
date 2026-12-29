@@ -42,6 +42,11 @@ pub fn Pane.current_heading(p: Pane) -> Option<u64> {
 
 pub struct Tab {
     pub id: u64
+    /// Its identity words in the strip: the tab, its place, width and coming-in springs.
+    pub tag: str = ""
+    pub x_key: str = ""
+    pub w_key: str = ""
+    pub seen_key: str = ""
     pub panes: Vec<Pane>
     /// The pane that has the keyboard (0, or 1 in a split).
     pub focus: u64 = 0

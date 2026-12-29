@@ -258,7 +258,7 @@ priv fn said(caps: [str]) -> str {
 /// `t` as the strip shows it.
 pub fn tab_item(g: mdow.Shared, t: mdow.Tab) -> kit.TabItem {
     let page = if t.path() is .Some(path) { g.notion.page_id(path).is_some() } else { false }
-    kit.TabItem { id: "t-${t.id}", title: t.title(), icon: .Some(if page { kit.icons.NOTION } else { kit.icons.DOC }) }
+    kit.TabItem { id: t.tag.clone(), x_key: t.x_key.clone(), w_key: t.w_key.clone(), seen_key: t.seen_key.clone(), title: t.title(), icon: .Some(if page { kit.icons.NOTION } else { kit.icons.DOC }) }
 }
 
 priv fn header(g: mdow.Shared, s: mdow.App, p: look.Palette, pal: kit.Pal, width: f32, mut v: ui.View<mdow.Msg>) {
@@ -270,7 +270,7 @@ priv fn header(g: mdow.Shared, s: mdow.App, p: look.Palette, pal: kit.Pal, width
             chrome_button(s.tips, p, "back", Button { glyph: kit.icons.BACK, label: "Back", keys: "mod+[", enabled: s.can_go(false) }, .Run(.Back), mut v)
             chrome_button(s.tips, p, "forward", Button { glyph: kit.icons.FORWARD, label: "Forward", keys: "mod+]", enabled: s.can_go(true) }, .Run(.Forward), mut v)
         }
-        let items: Vec<kit.TabItem> = []
+        let items: Vec<kit.TabItem> = Vec.with_capacity(s.tabs.len() + s.gone_tabs.len())
         let pending = s.companion.pending_review_paths()
         for i in 0..s.tabs.len() {
             for t in s.gone_tabs { if t.at == i { items.push(t.item.clone()) } }
@@ -285,7 +285,7 @@ priv fn header(g: mdow.Shared, s: mdow.App, p: look.Palette, pal: kit.Pal, width
                 ink: p.text, title: p.tertiary, icon: p.secondary, attention: p.alerts[3], focus: p.accent, radius: p.r(6.0), still: g.reduced_motion, eases: p.settled
                 separator: kit.Pal { paper: p.elevated, ..pal }.layer(if p.dark { 2 } else { 3 })
             }
-            kit.tab_strip(mut v, look, "tabs-scroll", items, "t-${s.tab().id}", s.tab_drag, strip_width(s, width), true, s.tips, { move act => mdow.Msg.Tip(move act) }) { act => mdow.Msg.Frame(.Tab(act)) }
+            kit.tab_strip(mut v, look, "tabs-scroll", items, s.tab().tag, s.tab_drag, strip_width(s, width), true, s.tips, { move act => mdow.Msg.Tip(move act) }) { act => mdow.Msg.Frame(.Tab(act)) }
             chrome_button(s.tips, p, "new-tab", Button { glyph: kit.icons.PLUS, label: "New Tab", keys: "mod+t" }, .Run(.NewTab), mut v)
         }
         v.row("trailing", ui.Box { w: .Fixed(TRAILING + s.controls.end), h: .Fixed(28.0), gap: 2.0, align: .Center }) { mut v =>
