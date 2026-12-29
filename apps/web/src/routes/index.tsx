@@ -21,12 +21,9 @@ import {
 } from '~/lib/seo'
 
 const loadHomeData = createServerFn({ method: 'GET' }).handler(async () => {
-  const { release, confirmed } = await latestRelease()
+  const { release, maxAge } = await latestRelease()
 
-  setResponseHeader(
-    'Cache-Control',
-    confirmed ? 'public, max-age=600, s-maxage=600' : 'public, max-age=30, s-maxage=30',
-  )
+  setResponseHeader('Cache-Control', `public, max-age=${maxAge}`)
 
   return { release, version: getReleases()[0]?.version }
 })
