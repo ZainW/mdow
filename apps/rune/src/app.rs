@@ -292,6 +292,8 @@ pub struct QuickOpen {
 
 /// How long typing pauses before Notion is asked.
 const ASK_WAIT: f64 = 0.25;
+/// Wakes a window whose remote pictures wait for a server that may have fallen silent.
+const REMOTE_WAKE: rune::WakeKey = rune::WakeKey::new(1);
 
 impl QuickOpen {
     pub fn new(query: &str, notion_only: bool) -> QuickOpen {
@@ -669,6 +671,10 @@ impl App {
             self.assets_dirty = false;
             self.request_assets();
         }
+        if let Some(wait) = self.media.poll_in() {
+            // Keyed, so each replaces the last, and none follows once nothing waits.
+            tx.wake_after_key(REMOTE_WAKE, wait);
+        }
         let changes = self.watcher.changes();
         if !changes.is_empty() && self.handle_changes(&changes, tx) {
             changed = true;
@@ -889,12 +895,14 @@ impl App {
         use reader::blocks::Wanted;
         let (p, st) = (self.palette(), self.read_style());
         let mut wanted = Vec::new();
-        for tab in &self.tabs {
-            for pane in &tab.panes {
-                if let Some(d) = &pane.doc {
-                    for b in &d.doc.blocks[near(&pane.visible, d.doc.blocks.len())] {
-                        reader::blocks::wanted(b, &st, &mut wanted);
-                    }
+        // The tab in front first, and in each document what's on screen, then what's below it.
+        let (behind, front) = self.tabs.split_at(self.front());
+        for pane in front.iter().chain(behind).flat_map(|tab| &tab.panes) {
+            if let Some(d) = &pane.doc {
+                let near = near(&pane.visible, d.doc.blocks.len());
+                let top = pane.visible.start.clamp(near.start, near.end);
+                for b in d.doc.blocks[top..near.end].iter().chain(&d.doc.blocks[near.start..top]) {
+                    reader::blocks::wanted(b, &st, &mut wanted);
                 }
             }
         }
@@ -910,7 +918,24 @@ impl App {
         let palettes = [Some(p.id), self.media.before];
         let keys =
             palettes.into_iter().flatten().flat_map(|id| wanted.iter().map(move |w| w.key(id)));
-        self.media.retain(&keys.collect());
+        let keys: Vec<String> = keys.collect();
+        self.media.sort(&keys);
+        self.media.retain(&keys.into_iter().collect());
+    }
+
+    /// Has the pictures of pane `id`'s document that couldn't be fetched tried again, as it's
+    /// opened or reloaded.
+    fn retry_pictures(&mut self, id: u64) {
+        let st = self.read_style();
+        let Some(doc) = self.pane(id).and_then(|p| Some(p.doc.as_ref()?.doc.clone())) else {
+            return;
+        };
+        self.media.retry_remote(|| {
+            let mut wanted = Vec::new();
+            doc.blocks.iter().for_each(|b| reader::blocks::wanted(b, &st, &mut wanted));
+            wanted.iter().map(|w| w.key(0)).collect()
+        });
+        self.assets_dirty = true;
     }
 
     fn update_watches(&mut self) {
@@ -1166,6 +1191,7 @@ impl App {
             .position(|t| t.panes.iter().any(|pane| pane.path() == Some(path.as_path())))
         {
             self.active = ti;
+            self.retry_pictures(self.tab().pane().id);
             return;
         }
         if path.is_dir() {
@@ -1227,7 +1253,7 @@ impl App {
         if ok {
             self.prefs = prefs::update(|p| p.note_recent(&path));
         }
-        self.assets_dirty = true;
+        self.retry_pictures(id);
         self.watch_dirty = true;
         self.refresh_find();
     }
@@ -1545,7 +1571,7 @@ impl App {
         if html {
             crate::webview::reload(&self.key, id);
         }
-        self.assets_dirty = true;
+        self.retry_pictures(id);
         self.refresh_find();
     }
 
@@ -1682,7 +1708,7 @@ impl App {
         pane.visible = 0..0;
         pane.place = vec![rune::ScrollAnchor::new(reader::row_key(id, loc.row as u32), loc.offset)];
         self.find_origin = loc.row;
-        self.assets_dirty = true;
+        self.retry_pictures(id);
         self.watch_dirty = true;
         self.refresh_find();
         tx.instant();

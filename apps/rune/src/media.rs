@@ -3,15 +3,17 @@
 //! Raster files decode on Rune's image worker. SVG (local, remote, and every formula) is
 //! rasterised here by resvg at twice its size, with the system fonts loaded, so badges keep their
 //! text. Remote files are fetched with ureq. The work runs on a few threads, with remote files on
-//! their own, so a slow server doesn't hold up what's on disk.
+//! their own, so a slow server holds up neither what's on disk nor what other servers send.
 
 use crate::doc::ImageSrc;
 use crate::theme::Palette;
 use resvg::{tiny_skia, usvg};
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
+use std::io::Read;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 /// Pixels per point for everything this module rasterises.
 pub const SCALE: f32 = 2.0;
@@ -19,10 +21,20 @@ const MAX_PIXELS: f32 = 8192.0;
 const CACHE_LIMIT: usize = 600;
 /// The most bytes read for one picture, from disk or the web.
 const MAX_IMAGE_BYTES: u64 = 32 * 1024 * 1024;
-/// How long a remote picture may take, so a server that never answers doesn't leave it loading.
-const FETCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
-/// Threads fetching remote files at once.
-const REMOTE_THREADS: usize = 4;
+/// How long a server may send nothing before its picture has failed.
+const SILENCE: Duration = Duration::from_secs(30);
+/// How long a remote picture may take while it keeps coming: the largest at 60 KB a second.
+const FETCH_TIMEOUT: Duration = Duration::from_secs(600);
+/// Remote pictures fetched at once.
+const REMOTE_AT_ONCE: usize = 24;
+/// Pictures fetched at once from one server, as many as a browser does.
+const PER_HOST: usize = 6;
+/// How long a server may send nothing before its picture no longer counts towards those two.
+const PATIENCE: Duration = Duration::from_secs(5);
+/// The most pictures asked for at once with those of silent servers, from one server and in all,
+/// so that a struggling one isn't asked for ever more and leaves room for the others.
+const HOST_THREADS: usize = 24;
+const REMOTE_THREADS: usize = 64;
 
 #[derive(Clone)]
 pub enum Asset {
@@ -87,6 +99,77 @@ impl Pool {
     }
 }
 
+/// When a remote picture's server last sent something, or was asked.
+type Heard = Arc<Mutex<Instant>>;
+
+/// The remote pictures waiting to be fetched, by their keys, and the servers of those that are.
+#[derive(Default)]
+struct Queue {
+    waiting: Vec<(String, Heard, Job)>,
+    fetching: Vec<(String, Heard)>,
+}
+
+impl Queue {
+    /// The first picture whose server isn't busy, which is now being fetched.
+    fn next(&mut self, patience: Duration) -> Option<(Heard, Job)> {
+        if self.waiting.is_empty() || self.fetching.len() >= REMOTE_THREADS {
+            return None;
+        }
+        let all: Vec<&str> = self.fetching.iter().map(|(host, _)| host.as_str()).collect();
+        let sending = self.fetching.iter().filter(|(_, h)| h.lock().unwrap().elapsed() < patience);
+        let sending: Vec<&str> = sending.map(|(host, _)| host.as_str()).collect();
+        if sending.len() >= REMOTE_AT_ONCE {
+            return None;
+        }
+        let of = |hosts: &[&str], host: &str| hosts.iter().filter(|h| **h == host).count();
+        let mut busy = all.clone();
+        busy.retain(|host| of(&sending, host) >= PER_HOST || of(&all, host) >= HOST_THREADS);
+        let at = self.waiting.iter().position(|(key, ..)| !busy.contains(&host(key)))?;
+        let (key, heard, job) = self.waiting.remove(at);
+        *heard.lock().unwrap() = Instant::now();
+        self.fetching.push((host(&key).to_string(), heard.clone()));
+        Some((heard, job))
+    }
+}
+
+/// Fetches remote pictures, each thread one after another while there are any it may.
+struct Remote {
+    queue: Arc<Mutex<Queue>>,
+    patience: Duration,
+}
+
+impl Remote {
+    fn run(&self, key: String, heard: Heard, job: Job) {
+        self.queue.lock().unwrap().waiting.push((key, heard, job));
+        self.fill();
+    }
+
+    /// Starts on the pictures that may be fetched now. A server that falls silent makes room for
+    /// others without any thread ending, so this is called again while some wait.
+    fn fill(&self) {
+        let patience = self.patience;
+        loop {
+            let Some(mut next) = self.queue.lock().unwrap().next(patience) else { return };
+            let queue = self.queue.clone();
+            let _ = std::thread::Builder::new().name("mdow-remote".into()).spawn(move || {
+                loop {
+                    let (heard, job) = next;
+                    job();
+                    let mut queue = queue.lock().unwrap();
+                    queue.fetching.retain(|(_, h)| !Arc::ptr_eq(h, &heard));
+                    let Some(after) = queue.next(patience) else { return };
+                    next = after;
+                }
+            });
+        }
+    }
+}
+
+/// The server in a remote picture's address or key.
+fn host(url: &str) -> &str {
+    url.split('/').nth(2).unwrap_or_default()
+}
+
 pub struct Media {
     cache: Option<Arc<rune::ImageCache>>,
     waker: Option<rune::Waker>,
@@ -100,7 +183,9 @@ pub struct Media {
     tx: Sender<Done>,
     rx: Receiver<Done>,
     local: Pool,
-    remote: Pool,
+    remote: Remote,
+    /// Fetches every remote picture, so that those from one server share its connections.
+    agent: ureq::Agent,
     /// The last palette all of whose formulas were drawn: they stand in for the next one's until
     /// those are, so a change of theme never shows a formula's source or moves the page.
     pub before: Option<u32>,
@@ -124,7 +209,8 @@ impl Default for Media {
             tx,
             rx,
             local: Pool::new(std::thread::available_parallelism().map_or(2, |n| n.get().min(4))),
-            remote: Pool::new(REMOTE_THREADS),
+            remote: Remote { queue: Arc::default(), patience: PATIENCE },
+            agent: agent(SILENCE),
             before: None,
             #[cfg(test)]
             missed: Default::default(),
@@ -210,6 +296,35 @@ impl Media {
         });
     }
 
+    /// Forgets the remote pictures among `wanted` that couldn't be fetched, so they're tried again.
+    pub fn retry_remote(&mut self, wanted: impl FnOnce() -> HashSet<String>) {
+        let failed =
+            |key: &str, asset: &Asset| key.starts_with("url:") && matches!(asset, Asset::Failed(_));
+        if self.assets.iter().any(|(key, asset)| failed(key, asset)) {
+            let wanted = wanted();
+            self.assets.retain(|key, asset| !(failed(key, asset) && wanted.contains(key)));
+        }
+    }
+
+    /// Fetches the remote pictures still waiting in the order of `keys`.
+    pub fn sort(&mut self, keys: &[String]) {
+        let mut queue = self.remote.queue.lock().unwrap();
+        if !queue.waiting.is_empty() {
+            let place: HashMap<_, _> = keys.iter().enumerate().rev().map(|(i, k)| (k, i)).collect();
+            queue.waiting.sort_by_key(|(key, ..)| place.get(key).copied().unwrap_or(usize::MAX));
+        }
+    }
+
+    /// While remote pictures wait for others, when to `poll` again though nothing lands: a server
+    /// that falls silent makes room, but tells nobody.
+    pub fn poll_in(&self) -> Option<Duration> {
+        let queue = self.remote.queue.lock().unwrap();
+        let patience = self.remote.patience;
+        let left = |heard: &Heard| patience.checked_sub(heard.lock().unwrap().elapsed());
+        let soonest = queue.fetching.iter().filter_map(|(_, heard)| left(heard)).min();
+        (!queue.waiting.is_empty()).then(|| soonest.unwrap_or(patience))
+    }
+
     /// Once the cache holds more than `CACHE_LIMIT`, forgets what isn't in `wanted` and has
     /// finished loading.
     pub fn retain(&mut self, wanted: &HashSet<String>) {
@@ -221,13 +336,17 @@ impl Media {
         self.depths.retain(|k, _| assets.contains_key(k));
     }
 
-    /// Runs `work` on the remote pool or the local one, and lands what it makes.
-    fn spawn(&mut self, remote: bool, work: impl FnOnce() -> Done + Send + 'static) {
+    /// Runs `work` on the local pool, and lands what it makes.
+    fn spawn(&mut self, work: impl FnOnce() -> Done + Send + 'static) {
+        let job = self.job(work);
+        self.local.run(job);
+    }
+
+    fn job(&self, work: impl FnOnce() -> Done + Send + 'static) -> Job {
         let tx = self.tx.clone();
         let cache = self.cache.clone();
         let waker = self.waker.clone();
-        let pool = if remote { &mut self.remote } else { &mut self.local };
-        pool.run(Box::new(move || {
+        Box::new(move || {
             let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let done = work();
                 // On Linux, starting Rune's decoder can block behind Vulkan's loader lock.
@@ -241,7 +360,7 @@ impl Media {
             if let Some(w) = waker {
                 w();
             }
-        }));
+        })
     }
 
     pub fn request_image(&mut self, src: &ImageSrc) {
@@ -255,18 +374,20 @@ impl Media {
             }
             ImageSrc::File(path) => {
                 let dir = path.parent().map(|p| p.to_path_buf());
-                self.spawn(false, move || {
-                    match crate::files::read_bounded(&path, MAX_IMAGE_BYTES) {
-                        Ok(bytes) => decode(key, bytes, dir),
-                        Err(e) => Done::Failed(key, e.title().to_string()),
-                    }
+                self.spawn(move || match crate::files::read_bounded(&path, MAX_IMAGE_BYTES) {
+                    Ok(bytes) => decode(key, bytes, dir),
+                    Err(e) => Done::Failed(key, e.title().to_string()),
                 });
             }
             ImageSrc::Remote(url) => {
-                self.spawn(true, move || match fetch(&url, FETCH_TIMEOUT) {
+                let (agent, of) = (self.agent.clone(), key.clone());
+                let heard = Arc::new(Mutex::new(Instant::now()));
+                let last = heard.clone();
+                let job = self.job(move || match fetch(&agent, &url, &last) {
                     Ok(bytes) => decode(key, bytes, None),
-                    Err(e) => Done::Failed(key, e),
+                    Err(e) => Done::Failed(key, e.to_string()),
                 });
+                self.remote.run(of, heard, job);
             }
         }
     }
@@ -278,7 +399,7 @@ impl Media {
         }
         let tex = tex.to_string();
         let color = palette.text.hex();
-        self.spawn(false, move || match math_svg(&tex, &color, size, true) {
+        self.spawn(move || match math_svg(&tex, &color, size, true) {
             Ok((svg, _)) => raster(key, svg.as_bytes(), None),
             Err(e) => Done::Failed(key, e),
         });
@@ -295,7 +416,7 @@ impl Media {
         let depths = self.depth_tx.clone();
         // STIX Two's x-height is larger than the body faces', so formulas set a little smaller.
         let set = (size * 0.92).round();
-        self.spawn(false, move || match math_svg(&tex, &color, set, false) {
+        self.spawn(move || match math_svg(&tex, &color, set, false) {
             Ok((svg, depth)) => {
                 let _ = depths.send((key.clone(), depth));
                 raster(key, svg.as_bytes(), None)
@@ -315,6 +436,7 @@ impl Media {
 
     /// Lands finished work; true when anything changed.
     pub fn poll(&mut self) -> bool {
+        self.remote.fill();
         let mut changed = false;
         while let Ok((key, depth)) = self.depth_rx.try_recv() {
             self.depths.insert(key, depth);
@@ -360,16 +482,34 @@ impl Media {
     }
 }
 
-fn fetch(url: &str, timeout: std::time::Duration) -> Result<Vec<u8>, String> {
-    let config = ureq::Agent::config_builder().timeout_global(Some(timeout)).build();
-    let agent = ureq::Agent::new_with_config(config);
-    let response = agent.get(url).header("User-Agent", "Mdow").call().map_err(|e| e.to_string())?;
-    response
-        .into_body()
-        .with_config()
-        .limit(MAX_IMAGE_BYTES)
-        .read_to_vec()
-        .map_err(|e| e.to_string())
+fn agent(silence: Duration) -> ureq::Agent {
+    let config = ureq::Agent::config_builder()
+        .timeout_resolve(Some(silence))
+        .timeout_connect(Some(silence))
+        .timeout_per_write(Some(silence))
+        .timeout_per_read(Some(silence))
+        .timeout_global(Some(FETCH_TIMEOUT))
+        .max_idle_connections(REMOTE_AT_ONCE)
+        .max_idle_connections_per_host(PER_HOST)
+        .user_agent("Mdow");
+    ureq::Agent::new_with_config(config.build())
+}
+
+fn fetch(agent: &ureq::Agent, url: &str, heard: &Heard) -> Result<Vec<u8>, ureq::Error> {
+    let get = || {
+        let body = agent.get(url).call()?.into_body();
+        let mut body = body.into_with_config().limit(MAX_IMAGE_BYTES).reader();
+        let (mut bytes, mut part) = (Vec::new(), vec![0; 64 * 1024]);
+        loop {
+            *heard.lock().unwrap() = Instant::now();
+            match body.read(&mut part)? {
+                0 => return Ok(bytes),
+                n => bytes.extend_from_slice(&part[..n]),
+            }
+        }
+    };
+    // A server can close a kept connection just as it's used again.
+    get().or_else(|e| if matches!(e, ureq::Error::Io(_)) { get() } else { Err(e) })
 }
 
 fn looks_svg(bytes: &[u8]) -> bool {
@@ -495,7 +635,12 @@ mod tests {
 
     #[test]
     fn thousands_of_requests_share_a_few_threads_and_all_land() {
-        let threads = || std::fs::read_dir("/proc/self/task").map_or(0, |d| d.count());
+        // But for those of the tests of remote pictures.
+        let threads = || {
+            let names = std::fs::read_dir("/proc/self/task").into_iter().flatten().flatten();
+            let names = names.filter_map(|t| std::fs::read_to_string(t.path().join("comm")).ok());
+            names.filter(|name| !["test-server", "mdow-remote"].contains(&name.trim())).count()
+        };
         let before = threads();
         let mut media = Media::default();
         media.setup(Arc::new(|| {}));
@@ -521,13 +666,213 @@ mod tests {
         assert_eq!(formulas, 500);
     }
 
+    use crate::tests::{Server, answer};
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+
+    /// Polls until `done`, for ten seconds at most.
+    fn until(media: &mut Media, what: &str, done: impl Fn(&Media) -> bool) {
+        let began = std::time::Instant::now();
+        while !done(media) {
+            assert!(began.elapsed().as_secs() < 10, "{what}");
+            std::thread::sleep(Duration::from_millis(2));
+            media.poll();
+        }
+    }
+
+    fn started(silence: Duration, patience: Duration) -> Media {
+        let remote = Remote { queue: Arc::default(), patience };
+        let mut media = Media { agent: agent(silence), remote, ..Media::default() };
+        media.setup(Arc::new(|| {}));
+        media
+    }
+
+    fn here(media: &Media, src: &ImageSrc) -> bool {
+        matches!(media.get(&image_key(src)), Some(Asset::Ready(..)))
+    }
+
     #[test]
-    fn a_server_that_never_answers_times_out() {
-        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}/x.png", server.local_addr().unwrap());
-        let started = std::time::Instant::now();
-        assert!(fetch(&url, std::time::Duration::from_millis(300)).is_err());
-        assert!(started.elapsed() < std::time::Duration::from_secs(5));
-        drop(server);
+    fn a_silent_server_holds_up_no_other_and_its_pictures_fail_in_the_end() {
+        let silent = Server::new(|_, _, _| {
+            std::thread::sleep(Duration::from_secs(60));
+            false
+        });
+        let good = Server::new(|_, _, stream| answer(stream, "200 OK", "", 40));
+        let mut media = started(Duration::from_secs(2), SILENCE);
+        let stuck: Vec<_> = (0..PER_HOST + 1).map(|i| silent.picture(i)).collect();
+        let fine: Vec<_> = (0..20).map(|i| good.picture(i)).collect();
+        stuck.iter().chain(&fine).for_each(|src| media.request_image(src));
+        until(&mut media, "the others come", |m| fine.iter().all(|src| here(m, src)));
+        let waits = |src| matches!(media.get(&image_key(src)), Some(Asset::Pending));
+        assert!(stuck.iter().all(waits), "before any of the silent server's is given up");
+        until(&mut media, "those fail", |m| !m.loading());
+        assert!(stuck.iter().all(|s| matches!(media.get(&image_key(s)), Some(Asset::Failed(_)))));
+    }
+
+    fn stalling() -> Server {
+        Server::new(|head, _, stream| {
+            if head.contains("stall") {
+                std::thread::sleep(Duration::from_secs(60));
+            }
+            answer(stream, "200 OK", "", 40)
+        })
+    }
+
+    /// Polls as an idle window does until `done`: when something lands or `poll_in` says to.
+    fn idle_until(media: &mut Media, woken: &Receiver<()>, done: impl Fn(&Media) -> bool) {
+        while !done(media) {
+            let wait = media.poll_in();
+            let landed = woken.recv_timeout(wait.unwrap_or(Duration::from_secs(10))).is_ok();
+            assert!(landed || wait.is_some(), "nothing would wake the window");
+            media.poll();
+        }
+    }
+
+    #[test]
+    fn pictures_that_stall_hold_up_the_rest_for_a_moment_only() {
+        // On the same server, and over enough others to take up all that's fetched at once.
+        for (servers, each) in [(1, 8), (5, 6)] {
+            let servers: Vec<_> = (0..servers).map(|_| stalling()).collect();
+            let other = stalling();
+            let good = if servers.len() == 1 { &servers[0] } else { &other };
+            let mut media = started(SILENCE, Duration::from_millis(200));
+            let fine: Vec<_> = (0..20).map(|i| good.picture(i)).collect();
+            let stuck =
+                servers.iter().flat_map(|s| (0..each).map(move |i| s.picture(format!("stall{i}"))));
+            // The jobs take the waker there is when they're asked for.
+            let (wake, woken) = channel();
+            let wake = Mutex::new(wake);
+            media.setup(Arc::new(move || _ = wake.lock().unwrap().send(())));
+            stuck.for_each(|src| media.request_image(&src));
+            fine.iter().for_each(|src| media.request_image(src));
+            idle_until(&mut media, &woken, |m| fine.iter().all(|src| here(m, src)));
+            assert!(media.loading(), "the others are still waited for");
+            assert_eq!(media.poll_in(), None, "with nothing left to start, it sleeps");
+        }
+    }
+
+    #[test]
+    fn a_silent_server_is_asked_for_only_so_many_and_leaves_room_for_others() {
+        let servers: Vec<_> = (0..4).map(|_| stalling()).collect();
+        let mut media = started(SILENCE, Duration::from_millis(5));
+        let stall = |media: &mut Media, server: &Server| {
+            (0..80).for_each(|i| media.request_image(&server.picture(format!("stall{i}"))));
+        };
+        let settle = |media: &mut Media| {
+            for _ in 0..50 {
+                std::thread::sleep(Duration::from_millis(5));
+                media.poll();
+            }
+        };
+        stall(&mut media, &servers[0]);
+        until(&mut media, "it's asked", |_| servers[0].asked() >= HOST_THREADS);
+        settle(&mut media);
+        assert_eq!(servers[0].asked(), HOST_THREADS);
+        let good = stalling();
+        let fine: Vec<_> = (0..20).map(|i| good.picture(i)).collect();
+        fine.iter().for_each(|src| media.request_image(src));
+        until(&mut media, "the good ones come", |m| fine.iter().all(|src| here(m, src)));
+        servers[1..].iter().for_each(|server| stall(&mut media, server));
+        let asked = || servers.iter().map(|s| s.asked()).sum::<usize>();
+        until(&mut media, "the others are asked", |_| asked() >= REMOTE_THREADS);
+        settle(&mut media);
+        assert_eq!(asked(), REMOTE_THREADS);
+    }
+
+    #[test]
+    fn a_slow_but_honest_server_shows_every_picture_asked_for_once() {
+        let server = Server::new(|_, _, stream| {
+            std::thread::sleep(Duration::from_millis(600));
+            answer(stream, "200 OK", "", 40)
+        });
+        let mut media = started(Duration::from_secs(5), Duration::from_millis(100));
+        let all: Vec<_> = (0..20).map(|i| server.picture(i)).collect();
+        all.iter().for_each(|src| media.request_image(src));
+        until(&mut media, "they come", |m| !m.loading());
+        assert!(all.iter().all(|src| here(&media, src)));
+        assert_eq!(server.asked(), 20);
+    }
+
+    #[test]
+    fn a_server_is_asked_for_a_few_at_once_over_connections_used_again() {
+        let now = Arc::new((AtomicUsize::new(0), AtomicUsize::new(0)));
+        let counts = now.clone();
+        let server = Server::new(move |_, _, stream| {
+            counts.1.fetch_max(counts.0.fetch_add(1, SeqCst) + 1, SeqCst);
+            std::thread::sleep(Duration::from_millis(5));
+            counts.0.fetch_sub(1, SeqCst);
+            answer(stream, "200 OK", "", 40)
+        });
+        let mut media = started(SILENCE, SILENCE);
+        let all: Vec<_> = (0..60).map(|i| server.picture(i)).collect();
+        all.iter().for_each(|src| media.request_image(src));
+        until(&mut media, "they come", |m| all.iter().all(|src| here(m, src)));
+        assert_eq!(server.asked(), 60);
+        assert!(now.1.load(SeqCst) <= PER_HOST, "{} at once", now.1.load(SeqCst));
+        assert!(server.connections.load(SeqCst) <= PER_HOST);
+        // Its threads end once there's nothing to fetch.
+        until(&mut media, "they end", |m| m.remote.queue.lock().unwrap().fetching.is_empty());
+    }
+
+    #[test]
+    fn what_the_page_wants_first_is_fetched_first() {
+        let (open, gate) = channel::<()>();
+        let gate = Mutex::new(gate);
+        let server = Server::new(move |_, _, stream| {
+            let _ = gate.lock().unwrap().recv();
+            answer(stream, "200 OK", "", 40)
+        });
+        let mut media = started(SILENCE, SILENCE);
+        let all: Vec<_> = (0..PER_HOST + 10).map(|i| server.picture(i)).collect();
+        all.iter().for_each(|src| media.request_image(src));
+        until(&mut media, "as many as may are asked for", |_| server.asked() == PER_HOST);
+        media.sort(&[image_key(&all[PER_HOST + 9]), image_key(&all[PER_HOST + 4])]);
+        for (n, wanted) in [(1, 9), (2, 4), (3, 0)] {
+            open.send(()).unwrap();
+            until(&mut media, "the next is", |_| server.asked() == PER_HOST + n);
+            let path = format!("/{}.svg ", PER_HOST + wanted);
+            let asked = server.asked.lock().unwrap().last().unwrap().clone();
+            assert!(asked.contains(&path), "{asked} isn't for {path}");
+        }
+        drop(open);
+        until(&mut media, "they all come", |m| all.iter().all(|src| here(m, src)));
+    }
+
+    #[test]
+    fn a_picture_that_keeps_coming_may_take_long_and_one_that_stops_may_not() {
+        let server = Server::new(|head, _, stream| {
+            use std::io::Write;
+            let body = "<svg xmlns='http://www.w3.org/2000/svg' width='40' height='20'/>";
+            let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len());
+            for (i, part) in body.as_bytes().chunks(4).enumerate() {
+                if head.contains("stops") && i == 3 {
+                    std::thread::sleep(Duration::from_secs(60));
+                }
+                let _ = stream.write_all(part);
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            true
+        });
+        let mut media = started(Duration::from_secs(1), SILENCE);
+        let (slow, stops) = (server.picture("slow"), server.picture("stops"));
+        media.request_image(&slow);
+        media.request_image(&stops);
+        until(&mut media, "both are settled", |m| !m.loading());
+        assert!(here(&media, &slow));
+        assert!(!here(&media, &stops));
+    }
+
+    #[test]
+    fn a_kept_connection_closed_as_its_used_is_replaced_once() {
+        // Each connection is good for one request, which its answer doesn't say.
+        let server = Server::new(|head, before, stream| {
+            before % 2 == 0 && !head.contains("never") && answer(stream, "200 OK", "", 40)
+        });
+        let mut media = started(SILENCE, SILENCE);
+        for (name, asked) in [("a", 1), ("b", 3), ("never", 5)] {
+            let src = server.picture(name);
+            media.request_image(&src);
+            until(&mut media, "it's settled", |m| !m.loading());
+            assert_eq!((here(&media, &src), server.asked()), (name != "never", asked), "{name}");
+        }
     }
 }
