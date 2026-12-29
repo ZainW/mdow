@@ -844,12 +844,16 @@ priv fn App.reload_changed(mut s: App, mut g: Shared, mut tx: Tx) -> bool needs 
             // A Notion page, opened before it was saved here.
             let arrived = false
             let reads = fresh.error.is_none()
+            let reload = false
             if s.place_of(id) is .Some((ti, pi)) {
                 let old = std.mem.take(mut s.tabs[ti].panes[pi].doc)
                 arrived = reads && old is .Some(d) && d.error.is_some()
-                s.tabs[ti].panes[pi].doc = .Some(fresh.keeping(move old))
+                let kept = fresh.keeping(move old)
+                reload = kept.html && kept.error.is_none()
+                s.tabs[ti].panes[pi].doc = .Some(move kept)
             }
             s.hold_place(id)
+            if reload { s.web.reload.push(id) }
             if arrived && g.notion.page_id(r.path).is_some() {
                 s.prefs = g.prefs.update { mut p => p.note_recent(r.path) }
                 s.watch_dirty = true

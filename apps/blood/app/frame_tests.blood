@@ -243,6 +243,41 @@ test "split_view_shows_the_document_twice" {
     }
 }
 
+test "a_reloaded_html_page_reloads_every_pane_showing_it" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.with_prefix("mdow-html-reload")?
+        let root = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let page = data.files.normalize(data.paths.join(root, "page.html"))
+        std.sys.write_text(page, "<p>One</p>")?
+        let r = shell_rig([page.clone()])?
+        defer r.close()
+        r.update { mut _, mut s, mut _ =>
+            for ti in 0..s.tabs.len() { for pi in 0..s.tabs[ti].panes.len() { let _ = s.tabs[ti].panes[pi].doc_mut { mut d => d.html = true } } }
+        }
+        r.go(.ToggleSplit)
+        r.frame(TURN)
+        r.open_in(page, true)
+        r.frame(TURN)
+        r.update { mut _, mut s, mut _ =>
+            for ti in 0..s.tabs.len() { for pi in 0..s.tabs[ti].panes.len() { let _ = s.tabs[ti].panes[pi].doc_mut { mut d => d.html = true } } }
+        }
+        let ids: Vec<u64> = []
+        for t in r.state().tabs { for p in t.panes { ids.push(p.id) } }
+        assert ids.len() == 3
+        std.sys.write_text(page, "<p>Two</p>")?
+        r.update { mut _, mut s, mut tx => let _ = s.handle_changes([page.clone()], mut tx) }
+        for dt in [0.12f64, 0.05, 0.05, 0.02] { r.frame(dt) }
+        let reloaded = r.state().web.reload.clone()
+        for id in ids { assert reloaded.contains(id) }
+        r.update { mut _, mut s, mut _ => s.web.reload = [] }
+        std.sys.Fs.remove(page)?
+        r.update { mut _, mut s, mut tx => let _ = s.handle_changes([page.clone()], mut tx) }
+        for dt in [0.12f64, 0.4, 0.05, 0.05] { r.frame(dt) }
+        assert r.state().web.reload.is_empty()
+    }
+}
+
 test "a_document_that_goes_away_shows_why" {
     provide { std.sys.Host, ui.WindowHost, SettingsWork } {
         let dir = std.r#test.TempDir.new()?
