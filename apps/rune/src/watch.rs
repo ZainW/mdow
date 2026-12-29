@@ -4,7 +4,12 @@
 use rune_fs_watch::{Event, RecursiveMode};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::time::{Duration, Instant};
+
+/// How long after a folder couldn't be watched to try again, and for how long in all.
+const RETRY: Duration = Duration::from_millis(50);
+const RETRY_FOR: Duration = Duration::from_secs(1);
 
 /// How each path is watched.
 type Watches = HashMap<PathBuf, RecursiveMode>;
@@ -13,6 +18,8 @@ enum Update {
     Stop,
     Set(Watches),
     Seen(PathBuf),
+    /// A watch ended with an error, which doesn't say whose.
+    Failed,
 }
 
 /// The folders to watch for `desired`: each one that exists, or its nearest existing ancestor
@@ -80,7 +87,14 @@ impl Watcher {
         let events = tx.clone();
         let wake = waker.clone();
         let watcher = rune_fs_watch::Watcher::new(move |res: rune_fs_watch::Result<Event>| {
-            let Ok(event) = res else { return };
+            let Ok(event) = res else {
+                // On Windows a deleted folder's watch can end like this instead of with an event,
+                // and a new one there costs a handle. Elsewhere the watches outlive an error.
+                if cfg!(windows) {
+                    let _ = seen.send(Update::Failed);
+                }
+                return;
+            };
             for path in event.paths {
                 let _ = seen.send(Update::Seen(path.clone()));
                 let _ = tx.send(path);
@@ -93,14 +107,31 @@ impl Watcher {
             let mut watched = Watches::new();
             // A wanted folder is missing: anything that happens may be it coming back.
             let mut missing = false;
-            while let Ok(first) = wanted_rx.recv() {
-                let mut from_event = false;
-                let mut look = false;
+            // Windows refuses to watch a folder it's still deleting, which looks as if it's there
+            // until that's done, so one that was refused is tried again for a while.
+            let mut refused = false;
+            let mut refused_at: Option<Instant> = None;
+            loop {
+                let first = if refused {
+                    match wanted_rx.recv_timeout(RETRY) {
+                        Ok(update) => Some(update),
+                        Err(RecvTimeoutError::Timeout) => None,
+                        Err(RecvTimeoutError::Disconnected) => return,
+                    }
+                } else {
+                    let Ok(update) = wanted_rx.recv() else { return };
+                    Some(update)
+                };
+                let (mut from_event, mut look) = (refused, refused);
                 let mut forced = HashSet::new();
-                for update in std::iter::once(first).chain(wanted_rx.try_iter()) {
+                for update in first.into_iter().chain(wanted_rx.try_iter()) {
                     match update {
                         Update::Stop => return,
-                        Update::Set(map) => (desired, look) = (map, true),
+                        Update::Set(map) => (desired, look, refused_at) = (map, true, None),
+                        Update::Failed => {
+                            (from_event, look, refused_at) = (true, true, None);
+                            forced.extend(watched.keys().cloned());
+                        }
                         Update::Seen(path) => {
                             from_event = true;
                             look |= missing;
@@ -116,7 +147,10 @@ impl Watcher {
                     continue;
                 }
                 for path in &forced {
-                    if watched.remove(path).is_some() {
+                    // On Windows a new watch takes the old one's place once it's running, so a
+                    // folder that's still there, and still wanted, is never without one.
+                    let replaced = cfg!(windows) && desired.contains_key(path) && path.is_dir();
+                    if watched.remove(path).is_some() && !replaced {
                         let _ = w.unwatch(path);
                     }
                 }
@@ -136,6 +170,9 @@ impl Watcher {
                             if !had && desired.contains_key(path) {
                                 came.push(path);
                             }
+                        } else {
+                            // The one it was to replace, if any.
+                            let _ = w.unwatch(path);
                         }
                     }
                     for path in came {
@@ -153,6 +190,12 @@ impl Watcher {
                         break;
                     }
                     from_event = true;
+                }
+                refused = cfg!(windows) && watched.len() < targets_for(&desired).len();
+                if refused {
+                    refused = refused_at.get_or_insert_with(Instant::now).elapsed() < RETRY_FOR;
+                } else {
+                    refused_at = None;
                 }
             }
         });
@@ -231,7 +274,7 @@ mod tests {
         false
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     #[test]
     fn several_missing_folders_come_back_and_are_watched_again() {
         let dir = crate::tests::TempDir::new("watch-recreate");
@@ -245,7 +288,7 @@ mod tests {
         let installed = (0..100).any(|i| {
             std::fs::write(&file, format!("probe {i}")).unwrap();
             std::thread::sleep(std::time::Duration::from_millis(50));
-            !w.changes().is_empty()
+            w.changes().contains(&file)
         });
         assert!(installed);
         std::fs::remove_dir_all(dir.join("a")).unwrap();
