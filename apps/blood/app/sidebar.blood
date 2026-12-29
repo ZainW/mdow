@@ -793,6 +793,7 @@ priv fn files_view(s: mdow.App, p: look.Palette, mut v: ui.View<mdow.Msg>) {
 
 priv fn outline_rev(g: mdow.Shared, s: mdow.App, p: look.Palette) -> u64 {
     let h = ui.stamp_mix(0x8d3a_67c4_2f19_b5e1u64, p.id.to_u64())
+    let h = ui.stamp_mix(h, if p.settled { 1u64 } else { 0u64 })
     let h = ui.stamp_mix(h, s.sidebar_width().to_bits().to_u64())
     let h = ui.stamp_mix(h, s.sidebar.ringed.bits)
     let h = ui.stamp_mix(h, match s.sidebar.reveal { .Some(v) => v + 1u64, .None => 0u64 })
