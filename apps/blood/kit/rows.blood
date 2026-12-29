@@ -182,6 +182,14 @@ pub fn Rows.zone_rev(l: kit.Rows, name: u32) -> u64 {
 /// Stamp of the keyboard ring id the list draws on a row's link, for a memo of that row.
 pub fn Rows.ringed_rev(l: kit.Rows) -> u64 { l.ringed.bits }
 
+/// Stamp of where row `i` stands in its list and on the pixel grid, for a memo of its paints.
+/// Measured rows above it can move its content offset, and its paints round against that.
+pub fn Rows.place_rev(l: kit.Rows, i: u64) -> u64 {
+    let h = ui.stamp_mix(l.corner.x.to_bits().to_u64(), l.corner.y.to_bits().to_u64())
+    if i >= l.names.len() { return h }
+    ui.stamp_mix(h, l.heights.top(i).to_u64())
+}
+
 /// Stamp of the sideways positions of row `name`'s parts.
 pub fn Rows.across_rev(l: kit.Rows, name: u32) -> u64 {
     let h = 0u64
