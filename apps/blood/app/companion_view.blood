@@ -592,7 +592,7 @@ fn chat_of(s: mdow.App, o: Seen) -> mdow.companion_messages.Chat from { s, o } {
 }
 
 priv fn talk(t: Talk, says: fn(move kit.PageAct) -> mdow.Msg, mut v: ui.View<mdow.Msg>) {
-    let look = kit.RowsLook { pane: PANE, version: t.version, sizing: t.look.width.to_bits().to_u64(), label: "Conversation", rows_light: true, from_gaps: true, ink: page_ink(t.look.p) }
+    let look = kit.RowsLook { pane: PANE, version: t.version, sizing: t.look.width.to_bits().to_u64(), label: "Conversation", rows_light: true, from_gaps: true, keep_wheel: t.chat.app.wheel_tells(), ink: page_ink(t.look.p) }
     kit.rows(mut v, "companion-list", t.list, t.selection, t.chat.names[..], look,
         |_| 120.0, |i| mdow.companion_messages.pieces(t.chat, i), { move act => says(move act) },
         |mut v, mut pen, list, i| mdow.companion_messages.row(t.chat, t.look, mut pen, list, i, mut v))
@@ -714,7 +714,7 @@ struct Setup {
 }
 
 priv fn setup(t: Setup, says: fn(move kit.PageAct) -> mdow.Msg, mut v: ui.View<mdow.Msg>) {
-    let look = kit.RowsLook { pane: SETUP, version: 0, sizing: t.width.to_bits().to_u64(), ink: page_ink(t.p) }
+    let look = kit.RowsLook { pane: SETUP, version: 0, sizing: t.width.to_bits().to_u64(), keep_wheel: t.s.wheel_tells(), ink: page_ink(t.p) }
     kit.rows(mut v, "companion-setup", t.list, t.selection, [1u32], look, |_| 240.0, |_| setup_pieces(t.steps), { move act => says(move act) }, |mut v, mut pen, list, _| setup_row(t, mut pen, list, mut v))
 }
 

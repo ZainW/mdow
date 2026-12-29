@@ -27,6 +27,8 @@ struct State {
     pub waning: f32 = 0.0
     followed: str = ""
     tips: kit.Tips = kit.Tips {}
+    /// How many times a draw asked for a diagram to be laid out.
+    pub diagram_tells: u64 = 0u64
 }
 
 @derive(std.Json)
@@ -68,6 +70,7 @@ fn on(mut s: State, move msg: reader.Msg, move cmds: ui.Cmds<reader.Msg>) -> ui.
         .Picture(row, index) => s.zoomed = .Some((row, index))
         .Link(to) => s.followed = move to
         .Details(id) => { if !s.d.toggled.remove(id) { let _ = s.d.toggled.insert(id) } }
+        .Diagram(l) => { s.diagram_tells += 1u64; s.d.keep_diagram(move l) }
         _ => {}
     }
     cmds

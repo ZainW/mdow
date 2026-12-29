@@ -52,6 +52,8 @@ pub struct Page {
     pub zoomed: Option<(u64, u64)> = .None
     /// With less motion: how much of it still shows there.
     pub waning: f32 = 0.0
+    /// The keyboard's focus ring shows, so a message that changes nothing still lights the caret.
+    pub focus_visible: bool = false
 }
 
 /// Why a Notion page isn't here to read.

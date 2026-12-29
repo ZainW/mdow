@@ -852,3 +852,18 @@ test "a chat dropped for another agent goes with the model it had" {
         assert r.state().companion.conversation.messages.is_empty()
     }
 }
+
+test "a wheel at the conversation's end still puts a tip away" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = replied("Short.")?
+        defer r.close()
+        let list = r.presented("companion-list") ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+        assert list.h > 0.0
+        r.update { mut _, mut s, mut _ => s.tips.apply(.Show { id: 7u64, anchor: list, text: "Show the steps", keys: [], at_ns: 0u64, focus: false }) }
+        r.frame(0.1)
+        assert r.state().tips.pending()
+        r.input(.Wheel { x: list.x + list.w / 2.0, y: list.y + list.h / 2.0, dx: 0.0, dy: 36.0 })
+        r.frame(0.1)
+        assert !r.state().tips.pending()
+    }
+}

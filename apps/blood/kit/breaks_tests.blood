@@ -31,3 +31,9 @@ test "the rest breaks by Unicode's rules" {
     assert marked("👩‍👩‍👧 👍🏽x") == "👩‍👩‍👧 |👍🏽|x"
     assert marked("use \u{2009}code\u{2009} here") == "use |\u{2009}|code\u{2009} |here"
 }
+
+test "a number in brackets keeps what follows it, in text that isn't all ASCII too" {
+    assert kit.line_breaks("[b7]€").is_empty()
+    assert kit.line_breaks("(€10,000.50)%").is_empty()
+    assert kit.line_breaks("é 12/34").len() == 1
+}

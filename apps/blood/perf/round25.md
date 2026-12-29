@@ -165,12 +165,14 @@ median (least); load 12
 
 
 The scroll table above was taken under load 11 (multiple unrelated Erlang jobs were active); its
-Minstr/s figures vary with when the scripted glide overlaps the pointer scroll. An alternating
-locked `features.md` run with the same assets for every binary gave medians of **231.8** Minstr/s
-for `r25-start` and **188.9** for `now` (pre-merge `9c62b68d`: 187.0), confirming the motion-merge
-regression is gone and `now` does ~19% less work than `r25-start` on features scroll. The table
-was taken on the merged `85807866` build; the last two commits only extend memo revision keys,
-and final parity/motion outputs are identical.
+Minstr/s figures vary with when the scripted glide overlaps the pointer scroll. The 188.9 figure
+in an earlier note came from a scratch single-document `features.md` run alternating the builds,
+not from `tools/bench.py scroll`: there `r25-start` measured **231.8** Minstr/s and `now`
+**188.9** (pre-merge `9c62b68d`: 187.0), which showed the motion-merge regression was gone on that
+load. `tools/bench.py scroll` runs `features.md` after the long document in the same compositor and
+shared settings folder, so its zoom state and figures differ: the table above measured **239.7**
+Minstr/s for `now` against Rust's **194.2**. The table was taken on the merged `85807866` build;
+the last two commits only extend memo revision keys, and final parity/motion outputs are identical.
 
 ## Left over
 
