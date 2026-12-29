@@ -62,6 +62,32 @@ test "shaders.metal.inc compiles under xcrun metal -Wall -Werror" {
     }
 }
 
+test "the headless Mac host renders fonts, an uploaded image and moving strokes, and keeps, replaces, drops and fires hotkeys, through real Metal into a checked PNG" {
+    if std.os.target_os() != 1u8 { return }
+    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let td = std.r#test.TempDir.with_prefix("ui_mac_smoke")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let bin: str = td.join("smoke.bin")?
+        let png: str = td.join("smoke.png")?
+        let built = run([
+            "xcrun", "clang", "-std=c23", "-Wall", "-Wextra", "-Werror", "-fobjc-arc",
+            "pkg/ui/mac/smoke_mac.m", "pkg/ui/mac/shell_mac.m", "pkg/ui/mac/desk_mac.m", "pkg/ui/mac/web_mac.m", "-licucore", "-framework", "CoreServices", "pkg/ui/mac/metal_mac.m", "pkg/ui/mac/a11y_mac.m",
+            "-framework", "Cocoa", "-framework", "Metal", "-framework", "QuartzCore", "-framework", "CoreText",
+            "-framework", "ImageIO", "-framework", "UniformTypeIdentifiers", "-framework", "Carbon",
+            "-framework", "CoreVideo", "-framework", "IOSurface", "-o", bin.clone(),
+        ])?
+        assert built.status is std.sys.Exit.Code { code: 0 }
+        // Its status and its words `text_shift` and `icons` are left out: they are of how upstream's
+        // renderer rounds a moving line and draws icons ahead, which this one does its own way (`PATCHES.md`).
+        let out = run([bin, "--headless-render", png, "--frames", "180"])?
+        assert out.stdout.contains("family=1 file=1 missing=0 image=1 replace=1 spare=2 freed=1 short=0 ")
+        assert out.stdout.contains("hotkey_lifecycle=ok hotkeys=1 keys=6 ") && out.stdout.contains("frames=180 ")
+        assert out.stdout.contains("glass_knobs=ok ext_slots=ok ") && out.stdout.contains("cleared_px=0 frost=ok ")
+        assert out.stdout.contains("glass_flat=ok ") && out.stdout.contains("chrome=ok ") && out.stdout.contains("hooks=ok ")
+        assert out.stdout.contains("text_phase1: font_metrics=ok exact_size=ok tabular_colon=ok frame_cache=ok raster_scratch=ok")
+    }
+}
+
 test "ios/BloodViewController.m compiles and links all UIKit WindowHost ABI symbols including blood_ui_font_metrics" {
     if std.os.target_os() != 1u8 { return }
     provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
