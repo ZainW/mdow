@@ -13,6 +13,8 @@ pub struct Recent {
 pub struct State {
     pub recents: Vec<Recent> = []
     priv revision: u64 = 0
+    /// Of what the disk said of the recents.
+    priv answers: u64 = 0
     priv focused: bool = false
     priv field: str = ""
     priv typed: str = ""
@@ -35,26 +37,29 @@ priv fn State.current(state: State, paths: [str]) -> bool {
     true
 }
 
-/// Views cannot read the disk. Resolve recent paths when they change, and when the
-/// window comes forward after a file could have disappeared.
-pub fn sync(g: mdow.Shared, mut s: mdow.App, mut tx: mdow.Tx) -> bool needs { std.sys.Fs } {
+/// Views cannot read the disk. Has recent paths looked up when they change, and when the window
+/// comes forward after a file could have disappeared. Until the answers come, what was known shows.
+pub fn sync(mut g: mdow.Shared, mut s: mdow.App, mut tx: mdow.Tx) -> bool needs { std.sys.Fs } {
     let changed = false
     let paths = s.prefs.recents.view_of()
     let returned = s.focused && !s.sidebar.focused
     s.sidebar.focused = s.focused
-    if returned || s.sidebar.revision != g.notion.revision() || !s.sidebar.current(paths) {
+    let ask = returned || s.sidebar.revision != g.notion.revision() || !s.sidebar.current(paths)
+    if ask { if g.headless { g.recents.look(paths) } else { g.recents.ask(paths) } }
+    // Quick Open's results don't move by themselves: answers wait until it closes.
+    if ask || (s.sidebar.answers != g.recents.revision() && s.quick_open.is_none()) {
         s.sidebar.recents.clear()
         for path in paths {
-            let dir = data.files.is_dir(path)
-            let file = !dir && data.files.is_file(path)
-            let glyph = if g.notion.page_id(path).is_some() { kit.icons.NOTION } else if dir { kit.icons.FOLDER } else { kit.icons.DOC }
+            let kind = g.recents.kind(path)
+            let glyph = if g.notion.page_id(path).is_some() { kit.icons.NOTION } else if kind == .Folder { kit.icons.FOLDER } else { kit.icons.DOC }
             s.sidebar.recents.push(Recent {
-                path: path.clone(), glyph, exists: file || dir, file
+                path: path.clone(), glyph, exists: kind != .Gone, file: kind == .File
                 label: g.notion.title(path) ?? data.files.display_name(path)
                 detail: g.notion.place(path) ?? data.files.display_dir(path, g.home)
             })
         }
         s.sidebar.revision = g.notion.revision()
+        s.sidebar.answers = g.recents.revision()
         changed = true
     }
     let shown = s.sidebar_shown() && s.themes.is_none()

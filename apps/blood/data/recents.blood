@@ -1,0 +1,64 @@
+/// What the recents are on the disk now: a document, a folder, or gone. One on a network share may
+/// take seconds to answer, or never, so a worker asks, and what's drawn goes by the last answers.
+namespace data.recents
+
+@derive(Copy, Eq, Show)
+pub enum Kind { File, Folder, Gone }
+
+/// Paths for a worker to ask the disk about. `run` does it.
+pub struct Job { paths: Vec<str> }
+
+pub struct Landed { answers: Vec<(str, Kind)> }
+
+/// Every window shares it.
+pub struct Recents {
+    priv known: Map<str, Kind> = Map.new<str, Kind>()
+    /// Bumped when an answer isn't what was known.
+    priv revision: u64 = 0
+    /// There's one job out at a time, so that a share that never answers holds one worker and no
+    /// more. What's asked for meanwhile waits here.
+    priv asking: bool = false
+    priv wanted: Vec<str> = []
+    pub jobs: Vec<Job> = []
+}
+
+pub fn run(job: Job) -> Landed needs { std.sys.Fs } {
+    Landed { answers: [(path.clone(), if data.files.is_dir(path) { Kind.Folder } else if data.files.is_file(path) { Kind.File } else { Kind.Gone }) for path in job.paths] }
+}
+
+pub fn Recents.new() -> Recents { Recents {} }
+
+/// Asks again what each of `paths` is.
+pub fn Recents.ask(mut r: Recents, paths: [str]) {
+    r.wanted = paths.to_vec()
+    if !r.asking { r.send() }
+}
+
+/// Asks here and now, for a headless run: its picture may be the first frame, and there's no window
+/// to hold up.
+pub fn Recents.look(mut r: Recents, paths: [str]) needs { std.sys.Fs } { r.land(run(Job { paths: paths.to_vec() })) }
+
+priv fn Recents.send(mut r: Recents) {
+    let paths = std.mem.take(mut r.wanted)
+    r.asking = !paths.is_empty()
+    if r.asking { r.jobs.push(Job { paths: move paths }) }
+}
+
+pub fn Recents.land(mut r: Recents, move l: Landed) {
+    for (path, kind) in l.answers { r.note(path, kind) }
+    r.send()
+}
+
+/// Notes what `path` is, for one just opened: it's there, however long the disk takes to say so.
+pub fn Recents.note(mut r: Recents, path: str, kind: Kind) {
+    if r.kind(path) != kind { r.revision += 1 }
+    r.known.insert(path.clone(), kind)
+}
+
+/// What `path` was when last asked about. Until then it's taken to be there, and to be what its
+/// name says.
+pub fn Recents.kind(r: Recents, path: str) -> Kind {
+    r.known.lookup(path) ?? if data.files.is_document(path) { Kind.File } else { Kind.Folder }
+}
+
+pub fn Recents.revision(r: Recents) -> u64 { r.revision }

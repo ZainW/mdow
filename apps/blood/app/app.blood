@@ -208,6 +208,7 @@ pub struct Shared {
     pub home: str = ""
     pub prefs: data.prefs.Store
     pub notion: notion.Notion
+    pub recents: data.recents.Recents = data.recents.Recents.new()
     pub omarchy: data.omarchy.Omarchy = data.omarchy.Omarchy.new()
     pub omarchy_palette: Option<look.Palette> = .None
     pub windows: mdow.windows.Table = mdow.windows.Table.new()
@@ -610,7 +611,7 @@ pub fn App.poll(mut s: App, mut g: Shared, now: f64, mut tx: Tx) -> bool needs {
     let split_until: Option<f64> = if s.gone_split is .Some(h) { .Some(h.until) } else { .None }
     if split_until is .Some(at) { if at <= now { s.gone_split = .None } else { tx.wake_at(at) } }
     if std.mem.replace(mut s.reveal_find, false) { s.reveal_match() }
-    if s.sync_derived(g, mut tx) { changed = true }
+    if s.sync_derived(mut g, mut tx) { changed = true }
     // The main window's tabs come back at the next launch.
     if s.key == mdow.windows.MAIN && !g.headless {
         let session = s.session()
@@ -714,7 +715,7 @@ priv fn App.look_again(mut s: App, mut tx: Tx) needs { std.sys.Fs } {
 
 /// Brings what follows the tabs and their documents up to date with them. Checking each frame
 /// costs a few comparisons, and catches every place the tabs and documents change.
-priv fn App.sync_derived(mut s: App, g: Shared, mut tx: Tx) -> bool needs { std.sys.Fs } {
+priv fn App.sync_derived(mut s: App, mut g: Shared, mut tx: Tx) -> bool needs { std.sys.Fs } {
     let changed = false
     // A tab that opens or comes forward scrolls into the tab strip's view.
     let front = s.front()
@@ -731,7 +732,7 @@ priv fn App.sync_derived(mut s: App, g: Shared, mut tx: Tx) -> bool needs { std.
     // The Files tree in front follows the filter and the document; the others catch up as they
     // come forward.
     if s.sync_files() { changed = true }
-    if mdow.sidebar.sync(g, mut s, mut tx) { changed = true }
+    if mdow.sidebar.sync(mut g, mut s, mut tx) { changed = true }
     let tab: view Tab = s.tabs[front]
     if s.folder_search.poll(tab.folder, data.space.trim(s.search_query.text), g.headless, { =>
         let paths: Vec<str> = []
