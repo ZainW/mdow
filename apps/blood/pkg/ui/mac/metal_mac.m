@@ -100,8 +100,8 @@ _Static_assert(MAX_CLIPS == UI_CLIP_CAP, "MAX_CLIPS must match ui_clips.h UI_CLI
 #define WIDTH_CACHE_SIZE  4096
 #define WIDTH_MAX_BYTES   96
 #define CTFRAME_CACHE_SIZE 128
-// Image ids are 1..MAX_IMAGES; 0 names none.
-#define MAX_IMAGES       256
+// Image ids are 1..UI_MAX_IMAGES; 0 names none.
+#define MAX_IMAGES       UI_MAX_IMAGES
 // TextRun.face slots 0..6 are the system faces; from FACE_USER on an app registers its own.
 #define FACE_MONO         4
 #define FACE_LIGHT        5
@@ -7840,3 +7840,8 @@ uint64_t blood_linux_text_face(uint64_t face, uint8_t *name, size_t cap) {
     (void)face; (void)name; (void)cap;
     return 0;
 }
+
+// The new host ABI asks a renderer for cumulative glyph-atlas counters; this renderer does not
+// drop glyphs or track overflow separately, so they stay zero.
+uint64_t ui_metal_atlas_overflows(UiMetal *m) { (void)m; return 0u; }
+uint64_t ui_metal_dropped_glyphs(UiMetal *m) { (void)m; return 0u; }

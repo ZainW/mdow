@@ -52,8 +52,8 @@ static void ui_measure_open(void);
 #define MAX_CLIPS       16384u
 _Static_assert(MAX_CLIPS == UI_CLIP_CAP, "MAX_CLIPS must match ui_clips.h UI_CLIP_CAP");
 #define INITIAL_IMAGE_INSTS 1024u
-// Image ids are 1..MAX_IMAGES; 0 names none.
-#define MAX_IMAGES      256u
+// Image ids are 1..UI_MAX_IMAGES; 0 names none.
+#define MAX_IMAGES      UI_MAX_IMAGES
 #define MAX_IMAGE_DIM   16384u
 
 // One uploaded image: its texture and the bind group image_fs reads it through. Releasing them
