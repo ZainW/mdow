@@ -20,6 +20,7 @@ Package {
         Dep { name: "notion", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
         Dep { name: "secrets", allow_ffi: true, caps: [.Clock, .Env, .Net] }
         Dep { name: "reader", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
         Dep { name: "ui", allow_ffi: true }
         Dep { name: "ui.app", allow_ffi: true }
     ]

@@ -116,7 +116,7 @@ test "settings_connect_with_it_and_say_which_way_failed" {
     provide { std.sys.Host, ui.WindowHost, secrets.Store.Memory } {
         let temp = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move temp)
-        provide { Workspace(temp.path()), Work.Real } {
+        provide { Workspace(temp.path()), Work.Real, tls.Disabled } {
             let w = NotionWindow.open(temp.path(), false)?
             w.enable(true)
             w.g.notion.demo_ntn()
@@ -230,7 +230,7 @@ test "a_page_that_cannot_be_read_says_why" {
     provide { std.sys.Host, ui.WindowHost, secrets.Store.Memory } {
         let temp = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move temp)
-        provide { Workspace(temp.path()), Work.Real } {
+        provide { Workspace(temp.path()), Work.Real, tls.Disabled } {
             let w = NotionWindow.open(temp.path(), true)?
             let url = notion.page_url(HIDDEN)
             assert mdow.quick_open.items(w.g, w.s, url)[0].title == "Open this Notion page"
@@ -523,7 +523,7 @@ test "a page is connected to, found, read, brought up to date and kept past an e
     provide { std.sys.Host, ui.WindowHost, secrets.Store.Memory } {
         let temp = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move temp)
-        provide { Workspace(temp.path()), Work.Real } {
+        provide { Workspace(temp.path()), Work.Real, tls.Disabled } {
             let w = NotionWindow.open(temp.path(), false)?
             w.enable(true)
             w.s.sheet = .Some(.Settings)
@@ -606,7 +606,7 @@ test "a page with no name in the library that can't be read goes by the title of
     provide { std.sys.Host, ui.WindowHost, secrets.Store.Memory } {
         let temp = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move temp)
-        provide { Workspace(temp.path()), Work.Real } {
+        provide { Workspace(temp.path()), Work.Real, tls.Disabled } {
             let w = NotionWindow.open(temp.path(), false)?
             let path = w.g.notion.page_path(HIDDEN)
             std.sys.Fs.make_dir_all(std.path.parent(path) ?? "")?
