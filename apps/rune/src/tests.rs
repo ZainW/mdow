@@ -724,7 +724,7 @@ fn a_tab_coming_forward_shows_what_changed_behind_it() {
     rt.frame(0.12);
     assert!(rt.find(&id("guide/new.md")).is_none(), "this tab's folder is closed");
     rt.click(&first);
-    let model = &rt.state.tab().files.model;
+    let model = &rt.state.tab().files().model;
     assert!(model.is_expanded(&id("guide")) && model.is_selected(&id("README.md")));
     assert!(rt.find(&id("guide/new.md")).is_some());
 
@@ -739,9 +739,86 @@ fn a_tab_coming_forward_shows_what_changed_behind_it() {
     add(&mut rt, &dir.join("newer.md"));
     rt.frame(0.12);
     rt.click(&first);
-    let model = &rt.state.tab().files.model;
+    let model = &rt.state.tab().files().model;
     assert!(model.is_filtering() && !model.contains(&id("guide")));
     assert!(rt.find(&id("newer.md")).is_some() && rt.find(&id("README.md")).is_none());
+}
+
+/// Every row of a Files tree, open or not.
+fn rows(m: &rune_kit::TreeModel<crate::files::FileEntry>, at: Option<&str>) -> Vec<String> {
+    m.children(at).flat_map(|id| [vec![id.to_owned()], rows(m, Some(id))].concat()).collect()
+}
+
+/// Tabs over shared, nested and separate folders come, go and take turns while files change, with
+/// the change named or missed. The tree a tab gives is always its scan's, and once it's quiet, the
+/// disk's, as when each change was scanned for at once. `MDOW_CASES=5000` for more of them.
+#[test]
+fn whatever_happens_each_tab_lists_what_is_on_the_disk() {
+    let cases = std::env::var("MDOW_CASES").map_or(20, |n| n.parse().unwrap());
+    for case in 0..cases {
+        let mut seed = case + 1u64;
+        let mut any = |n: usize| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963);
+            (seed >> 33) as usize % n
+        };
+        let dir = TempDir::new("random");
+        let folders = ["a", "a/x", "b"].map(|f| crate::files::normalize(&dir.join(f)));
+        for folder in &folders {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        let mut rt = runtime(Vec::new());
+        rt.update(|s, _| s.set_folder(&folders[0]));
+        for step in 0..60 {
+            let place = folders[any(3)].join(["", "p", "p/q", "r"][any(4)]);
+            let doc = place.join(["1.md", "2.md", "3.md"][any(3)]);
+            let mut changed = Vec::new();
+            match any(12) {
+                0 => rt.update(|s, tx| s.run(Cmd::NewTab, tx)),
+                1 => rt.update(|s, _| s.set_folder(&folders[any(3)])),
+                2 if rt.state.tabs.len() > 1 => {
+                    rt.update(|s, tx| s.close_tab(any(s.tabs.len()), tx))
+                }
+                3 => rt.update(|s, tx| s.run(Cmd::Reload, tx)),
+                4 | 5 => rt.update(|s, tx| s.select_tab(any(s.tabs.len()), tx)),
+                6 | 7 if place.is_dir() => {
+                    let _ = std::fs::remove_file(&doc);
+                    changed.push(doc);
+                }
+                8 if !folders.contains(&place) => {
+                    let _ = std::fs::remove_dir_all(&place);
+                    changed.push(place);
+                }
+                _ => {
+                    // The watcher names the first folder that's new.
+                    let new = place.ancestors().take_while(|p| !p.exists()).last();
+                    changed.push(new.unwrap_or(&doc).to_path_buf());
+                    std::fs::create_dir_all(&place).unwrap();
+                    std::fs::write(&doc, "").unwrap();
+                }
+            }
+            for path in changed {
+                if any(5) == 0 {
+                    rt.state.watcher.missed = true;
+                } else {
+                    change(&mut rt, &path);
+                }
+            }
+            let tree = |s: &[crate::files::TreeNode]| rows(&crate::files::tree_model(s), None);
+            for tab in &rt.state.tabs {
+                let scan = tab.scan.as_ref().unwrap();
+                assert_eq!(rows(&tab.files().model, None), tree(&scan.tree), "{case}, {step}");
+            }
+            rt.frame([0.0, 0.03, 0.12][any(3)]);
+            if any(8) == 0 {
+                rt.frame(0.0);
+                rt.frame(1.1);
+                for tab in &rt.state.tabs {
+                    let disk = crate::files::scan_folder(tab.folder.as_ref().unwrap());
+                    assert_eq!(rows(&tab.files().model, None), tree(&disk.tree), "{case}, {step}");
+                }
+            }
+        }
+    }
 }
 
 #[test]
@@ -822,16 +899,16 @@ fn the_files_tree_opens_documents_and_keeps_the_current_one_selected() {
     let id = |p: PathBuf| crate::files::tree_id(&crate::files::normalize(&p));
     let (readme, guide, intro) =
         (id(dir.join("README.md")), id(dir.join("guide")), id(dir.join("guide/intro.md")));
-    let selected = |rt: &Runtime<App>, id: &str| rt.state.tab().files.model.is_selected(id);
+    let selected = |rt: &Runtime<App>, id: &str| rt.state.tab().files().model.is_selected(id);
     assert!(selected(&rt, &readme));
 
     rt.click(&guide);
-    assert!(rt.state.tab().files.model.is_expanded(&guide));
+    assert!(rt.state.tab().files().model.is_expanded(&guide));
     assert!(selected(&rt, &readme), "opening a folder leaves the document selected");
     std::fs::write(dir.join("guide/new.md"), "# New\n").unwrap();
     rt.update(|s, tx| s.run(Cmd::Reload, tx));
-    assert!(rt.state.tab().files.model.is_expanded(&guide), "a rescan keeps open folders");
-    assert!(rt.state.tab().files.model.contains(&id(dir.join("guide/new.md"))));
+    assert!(rt.state.tab().files().model.is_expanded(&guide), "a rescan keeps open folders");
+    assert!(rt.state.tab().files().model.contains(&id(dir.join("guide/new.md"))));
 
     rt.click(&intro);
     assert_eq!(current(&rt), Some(crate::files::normalize(&dir.join("guide/intro.md"))));
@@ -870,16 +947,16 @@ fn a_tab_coming_forward_shows_the_files_filter() {
         s.run(Cmd::NewTab, tx);
     });
     rt.frame(1.0 / 60.0);
-    let shown = |rt: &Runtime<App>| rt.state.tab().files.model.visible_len();
+    let shown = |rt: &Runtime<App>| rt.state.tab().files().model.visible_len();
     assert_eq!(shown(&rt), 2, "guide and README.md");
     rt.update(|s, _| s.files_filter.replace_text("intro"));
     rt.frame(2.0 / 60.0);
     assert_eq!(shown(&rt), 2, "guide and intro.md");
     rt.click(&format!("t-{}", rt.state.tabs[0].id));
     assert_eq!(rt.state.active, 0);
-    assert!(rt.state.tab().files.model.is_filtering(), "the first tab's tree is filtered too");
+    assert!(rt.state.tab().files().model.is_filtering(), "the first tab's tree is filtered too");
     let readme = crate::files::tree_id(&crate::files::normalize(&dir.join("README.md")));
-    assert_eq!(rt.state.tab().files.model.visible_row(&readme), None);
+    assert_eq!(rt.state.tab().files().model.visible_row(&readme), None);
 }
 
 #[test]
