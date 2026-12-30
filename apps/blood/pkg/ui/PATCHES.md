@@ -461,7 +461,8 @@ Getting a Vulkan card ready takes 40 to 100 ms, and all of it came before the fi
 An app draws whenever something may have changed, and often nothing on the screen has. The host keeps
 a copy of the last frame's instances (`Kept`) and doesn't draw one that equals them. On Wayland it
 commits only the request for the next refresh, so an animating app stays in step. X11 windows and
-headless ones draw every frame, as before.
+headless ones draw every frame, as before. It still asks the card what it has finished, which frees
+what uploads went through (`leave_shown`).
 
 A frame the toolkit knows to be the same doesn't get that far. Where a rebuild declared what is on
 screen and is shown as the last frame was (`same_shown`, `slab/same_decl.blood`), it is neither

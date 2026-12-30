@@ -8261,6 +8261,47 @@ int main(void) {
     }
 }
 
+test "a Linux frame like the last one isn't drawn, but the card is asked what it has finished" {
+    if std.os.target_os() != 0 { return }
+    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let probe = r##"#define _POSIX_C_SOURCE 200809L
+#include <assert.h>
+#include <webgpu/webgpu.h>
+#include <webgpu/wgpu.h>
+
+static int submits, polls, shown;
+static void queue_submit(WGPUQueue q, size_t n, const WGPUCommandBuffer *cbs) { submits++; wgpuQueueSubmit(q, n, cbs); }
+static WGPUBool device_poll(WGPUDevice d, WGPUBool wait, const WGPUSubmissionIndex *at) { polls++; return wgpuDevicePoll(d, wait, at); }
+#define wgpuQueueSubmit queue_submit
+#define wgpuDevicePoll device_poll
+#include "pkg/ui/linux/wgpu_linux.c"
+
+static bool again(void *ctx) { (void)ctx; shown++; return true; }
+static void draw(UiGpu *g) {
+    QuadInst quad = { .rect = { 4, 4, 24, 24 }, .fill = { 1, 1, 1, 1 } };
+    assert(ui_gpu_render_scene(g, NULL, 0, &quad, 1, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, 0.0f) > 0);
+}
+
+int main(void) {
+    UiGpu *g = ui_gpu_create(NULL, 32, 32, 1.0f);
+    assert(g);
+    g->window.again = again;
+    draw(g);
+    assert(submits == 1 && shown == 0);
+    polls = 0;
+    draw(g);
+    assert(submits == 1 && shown == 1 && polls == 1);
+    assert(ui_gpu_show_again(g));
+    assert(submits == 1 && shown == 2 && polls == 2);
+    ui_gpu_destroy(g);
+    return 0;
+}
+"##
+        let .Some(ran) = run_gpu_probe(probe)? else { return }
+        assert ran.status is .Code(0)
+    }
+}
+
 test "a Linux image as large as the device allows draws, and a larger or refused one is turned away" {
     if std.os.target_os() != 0 { return }
     provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
