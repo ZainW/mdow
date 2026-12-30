@@ -467,6 +467,9 @@ pub fn Media.upload(mut m: Media, mut sh: ui.Window, now: u64) -> bool needs { u
     changed
 }
 
+/// Whether what `upload` took in has something for `refit` or `let_go` to see to.
+pub fn Media.unsettled(m: Media) -> bool { m.grown || m.came }
+
 /// When a moving picture's next frame is due, for the app to wake at.
 pub fn Media.due(m: Media, now: u64) -> Option<u64> {
     let soonest: Option<u64> = .None

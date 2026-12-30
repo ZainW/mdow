@@ -344,7 +344,15 @@ test "a closed document's pictures go once the next one's have come and there ar
         for _ in 0..4 { r.frame(1.0 / 60.0) }
         assert four(r, "${dir.path()}/a") == 4
         r.update { mut g, mut s, mut _ => s.show(mut g, "${dir.path()}/b.md") }
-        for _ in 0..6 { r.frame(1.0 / 60.0) }
+        // Nobody touches anything after that, so the app sleeps unless it's to wake at once.
+        r.frame(1.0 / 60.0)
+        let wakes: u64 = 0
+        while wakes < 9 && r.wake is .Some(at) && at <= r.now {
+            r.frame(0.0)
+            wakes += 1
+        }
         assert four(r, "${dir.path()}/b") == 4 && four(r, "${dir.path()}/a") == 0
+        // And it sleeps again.
+        assert wakes < 9
     }
 }
