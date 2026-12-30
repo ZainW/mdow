@@ -182,7 +182,11 @@ pub fn scans_in(dir: &Path) -> usize {
 /// Documents under `root`, folders first, empty folders dropped, capped at `MAX_FILES`.
 pub fn scan_folder(root: &Path) -> Scan {
     #[cfg(test)]
-    SCANS.lock().unwrap().push(root.to_path_buf());
+    {
+        SCANS.lock().unwrap().push(root.to_path_buf());
+        let on_thread = std::thread::current().name() == Some("scan");
+        assert!(!on_thread || !root.join(".panic").exists(), "a test asked for this");
+    }
     let mut walk = Walk {
         count: 0,
         truncated: false,

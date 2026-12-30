@@ -762,6 +762,39 @@ fn a_tab_coming_forward_shows_what_changed_behind_it() {
     assert!(rt.find(&id("newer.md")).is_some() && rt.find(&id("README.md")).is_none());
 }
 
+#[test]
+fn a_scan_that_has_no_thread_or_panics_on_it_is_done_here() {
+    let dir = fixture();
+    let mut rt = runtime(Vec::new());
+    let woke = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let waker = woke.clone();
+    rt.update(|s, _| {
+        s.waker = Some(std::sync::Arc::new(move || {
+            waker.store(true, std::sync::atomic::Ordering::SeqCst);
+        }));
+        s.set_folder(&dir);
+    });
+    rt.frame(1.0 / 60.0);
+    std::fs::write(dir.join(".panic"), "").unwrap();
+    for no_thread in [true, false] {
+        crate::app::NO_THREAD.set(no_thread);
+        let new = dir.join(format!("{no_thread}.md"));
+        add(&mut rt, &new);
+        rt.frame(0.12);
+        let began = std::time::Instant::now();
+        // Nothing else has the window look.
+        while !(rt.next_wake().is_some_and(|w| w.is_zero())
+            || woke.swap(false, std::sync::atomic::Ordering::SeqCst))
+        {
+            assert!(began.elapsed().as_secs() < 60, "nobody said so; no thread: {no_thread}");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        rt.frame(0.0);
+        assert!(rt.state.tab().scan.as_ref().unwrap().lists_document(&new));
+        assert!(rt.state.rescans.is_empty());
+    }
+}
+
 /// Every row of a Files tree, open or not.
 fn rows(m: &rune_kit::TreeModel<crate::files::FileEntry>, at: Option<&str>) -> Vec<String> {
     m.children(at).flat_map(|id| [vec![id.to_owned()], rows(m, Some(id))].concat()).collect()
@@ -769,7 +802,8 @@ fn rows(m: &rune_kit::TreeModel<crate::files::FileEntry>, at: Option<&str>) -> V
 
 /// Tabs over shared, nested and separate folders come, go and take turns while files change, with
 /// the change named or missed. The tree a tab gives is always its scan's, and once it's quiet, the
-/// disk's, as when each change was scanned for at once. `MDOW_CASES=5000` for more of them.
+/// disk's, as when each change was scanned for at once. Some scans are held here: they come back
+/// late, twice, or not at all. `MDOW_CASES=5000` for more of them.
 #[test]
 fn whatever_happens_each_tab_lists_what_is_on_the_disk() {
     let cases = std::env::var("MDOW_CASES").map_or(20, |n| n.parse().unwrap());
@@ -786,6 +820,7 @@ fn whatever_happens_each_tab_lists_what_is_on_the_disk() {
         }
         let mut rt = runtime(Vec::new());
         rt.update(|s, _| s.set_folder(&folders[0]));
+        let mut held = Vec::new();
         for step in 0..60 {
             let place = folders[any(3)].join(["", "p", "p/q", "r"][any(4)]);
             let doc = place.join(["1.md", "2.md", "3.md"][any(3)]);
@@ -825,9 +860,25 @@ fn whatever_happens_each_tab_lists_what_is_on_the_disk() {
             for tab in &rt.state.tabs {
                 let scan = tab.scan.as_ref().unwrap();
                 assert_eq!(rows(&tab.files().model, None), tree(&scan.tree), "{case}, {step}");
+                assert_eq!(scan.dirs.first(), tab.folder.as_ref(), "{case}, {step}");
             }
             rt.frame([0.0, 0.03, 0.12][any(3)]);
-            if any(8) == 0 {
+            for r in rt.state.rescans.iter_mut().filter(|r| r.running.is_some()) {
+                if any(2) == 0 {
+                    let (send, found) = std::sync::mpsc::channel();
+                    held.push((send, crate::files::scan_folder(&r.folder)));
+                    r.running = Some(found);
+                }
+            }
+            let quiet = any(8) == 0;
+            while !held.is_empty() && (quiet || any(3) == 0) {
+                let (send, scan) = held.swap_remove(any(held.len()));
+                // None of them has it panic.
+                for _ in 0..any(3) {
+                    let _ = send.send(Some(scan.clone()));
+                }
+            }
+            if quiet {
                 for _ in 0..3 {
                     finish_scan(&mut rt);
                     rt.frame(1.1);

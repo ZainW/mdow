@@ -17,6 +17,7 @@ use rune_kit::shell::TabDragState;
 use std::cell::OnceCell;
 use std::collections::HashSet;
 use std::ops::Range;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
@@ -394,6 +395,12 @@ pub(crate) struct Rescan {
     due: f64,
     since: f64,
     pub running: Option<Receiver<Option<Scan>>>,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Asks for more stack than there is, so that a scan's thread can't start.
+    pub static NO_THREAD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 const RELOAD_WAIT: f64 = 0.1;
@@ -1098,7 +1105,12 @@ impl App {
                         self.take_scan(ti, scan);
                         changed = true;
                     }
-                    _ => {}
+                    Ok(None) => {}
+                    // It had no thread, or came to grief on it: scanned here.
+                    Err(TryRecvError::Disconnected) => {
+                        self.rescan_tab(ti);
+                        changed = true;
+                    }
                 }
                 r.running = None;
                 if r.changed.is_empty() && !r.missed {
@@ -1115,19 +1127,21 @@ impl App {
                 let (folder, waker) = (r.folder.clone(), self.waker.clone());
                 let (changed, missed) = (std::mem::take(&mut r.changed), r.missed);
                 let look = move || {
-                    let _ = send.send(files::scan_changed(&folder, &scan, &changed, missed));
+                    let _ = catch_unwind(AssertUnwindSafe(|| {
+                        send.send(files::scan_changed(&folder, &scan, &changed, missed))
+                    }));
+                    drop(send);
                     if let Some(waker) = waker {
                         waker();
                     }
                 };
-                match std::thread::Builder::new().name("scan".into()).spawn(look) {
-                    Ok(_) => (r.missed, r.running) = (false, Some(found)),
-                    // The system has no thread to spare: tried again.
-                    Err(_) => {
-                        (r.missed, r.due) = (true, now + RELOAD_WAIT_MAX);
-                        tx.wake_at(r.due);
-                    }
+                let thread = std::thread::Builder::new().name("scan".into());
+                #[cfg(test)]
+                let thread = if NO_THREAD.get() { thread.stack_size(1 << 60) } else { thread };
+                if thread.spawn(look).is_err() {
+                    tx.wake_at(now);
                 }
+                (r.missed, r.running) = (false, Some(found));
             }
             self.rescans.push(r);
         }
