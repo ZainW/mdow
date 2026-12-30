@@ -21,7 +21,7 @@ use rune::SecretString;
 use rune::credentials::Credentials;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, mpsc};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 #[cfg_attr(test, allow(dead_code))]
@@ -40,8 +40,6 @@ const RELIST: i64 = 24 * 60 * 60;
 const MAX_LISTED: usize = 100;
 /// How long before `ntn` is looked for again.
 const LOOKED: Duration = Duration::from_secs(10);
-/// How long parts of a page that came wait for the others, to be shown together.
-const TOGETHER: Duration = Duration::from_secs(2);
 const PAGE_FILE: &str = "page.md";
 
 /// A link to a page, from its address.
@@ -197,8 +195,7 @@ pub struct Notion {
     credentials: Credentials,
     /// Stands in for the `ntn` on this computer: tests and headless runs keep away from that one.
     ntn: Option<Ntn>,
-    /// Held while something is saved, so an older list never lands on a newer one, and nothing is
-    /// written to a folder that's being deleted.
+    /// Held while the titles are saved, so an older list never lands on a newer one.
     saving: Mutex<()>,
 }
 
@@ -890,186 +887,88 @@ impl Notion {
         });
     }
 
-    /// Saves page `id`: its text first, so it shows at once, then the parts Notion left out of it
-    /// and its pictures, as they come.
-    fn download(&self, epoch: u64, way: &Way, id: &str) -> Result<(), Error> {
-        let (page, text) = std::thread::scope(|s| {
-            let page = s.spawn(|| self.api.page(way, id));
-            let text = self.api.markdown(&|| self.wants(epoch), way, id);
-            (page.join().unwrap_or(Err(Error::Offline)), text)
-        });
-        let (page, (text, left_out)) = self.ours(way, page.and_then(|page| Ok((page, text?))))?;
-        let title = page.title.clone();
-        let known = self.commit(epoch, |st| Arc::make_mut(&mut st.library).add(vec![page]));
-        // The connection ended, or Notion was turned off meanwhile.
-        if known.is_none() {
-            return Ok(());
-        }
-        std::thread::scope(|s| {
-            let (ask, asked) = mpsc::channel();
-            let mut seen = HashSet::new();
-            // Owns `ask`: once it's gone, there are no more pictures to wait for.
-            let save = move |text: &str, awaited: &[String]| -> Result<(), Error> {
-                for (url, name) in self.save_page(epoch, id, &title, text, awaited)? {
-                    if seen.insert(name.clone()) {
-                        let _ = ask.send((url, self.root.join(id).join(name)));
-                    }
-                }
-                Ok(())
-            };
-            let agent = api::pictures();
-            at_once(s, asked.into_iter(), move |(url, file): (String, PathBuf)| {
-                if self.lock().epoch == epoch
-                    && !file.is_file()
-                    && let Some(bytes) = api::picture(&agent, &url)
-                {
-                    // The window looks for it again on the new revision.
-                    self.keep(epoch, &file, &bytes);
-                }
-            });
-            self.complete(s, epoch, way, text, left_out, save)
-        })
-    }
-
-    /// Whether the connection `epoch` is of is still there to ask with.
-    fn wants(&self, epoch: u64) -> bool {
-        let st = self.lock();
-        st.epoch == epoch && st.way.is_some()
-    }
-
-    /// Has `save` keep `text` as it is, and again with the parts that were `left_out`. One that
-    /// can't be had for now is an error, though what did come is kept.
-    fn complete<'s>(
-        &'s self,
-        s: &'s std::thread::Scope<'s, '_>,
-        epoch: u64,
-        way: &'s Way,
-        mut text: String,
-        left_out: Vec<String>,
-        mut save: impl FnMut(&str, &[String]) -> Result<(), Error>,
-    ) -> Result<(), Error> {
-        save(&text, &left_out)?;
-        if left_out.is_empty() {
-            return Ok(());
-        }
-        let mut awaited = left_out.clone();
-        let (told, parts) = mpsc::channel();
-        at_once(s, left_out.into_iter(), move |id| {
-            let wanted = || self.wants(epoch);
-            if wanted() {
-                let part = self.api.part(&wanted, way, &id);
-                // One is enough to know that the login stopped working.
-                if let Err(e) = &part {
-                    self.failed(epoch, e);
-                }
-                let _ = told.send((id, part));
-            }
-        });
-        let mut failed = None;
-        let mut came = Vec::new();
-        let mut due = Instant::now() + TOGETHER;
-        loop {
-            let next = parts.recv_timeout(due.saturating_duration_since(Instant::now()));
-            let last = match next {
-                Ok((id, Ok(part))) => {
-                    came.push((id, Some(part)));
-                    continue;
-                }
-                // It can't be had, and that won't change by asking again.
-                Ok((id, Err(Error::Missing | Error::Refused(_)))) => {
-                    came.push((id, None));
-                    continue;
-                }
-                Ok((_, Err(e))) => {
-                    failed = Some(e);
-                    continue;
-                }
-                Err(e) => e == mpsc::RecvTimeoutError::Disconnected,
-            };
-            due = Instant::now() + TOGETHER;
-            if !came.is_empty() {
-                self.ours(way, Ok(()))?;
-                for (id, part) in came.drain(..) {
-                    if let Some(part) = part {
-                        api::put_in(&mut text, &id, &part);
-                    }
-                    awaited.retain(|other| *other != id);
-                }
-                save(&text, &awaited)?;
-            }
-            if last {
-                return failed.map_or(Ok(()), Err);
-            }
-        }
-    }
-
-    /// Saves `text`, what there is of page `id` without the parts `awaited`, and returns its
-    /// pictures. A saved copy that has more of the page is left alone.
+    /// Saves `text` as page `id`'s and returns its pictures, if the connection is still there.
     fn save_page(
         &self,
         epoch: u64,
         id: &str,
-        title: &str,
+        page: Entry,
         text: &str,
-        awaited: &[String],
-    ) -> Result<Vec<(String, String)>, Error> {
-        let converted = {
-            let library = self.lock().library.clone();
-            let title_of = |id: &str| {
-                library.get(id).map(|e| e.title.clone()).filter(|title| !title.is_empty())
-            };
-            let cx = markdown::Context { page_url: &page_url(id), title_of: &title_of, awaited };
-            markdown::convert(text, &cx)
-        };
-        let text = format!("# {}\n\n{}", markdown::escape(title), converted.text);
+    ) -> Result<Option<Vec<(String, String)>>, Error> {
+        let library = self.lock().library.clone();
+        let title_of =
+            |id: &str| library.get(id).map(|e| e.title.clone()).filter(|title| !title.is_empty());
+        let url = page_url(id);
+        let cx = markdown::Context { page_url: &url, title_of: &title_of };
+        let converted = markdown::convert(text, &cx);
+        let text = format!("# {}\n\n{}", markdown::escape(&page.title), converted.text);
+        let dir = self.root.join(id);
         let file = self.page_file(id);
-        let kept = std::fs::read(&file).ok();
-        let kept = kept.as_deref().map(String::from_utf8_lossy);
-        if kept.as_ref().is_some_and(|kept| markdown::awaited_in(kept) < converted.awaited) {
-            return Ok(converted.images);
-        }
-        // Saved again only if it changed, so nothing reloads for no reason.
-        if kept.is_none_or(|kept| kept != text)
-            && let Some(Err(_)) = self.keep(epoch, &file, text.as_bytes())
-        {
-            return Err(Error::Other("Mdow couldn’t save the page on this computer.".into()));
-        }
-        if awaited.is_empty() {
-            self.drop_pictures(epoch, id, &converted.images);
-        }
-        Ok(converted.images)
-    }
-
-    /// Deletes the pictures page `id` no longer has.
-    fn drop_pictures(&self, epoch: u64, id: &str, images: &[(String, String)]) {
-        let _saving = self.saving.lock().unwrap_or_else(|e| e.into_inner());
-        if self.lock().epoch != epoch {
-            return;
-        }
-        let names: HashSet<&str> = images.iter().map(|(_, name)| name.as_str()).collect();
-        for old in std::fs::read_dir(self.root.join(id)).into_iter().flatten().flatten() {
-            let name = old.file_name();
-            let name = name.to_string_lossy();
-            if name.starts_with("image-") && !names.contains(&*name) {
-                let _ = std::fs::remove_file(old.path());
+        let failed = |_: std::io::Error| {
+            Error::Other("Mdow couldn’t save the page on this computer.".into())
+        };
+        let names: HashSet<&str> = converted.images.iter().map(|(_, name)| name.as_str()).collect();
+        let saved = self.commit(epoch, |st| {
+            Arc::make_mut(&mut st.library).add(vec![page]);
+            make_private(&self.root)?;
+            std::fs::create_dir_all(&dir)?;
+            // Saved again only if it changed, so nothing reloads for no reason.
+            if !std::fs::read(&file).is_ok_and(|old| old == text.as_bytes()) {
+                replace(&file, text.as_bytes())?;
             }
-        }
+            for old in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+                let name = old.file_name();
+                let name = name.to_string_lossy();
+                if name.starts_with("image-") && !names.contains(&*name) {
+                    let _ = std::fs::remove_file(old.path());
+                }
+            }
+            Ok(())
+        });
+        let saved = saved.transpose().map_err(failed)?;
+        Ok(saved.map(|()| converted.images))
     }
 
-    /// Writes one of a page's files, or nothing if the connection ended meanwhile. The window waits
-    /// for the state, and the disk may be slow, so that's held only for the last step.
-    fn keep(&self, epoch: u64, file: &Path, bytes: &[u8]) -> Option<std::io::Result<()>> {
-        let _saving = self.saving.lock().unwrap_or_else(|e| e.into_inner());
-        if self.lock().epoch != epoch {
-            return None;
+    /// Saves page `id`: its text first, so it shows at once, then its text with the parts Notion
+    /// left out, then its pictures.
+    fn download(&self, epoch: u64, way: &Way, id: &str) -> Result<(), Error> {
+        let (page, text) = std::thread::scope(|s| {
+            let page = s.spawn(|| self.api.page(way, id));
+            let text = self.api.markdown(way, id);
+            (page.join().unwrap_or(Err(Error::Offline)), text)
+        });
+        let got = self.ours(way, page.and_then(|page| Ok((page, text?))));
+        let (page, (mut text, left_out)) = got?;
+        if !left_out.is_empty() {
+            // A saved copy may have those parts, so it stays until they're here.
+            if !self.page_file(id).is_file()
+                && self.save_page(epoch, id, page.clone(), &text)?.is_none()
+            {
+                return Ok(());
+            }
+            self.api.complete(way, &mut text, &left_out);
+            self.ours(way, Ok(()))?;
         }
-        let written = make_private(&self.root)
-            .and_then(|_| std::fs::create_dir_all(file.parent().unwrap_or(&self.root)))
-            .and_then(|_| stage(file, bytes));
-        match written {
-            Ok(staged) => self.commit(epoch, |_| std::fs::rename(staged, file)),
-            Err(e) => Some(Err(e)),
+        // Nothing, if the connection ended or Notion was turned off meanwhile.
+        let Some(images) = self.save_page(epoch, id, page, &text)? else { return Ok(()) };
+        let dir = &self.root.join(id);
+        let missing: Vec<_> = images.iter().filter(|(_, name)| !dir.join(name).is_file()).collect();
+        for some in missing.chunks(6) {
+            if self.lock().epoch != epoch {
+                break;
+            }
+            std::thread::scope(|s| {
+                for (url, name) in some {
+                    s.spawn(move || {
+                        if let Some(bytes) = self.api.picture(url) {
+                            // The window looks for it again on the new revision.
+                            self.commit(epoch, |_| replace(&dir.join(name), &bytes).is_ok());
+                        }
+                    });
+                }
+            });
         }
+        Ok(())
     }
 
     /// The page saved at `path`.
@@ -1093,34 +992,10 @@ fn make_private(dir: &Path) -> std::io::Result<()> {
 
 /// Writes `file` whole or not at all: it may be read, or the app quit, at any moment.
 fn replace(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    std::fs::rename(stage(file, bytes)?, file)
-}
-
-/// Writes what's to become `file` beside it.
-fn stage(file: &Path, bytes: &[u8]) -> std::io::Result<PathBuf> {
     let mut staged = file.as_os_str().to_owned();
     staged.push(".new");
     std::fs::write(&staged, bytes)?;
-    Ok(staged.into())
-}
-
-/// Has a few threads do `work` on `jobs`, each taking the next one as soon as it's free.
-fn at_once<'s, T: 's>(
-    s: &'s std::thread::Scope<'s, '_>,
-    jobs: impl Iterator<Item = T> + Send + 's,
-    work: impl Fn(T) + Send + Sync + 's,
-) {
-    let shared = Arc::new((Mutex::new(jobs), work));
-    for _ in 0..api::AT_ONCE {
-        let shared = shared.clone();
-        s.spawn(move || {
-            let (jobs, work) = &*shared;
-            let next = || jobs.lock().unwrap_or_else(|e| e.into_inner()).next();
-            while let Some(job) = next() {
-                work(job);
-            }
-        });
-    }
+    std::fs::rename(&staged, file)
 }
 
 /// Stands in for a workspace, for headless pictures of the app.
@@ -1320,10 +1195,6 @@ pub fn opened(id: &str) {
     let mut st = n.lock();
     if st.status != Status::Off {
         Arc::make_mut(&mut st.library).opened(id, now());
-    }
-    // One that couldn't be read, or not all of it, is worth asking for again at once.
-    if let Some(page) = st.pages.get_mut(id).filter(|p| p.error.is_some()) {
-        page.done = None;
     }
 }
 

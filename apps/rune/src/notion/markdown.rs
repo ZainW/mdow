@@ -2,7 +2,6 @@
 //! writes callouts, toggles, columns, mentions and the like as XML tags; each becomes its nearest
 //! plain form, so the saved page is an ordinary document for the reader and the companion alike.
 
-use super::library::plain_id;
 use crate::doc::decode_entities;
 
 pub struct Context<'a> {
@@ -10,18 +9,6 @@ pub struct Context<'a> {
     pub page_url: &'a str,
     /// The title of a page by id, for mentions that carry none.
     pub title_of: &'a dyn Fn(&str) -> Option<String>,
-    /// The parts Notion left out of the text that it may still give, by id.
-    pub awaited: &'a [String],
-}
-
-/// What the text says of a part that's awaited. It has to stay true if the part never comes, or
-/// Mdow is quit before it does.
-pub const AWAITED: &str = "*This part hasn’t arrived yet.*";
-
-/// How many parts a saved page's `text` says are awaited. A page may have the sentence of its own,
-/// but hardly with the link Mdow writes after it.
-pub fn awaited_in(text: &str) -> usize {
-    text.matches(&format!("{AWAITED} [See ")).count()
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -29,16 +16,12 @@ pub struct Converted {
     pub text: String,
     /// Pictures whose links expire: each one's address, and the file name the text knows it by.
     pub images: Vec<(String, String)>,
-    /// How many times the text says that a part is awaited, not counting what the page itself says.
-    pub awaited: usize,
 }
 
 pub fn convert(source: &str, cx: &Context) -> Converted {
-    let mut c = Converter { cx, images: Vec::new(), spans: Vec::new(), awaited: 0 };
+    let mut c = Converter { cx, images: Vec::new(), spans: Vec::new() };
     let text = c.blocks(&source.replace("\r\n", "\n"));
-    // A folded title is HTML, where the saved page's aren't found either.
-    let awaited = c.awaited.min(awaited_in(&text));
-    Converted { text: text.trim_matches('\n').to_string() + "\n", images: c.images, awaited }
+    Converted { text: text.trim_matches('\n').to_string() + "\n", images: c.images }
 }
 
 /// `text` with the characters Markdown reads as formatting escaped.
@@ -374,7 +357,6 @@ struct Converter<'a> {
     images: Vec<(String, String)>,
     /// What closes each `<span>` that's open.
     spans: Vec<&'static str>,
-    awaited: usize,
 }
 
 impl Converter<'_> {
@@ -535,15 +517,7 @@ impl Converter<'_> {
                 }
                 let what = if what.is_empty() { "part of this page".into() } else { what };
                 let url = tag.attr("url").unwrap_or(self.cx.page_url);
-                let see = link(&format!("See {} in Notion", escape(&what)), url);
-                let of = |id: &String| {
-                    tag.attrs.iter().any(|(_, value)| plain_id(value).contains(&plain_id(id)))
-                };
-                if !self.cx.awaited.iter().any(of) {
-                    return see;
-                }
-                self.awaited += 1;
-                format!("{AWAITED} {see}")
+                link(&format!("See {} in Notion", escape(&what)), url)
             }
             _ => self.blocks(inner),
         }
@@ -829,8 +803,8 @@ mod tests {
 
     fn text(source: &str) -> String {
         let title_of = |id: &str| (id == ID).then(|| "Known page".to_string());
-        let page_url = "https://www.notion.so/page";
-        convert(source, &Context { page_url, title_of: &title_of, awaited: &[] }).text
+        convert(source, &Context { page_url: "https://www.notion.so/page", title_of: &title_of })
+            .text
     }
 
     const ID: &str = "0123456789abcdef0123456789abcdef";
@@ -932,7 +906,7 @@ mod tests {
             )
         };
         let source = format!("![The plan]({})\n\n![Web](https://x.dev/a.png)", signed("1"));
-        let cx = Context { page_url: "", title_of: &|_| None, awaited: &[] };
+        let cx = Context { page_url: "", title_of: &|_| None };
         let got = convert(&source, &cx);
         assert_eq!(got.images.len(), 1);
         let (url, name) = &got.images[0];
