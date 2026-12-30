@@ -192,7 +192,7 @@ fn Rows.reach(l: kit.Rows, x: f32, y: f32, grain: u32, from: Option<kit.Caret>) 
 fn Rows.starts_at(l: kit.Rows, x: f32, y: f32, grain: u32, gaps: bool) -> bool {
     let .Some((i, px, py)) = l.text_near(x, y, .None) else { return false }
     let t: view kit.RowText = l.texts[i]
-    if py >= 0.0 && py < t.laid.tall && px >= 0.0 && px < t.w { return true }
+    if t.covers(px, py) { return true }
     if px < 0.0 && px >= -t.bullet && py >= 0.0 && !t.laid.rows.is_empty() && py < t.laid.rows[0].h { return true }
     gaps && grain == 1u32
 }

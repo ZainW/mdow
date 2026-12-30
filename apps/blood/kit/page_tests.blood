@@ -585,6 +585,11 @@ test "a link opens on a click, once, and not after a drag" {
     assert r.a.followed == "guide.md;"
     r.send(.Move { x: 90.0, y: 10.0 })
     assert r.a.sides[0].list.cursor() == ui.PointerCursor.Text
+    // Beside its words too, where a drag starts a selection.
+    r.send(.Move { x: 400.0, y: 10.0 })
+    assert r.a.sides[0].list.cursor() == ui.PointerCursor.Text
+    r.send(.Move { x: 400.0, y: 500.0 })
+    assert r.a.sides[0].list.cursor() == ui.PointerCursor.Default
 }
 
 test "wide code scrolls sideways under its words" {
