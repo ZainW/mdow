@@ -76,7 +76,7 @@ jobs:
         run: |
           [ -n "$MDOW_NO_CARD" ] || unset MDOW_NO_CARD
           failed=''
-          for p in secrets desktop data notion md svg kit look reader media doc companion mdow ui; do
+          for p in $(tools/tested.sh); do
             echo "::group::$p"
             blood test "$p" --timeout=180 || failed="$failed $p"
             echo '::endgroup::'
