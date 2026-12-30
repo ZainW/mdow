@@ -77,9 +77,8 @@ test "the headless Mac host renders fonts, an uploaded image and moving strokes,
             "-framework", "CoreVideo", "-framework", "IOSurface", "-o", bin.clone(),
         ])?
         assert built.status is std.sys.Exit.Code { code: 0 }
-        // Its status and its words `text_shift` and `icons` are left out: they are of how upstream's
-        // renderer rounds a moving line and draws icons ahead, which this one does its own way (`PATCHES.md`).
         let out = run([bin, "--headless-render", png, "--frames", "180"])?
+        assert out.status is std.sys.Exit.Code { code: 0 }
         assert out.stdout.contains("family=1 file=1 missing=0 image=1 replace=1 spare=2 freed=1 short=0 ")
         assert out.stdout.contains("hotkey_lifecycle=ok hotkeys=1 keys=6 ") && out.stdout.contains("frames=180 ")
         assert out.stdout.contains("glass_knobs=ok ext_slots=ok ") && out.stdout.contains("cleared_px=0 frost=ok ")
