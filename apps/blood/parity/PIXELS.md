@@ -13,7 +13,7 @@ for k in 1 1.25 1.5 2; do                                  # pixels to a point
 done
 ```
 
-The scenes are in `scenes.txt`: 253 pictures, light and dark. `off` is the share of a picture's pixels that differ by more
+The scenes are in `scenes.txt`: 267 pictures, light and dark. `off` is the share of a picture's pixels that differ by more
 than 8 of 255 in any colour (`--threshold`). `--out` has each picture and `summary.json`.
 
 ## Results
@@ -25,8 +25,16 @@ than 8 of 255 in any colour (`--threshold`). `--out` has each picture and `summa
 | 1.5 | 0.022% | 0.070% | `diagrams-1`, dark |
 | 2 | 0.015% | 0.051% | `page-3`, light |
 
-No picture is over 0.1% at any of them. `quick-open*` is left out: it shows the folder the app was built in, so it differs from
+No picture is over 0.1% at any of them. `quick-open*` is left out of the all-scenes table above: it shows the folder the app was built in, so it differs from
 one checkout to the next.
+
+The bar scenes (`outline-bars`, `settings-bars`, `quick-open-bars`, `themes-bars`, `files-bars`,
+`search-bars`) scroll a plain area just before the picture, inside the 750 ms hold. Their bar
+geometry was checked point for point against Rust's tree: the tracks, 6 pt thumbs and their
+offsets agreed within 0.1 pt (the one 0.06 pt difference is `search-bars`'s thumb). At 2x their
+pixel means were 0.013–0.086 and off shares 0.013–0.067 %, in both themes. `files-bars` uses a
+330 pt tall window so the six-file tree overflows there; the small height is why its role score
+is lower than the others.
 
 ## What still differs
 

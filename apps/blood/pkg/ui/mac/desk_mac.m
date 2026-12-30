@@ -70,9 +70,24 @@ static bool system_dark(void) {
     return [style isKindOfClass:NSString.class] && [style caseInsensitiveCompare:@"Dark"] == NSOrderedSame;
 }
 
+// Always shown, unless the system says overlay or the pointing device is a trackpad under Automatic.
+static bool system_scroll_bars_always(void) {
+    NSString *pref = [NSUserDefaults.standardUserDefaults stringForKey:@"AppleShowScrollBars"];
+    if ([pref isKindOfClass:NSString.class]) {
+        if ([pref caseInsensitiveCompare:@"Always"] == NSOrderedSame) return true;
+        if ([pref caseInsensitiveCompare:@"WhenScrolling"] == NSOrderedSame) return false;
+    }
+    return NSScroller.preferredScrollerStyle != NSScrollerStyleOverlay;
+}
+
+static bool system_scroller_jumps(void) {
+    return [NSUserDefaults.standardUserDefaults boolForKey:@"AppleScrollerPagingBehavior"];
+}
+
 @interface MdowDesk : NSObject <AVSpeechSynthesizerDelegate>
 - (void)themeChanged:(NSNotification *)n;
 - (void)displayChanged:(NSNotification *)n;
+- (void)scrollBarsChanged:(NSNotification *)n;
 - (void)picked:(NSMenuItem *)item;
 - (void)chose:(NSMenuItem *)item;
 - (void)quitAsked:(NSAppleEventDescriptor *)event reply:(NSAppleEventDescriptor *)reply;
@@ -90,6 +105,10 @@ static NSString *g_chosen;
 - (void)displayChanged:(NSNotification *)n {
     (void)n;
     ui_mac_happened('r', @[NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion ? @"1" : @"0"]);
+}
+- (void)scrollBarsChanged:(NSNotification *)n {
+    (void)n;
+    ui_mac_happened('b', @[system_scroll_bars_always() ? @"1" : @"0", system_scroller_jumps() ? @"1" : @"0"]);
 }
 - (void)picked:(NSMenuItem *)item {
     if ([item.representedObject isKindOfClass:NSString.class]) ui_mac_happened('m', @[item.representedObject]);
@@ -714,8 +733,13 @@ void blood_mac_start(void) {
                                                            selector:@selector(displayChanged:)
                                                                name:NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification
                                                              object:nil];
+        [NSNotificationCenter.defaultCenter addObserver:g_desk
+                                               selector:@selector(scrollBarsChanged:)
+                                                   name:NSPreferredScrollerStyleDidChangeNotification
+                                                 object:nil];
         [g_desk themeChanged:nil];
         [g_desk displayChanged:nil];
+        [g_desk scrollBarsChanged:nil];
     }
 }
 

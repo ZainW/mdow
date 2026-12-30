@@ -98,6 +98,23 @@ test "on a Mac the main window goes and the app stays" {
     }
 }
 
+test "headless starts with overlay scroll bars" {
+    provide { std.sys.Host } {
+        let d = Desk { shared: Shared.open(true, false) }
+        assert d.shared.headless && !d.shared.scroll_bars_always && !d.shared.scroll_jumps
+    }
+}
+
+test "the Mac's scroll bar settings reach every bar" {
+    provide { std.sys.Host } {
+        let d = Desk { shared: Shared.open(true, false) }
+        d.hear_mac(.Bars { always: true, jumps: true })
+        assert d.shared.scroll_bars_always && d.shared.scroll_jumps
+        d.hear_mac(.Bars { always: false, jumps: false })
+        assert !d.shared.scroll_bars_always && !d.shared.scroll_jumps
+    }
+}
+
 test "a theme named on the command line stays when the Mac goes dark" {
     provide { std.sys.Host } {
         let d = Desk { shared: Shared.open(true, false) }

@@ -107,6 +107,7 @@ pub fn Desk.close(mut d: Desk, id: u64) needs { std.sys.Fs } {
     if d.windows[i].panel.is_some() {
         d.windows[i].hidden = true
         d.windows[i].focused = false
+        d.windows[i].bars.sheet = kit.Bar {}
         d.shared.windows.unregister(id)
         return
     }
@@ -163,6 +164,7 @@ pub fn Desk.hear_mac(mut d: Desk, move h: mdow.mac.Heard, now: f64 = 0.0) needs 
     match move h {
         .Dark(on) => if !d.themed { d.shared.system_dark = on; d.told = true }
         .Still(on) => d.shared.reduced_motion = on
+        .Bars { always, jumps } => { d.shared.scroll_bars_always = always; d.shared.scroll_jumps = jumps }
         .Speaking(on) => d.shared.speaking = on
         .Reopened => if !d.windows.any({ s => !s.hidden }) { d.show(mdow.windows.MAIN) }
         .Quit => d.quitting = true

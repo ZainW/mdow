@@ -91,6 +91,15 @@ priv fn from_file(dir: str, file: str, kde: bool) -> Option<bool> needs { std.sy
     settings_dark(contents?, kde)
 }
 
+/// GNOME's `overlay-scrolling` setting, as whether scroll bars always show, when its schema is there.
+pub fn read_overlay_scrolling_fallback() -> Option<bool> needs { GSettings } {
+    match GSettings.interface("overlay-scrolling") {
+        "false" | "0" => .Some(true)
+        "true" | "1" => .Some(false)
+        _ => .None
+    }
+}
+
 /// Run once on the appearance worker when the portal gave no colour scheme.
 pub fn read_color_scheme_fallback() -> Option<bool> needs { std.sys.Env, std.sys.Fs, GSettings } {
     let kde = false

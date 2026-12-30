@@ -4,6 +4,8 @@ test "what the Mac tells is read" {
     assert heard("") is .None
     assert heard("d1") == .Some(.Dark(true))
     assert heard("r0") == .Some(.Still(false))
+    assert heard("b1\u{0}1") == .Some(.Bars { always: true, jumps: true })
+    assert heard("b0\u{0}0") == .Some(.Bars { always: false, jumps: false })
     assert heard("q") == .Some(.Quit)
     assert heard("mFile/Open…/mod+o") == .Some(.Menu("File/Open…/mod+o"))
     assert heard("c7\u{0}reload") == .Some(.Chose(7, .Some("reload")))

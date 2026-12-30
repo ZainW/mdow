@@ -40,6 +40,8 @@ pub enum Event {
     Dark(bool)
     /// Whether to go without motion.
     Reduced(bool)
+    /// Whether scroll bars always show.
+    ScrollBars(bool)
     /// Where the accessibility bus is, once a screen reader or the like asks apps to join it, or
     /// none when they needn't any longer.
     Heard(Option<str>)

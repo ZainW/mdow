@@ -429,3 +429,152 @@ test "a shortcut's key is a cap of its own" {
         assert edges == [1.0]
     }
 }
+
+test "a wheel over settings shows its bar and it goes after the hold" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = settings_rig(false, 1100.0, 800.0, .Retina2x, [])?
+        defer r.close()
+        r.update { mut _, mut s, mut _ => s.sheet = .Some(.Settings) }
+        r.frame(0.0)
+        r.frame(0.1)
+        assert r.presented("sheet-body").is_some()
+        assert !r.state().bars.sheet.shown
+        let body = r.settings_rect("sheet-body")
+        r.wheel(body.x + body.w / 2.0, body.y + body.h / 2.0, 0.0, 300.0)
+        r.frame(0.05)
+        assert r.state().bars.sheet.shown
+        let before = r.state().bars.sheet.offset
+        assert before > 0.0
+        r.frame(0.6)
+        assert r.state().bars.sheet.shown
+        r.frame(0.2)
+        assert !r.state().bars.sheet.shown
+        // The thumb matches where the viewport is scrolled.
+        let .Some(thumb) = r.presented("sheet-body-frame/bar/visual/track/thumb") else { assert false; return }
+        assert thumb.y > body.y
+    }
+}
+
+test "the settings bar follows the scroll and drags to the end" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = settings_rig(false, 1100.0, 800.0, .Retina2x, [])?
+        defer r.close()
+        r.update { mut _, mut s, mut _ => s.sheet = .Some(.Settings) }
+        r.frame(0.0)
+        r.frame(0.1)
+        let body = r.settings_rect("sheet-body")
+        r.wheel(body.x + body.w / 2.0, body.y + body.h / 2.0, 0.0, 240.0)
+        r.frame(0.05)
+        let .Some(id) = element(r.scene, mdow.sheets.BODY) else { assert false; return }
+        let off = r.scene.scroll_of(id)
+        let b = r.state().bars.sheet
+        assert b.offset > 0.0 && std.f32.abs(b.offset - off) < 0.01
+        let .Some(th) = r.presented("sheet-body-frame/bar/visual/track/thumb") else { assert false; return }
+        let track = body.h - 4.0
+        let h = std.num.max<f32>(track * b.view / b.total, 24.0)
+        let expect = body.y + 2.0 + (track - h) * (b.offset / (b.total - b.view))
+        assert std.f32.abs(th.y - expect) < 0.6
+        // Drag the thumb to the track's end.
+        let x = th.x + th.w / 2.0
+        let y = th.y + th.h / 2.0
+        r.pointer_move(x, y)
+        r.pointer_down(x, y)
+        r.pointer_move(x, body.y + body.h - 4.0)
+        r.frame(0.05)
+        r.pointer_up(x, body.y + body.h - 4.0)
+        r.frame(0.05)
+        let b = r.state().bars.sheet
+        assert std.f32.abs(b.offset - (b.total - b.view)) < 0.6
+    }
+}
+
+test "a press on the settings track pages and jump-to-click jumps" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = settings_rig(false, 1100.0, 800.0, .Retina2x, [])?
+        defer r.close()
+        r.update { mut _, mut s, mut _ => s.sheet = .Some(.Settings) }
+        r.frame(0.0)
+        r.frame(0.1)
+        let body = r.settings_rect("sheet-body")
+        r.wheel(body.x + body.w / 2.0, body.y + body.h / 2.0, 0.0, 100.0)
+        r.frame(0.05)
+        let b = r.state().bars.sheet
+        let view = b.view
+        let start = b.offset
+        let least = std.num.min<f32>(start + view * 0.9, b.total - b.view)
+        let x = body.x + body.w - 6.0
+        let y = body.y + body.h - 10.0
+        r.pointer_move(x, y)
+        r.pointer_down(x, y)
+        r.frame(0.05)
+        let paged = r.state().bars.sheet.offset
+        assert std.f32.abs(paged - least) < 1.0
+        r.pointer_up(x, y)
+        r.frame(0.05)
+        // With jump-to-click set, a track press jumps there (well past one page).
+        r.update { mut g, mut _, mut tx => g.scroll_jumps = true; tx.push(.ScrollTo(mdow.sheets.BODY, 0.0)) }
+        r.frame(0.05)
+        let at = r.state().bars.sheet.offset
+        assert at < 1.0
+        r.pointer_move(x, y)
+        r.pointer_down(x, y)
+        r.frame(0.05)
+        r.pointer_up(x, y)
+        r.frame(0.05)
+        let jumped = r.state().bars.sheet.offset
+        assert jumped > at + view * 0.5 && std.f32.abs(jumped - (b.total - b.view)) < 2.0
+    }
+}
+
+test "an always-shown settings bar stays, and fits show nothing" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = settings_rig(false, 1100.0, 800.0, .Retina2x, [])?
+        defer r.close()
+        r.update { mut g, mut s, mut _ => g.scroll_bars_always = true; s.sheet = .Some(.Settings) }
+        r.frame(0.0)
+        r.frame(0.1)
+        r.frame(2.0)
+        assert r.state().bars.sheet.shown
+        assert r.presented("sheet-body-frame/bar/visual/track/thumb").is_some()
+        r.update { mut _, mut s, mut _ => s.sheet = .None }
+        r.frame(0.1)
+        r.update { mut g, mut _, mut _ => g.scroll_bars_always = false }
+        r.frame(0.1)
+        // A Settings window tall enough for all of it: no scroll, no bar, and a wheel changes nothing.
+        let tall = settings_rig(false, 1100.0, 1600.0, .Scale1x, [])?
+        defer tall.close()
+        tall.update { mut g, mut s, mut _ => g.scroll_bars_always = true; s.panel = .Some(.Settings) }
+        tall.frame(0.0)
+        tall.frame(0.1)
+        let b = tall.state().bars.sheet
+        assert b.total <= b.view && !b.shown
+        let body = tall.settings_rect("sheet-body")
+        tall.wheel(body.x + body.w / 2.0, body.y + body.h / 2.0, 0.0, 200.0)
+        tall.frame(0.1)
+        let b = tall.state().bars.sheet
+        assert !b.shown && b.offset == 0.0
+        let .Some(id) = element(tall.scene, mdow.sheets.BODY) else { assert false; return }
+        assert tall.scene.scroll_of(id) == 0.0
+    }
+}
+
+test "a settings window of its own has the sheet body bar" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = settings_rig(false, 560.0, 680.0, .Scale1x, [])?
+        defer r.close()
+        r.update { mut _, mut s, mut _ => s.panel = .Some(.Settings) }
+        r.frame(0.0)
+        r.frame(0.1)
+        r.frame(0.1)
+        let body = r.settings_rect("sheet-body")
+        let b = r.state().bars.sheet
+        assert b.total > b.view && !b.shown
+        r.wheel(body.x + body.w / 2.0, body.y + body.h / 2.0, 0.0, 180.0)
+        r.frame(0.05)
+        let b = r.state().bars.sheet
+        assert b.shown && b.offset > 0.0
+        let .Some(id) = element(r.scene, mdow.sheets.BODY) else { assert false; return }
+        assert std.f32.abs(b.offset - r.scene.scroll_of(id)) < 0.5
+        assert r.presented("sheet-body-frame/bar/visual/track/thumb").is_some()
+    }
+}

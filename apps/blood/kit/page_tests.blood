@@ -7,7 +7,7 @@ struct Block { name: u32, cells: Vec<str>, above: f32 = 0.0, link: str = "", wid
 
 struct Side { list: kit.Rows = kit.Rows {}, blocks: Vec<Block> = [], names: Vec<u32> = [], version: u64 = 1 }
 
-struct App { sides: Vec<Side> = [], sel: kit.Selection = kit.Selection {}, followed: str = "", menu: Option<(u64, u32)> = .None, drawn: u64 = 0, rows_msgs: u64 = 0, keep_wheel: bool = false }
+struct App { sides: Vec<Side> = [], sel: kit.Selection = kit.Selection {}, followed: str = "", menu: Option<(u64, u32)> = .None, drawn: u64 = 0, rows_msgs: u64 = 0, keep_wheel: bool = false, always_bar: bool = false, jumps_bar: bool = false }
 
 enum Msg { Page(u64, kit.PageAct) }
 
@@ -82,7 +82,7 @@ fn draw(a: App, mut v: ui.View<Msg>) {
 
 fn one(a: App, k: u64, mut v: ui.View<Msg>) {
     let s: view Side = a.sides[k]
-    kit.rows(mut v, "page", s.list, a.sel, s.names, kit.RowsLook { pane: k, version: s.version, keep_wheel: a.keep_wheel, ink: INK }, { _ => 30.0 },
+    kit.rows(mut v, "page", s.list, a.sel, s.names, kit.RowsLook { pane: k, version: s.version, keep_wheel: a.keep_wheel, bar_always: a.always_bar, bar_jumps: a.jumps_bar, ink: INK }, { _ => 30.0 },
         { i => pieces(s.blocks[i]) }, { move act => Msg.Page(k, move act) }, { mut v, mut pen, l, i => draw_block(mut v, mut pen, l, s.blocks[i]) })
 }
 
@@ -585,6 +585,11 @@ test "a link opens on a click, once, and not after a drag" {
     assert r.a.followed == "guide.md;"
     r.send(.Move { x: 90.0, y: 10.0 })
     assert r.a.sides[0].list.cursor() == ui.PointerCursor.Text
+    // Beside its words too, where a drag starts a selection.
+    r.send(.Move { x: 190.0, y: 10.0 })
+    assert r.a.sides[0].list.cursor() == ui.PointerCursor.Text
+    r.send(.Move { x: 300.0, y: 10.0 })
+    assert r.a.sides[0].list.cursor() == ui.PointerCursor.Default
 }
 
 test "wide code scrolls sideways under its words" {
@@ -623,6 +628,8 @@ test "the bar shows while the page is scrolled or the pointer is on it, and goes
 test "the thumb takes the page with it" {
     let r = rig([numbered(100)], 600.0)
     r.send(.Move { x: 394.0, y: 10.0 })
+    // A hover-revealed overlay takes presses once its fade-in dwell is over.
+    let _ = r.frame(150)
     r.send(.Down { x: 394.0, y: 10.0 })
     r.send(.Move { x: 394.0, y: 700.0 })
     r.send(.Up { x: 394.0, y: 700.0 })
@@ -722,4 +729,18 @@ test "a sideways wheel tells only when its part can move, by notches too" {
     l.across[0].x = 40.0
     assert l.across_moves(3u32, 0u32, -30.0) && !l.across_moves(3u32, 0u32, 30.0)
     assert !l.across_moves(4u32, 0u32, 30.0)
+}
+
+test "a drag over words goes on over the bar's edge, and doesn't follow the link it began on" {
+    let r = rig([numbered(60)], 300.0)
+    r.a.sides[0].blocks[0].link = "guide.md"
+    r.a.sides[0].version += 1
+    let _ = r.settle()
+    r.send(.Move { x: 5.0, y: 10.0 })
+    r.send(.Down { x: 5.0, y: 10.0 })
+    r.send(.Move { x: 390.0, y: 70.0 })
+    r.send(.Up { x: 390.0, y: 70.0 })
+    let _ = r.settle()
+    assert r.a.sel.text().contains("Paragraph 1.")
+    assert r.a.followed == ""
 }

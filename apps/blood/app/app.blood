@@ -214,6 +214,11 @@ pub struct Shared {
     /// The system's own light or dark, whatever the windows are drawn in.
     pub system_dark: bool = false
     pub reduced_motion: bool = false
+    /// The system says scroll bars stay shown, and a click on the track jumps there.
+    pub scroll_bars_always: bool = false
+    pub scroll_jumps: bool = false
+    /// The desktop's own portal answered for the scroll bars, over any fallback.
+    bars_known: bool = false
     /// The next Settings window opens at its Notion section.
     pub notion_wanted: bool = false
     /// Nothing outside this process: a capture, a script or a test.
@@ -259,6 +264,17 @@ pub struct Faces {
 @derive(Copy)
 pub struct Controls { pub start: f32 = 0.0, pub end: f32 = 0.0 }
 
+/// The scroll bars of the plain scrolling areas, one for each.
+pub struct Bars {
+    pub sheet: kit.Bar = kit.Bar {}
+    pub quick_open: kit.Bar = kit.Bar {}
+    pub themes: kit.Bar = kit.Bar {}
+    pub outline: kit.Bar = kit.Bar {}
+    pub recents: kit.Bar = kit.Bar {}
+    pub files: kit.Bar = kit.Bar {}
+    pub search: kit.Bar = kit.Bar {}
+}
+
 pub struct App {
     /// This window's id in `windows`.
     pub key: u64
@@ -287,6 +303,7 @@ pub struct App {
     dressed: bool = false
     pub media: media.Media = media.Media.new()
     pub files_filter: kit.TextEdit = kit.TextEdit.new("")
+    pub bars: Bars = Bars {}
     pub sidebar: mdow.sidebar.State = mdow.sidebar.State.new()
     pub folder_search: data.search.FolderSearch = data.search.FolderSearch.new()
     pub search_query: kit.TextEdit = kit.TextEdit.new("")
@@ -609,6 +626,7 @@ pub fn App.poll(mut s: App, mut g: Shared, now: f64, mut tx: Tx) -> bool needs {
     let front = s.front()
     for p in mut s.tabs[front].panes { if rest_bar(mut p.list, now, mut tx) { changed = true } }
     if mdow.companion_view.rest_bars(mut s, now, mut tx) { changed = true }
+    if mdow.pages.poll_bars(g, mut s, now, mut tx) { changed = true }
     if s.picture_zoom.gliding() && s.picture_zoom.poll(nanoseconds(tx.now)) { changed = true }
     changed
 }
@@ -999,6 +1017,7 @@ pub fn App.reset(mut s: App) {
     s.quick_open = .None
     s.sheet = .None
     s.themes = .None
+    s.bars = Bars {}
     s.zoomed = .None
     s.popup = .None
     s.web.reveal = .None

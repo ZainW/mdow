@@ -1,8 +1,10 @@
 # name | document or folder, relative to parity/docs | flags
+outline-bars|../more/outline.md|--script bar-outline
 reader|README.md|
 reader-narrow|README.md|--size 640x800
 welcome||
 dark-memo|notes/memo.md|
+quick-open-bars|README.md|--scene quick-open --script bar-quick-open
 quick-open|README.md|--scene quick-open
 notion|README.md|--scene notion
 notion-open|README.md|--scene notion-open
@@ -15,13 +17,17 @@ notion-ntn|README.md|--scene notion-ntn
 notion-login|README.md|--scene notion-login
 notion-expired|README.md|--scene notion-expired
 notion-connected|README.md|--scene notion-connected
+settings-bars|README.md|--scene settings --script bar-settings
 settings|README.md|--scene settings
+themes-bars|README.md|--scene themes --script bar-themes
 themes|README.md|--scene themes
 themes-light|README.md|--scene themes-light
 themes-dark|README.md|--scene themes-dark
 shortcuts|README.md|--scene shortcuts
+files-bars|notes/lasagne.md|--scene files --size 1180x330 --script bar-files
 files|README.md|--scene files
 recents|README.md|--scene recents
+search-bars|README.md|--scene search --script bar-search
 search|README.md|--scene search
 no-sidebar|README.md|--scene no-sidebar
 split|README.md|--scene split

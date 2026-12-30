@@ -58,7 +58,9 @@ def script(name, folder):
         path.write_text(json.dumps([dict(t=0.3, type="type", text=words, every=0.02), dict(t=1.5, type="key", name="Enter")]))
         return path, 4
     path = HERE / f"parity/scripts/{name}.json"
-    return path, max(e.get("t", 0) for e in json.loads(path.read_text())) + 2
+    events = json.loads(path.read_text())
+    # A bar scroll is captured while its 750 ms hold still holds it at full opacity.
+    return path, max(e.get("t", 0) for e in events) + (0.35 if name.startswith("bar-") else 2)
 
 
 def draw(binary, scene, theme, scale, png, tree, size=None, more=()):

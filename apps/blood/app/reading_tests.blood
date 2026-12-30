@@ -697,3 +697,49 @@ test "the_copy_shortcut_copies_what_is_selected" {
         assert r.asked.any({ e => e is .Copy(t) && t == "Readme\nUse the thing." })
     }
 }
+
+
+
+test "the document bar takes always-shown and jump-to-click from the system" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let filler = ""
+        for i in 0..120 { filler.push("Paragraph $i.\n\n") }
+        let r = reading_rig(dir, "long.md", "# Long\n\n$filler")?
+        defer r.close()
+        let pane = r.state().here().id
+        let thumb = "scroll-$pane/bar/visual/track/thumb"
+        assert !r.state().here().list.bar.shown && r.presented(thumb).is_some()
+        r.update { mut g, mut _, mut _ => g.scroll_bars_always = true }
+        for _ in 0..20 { r.frame(TURN) }
+        assert r.state().here().list.bar.shown
+        let body = r.state().here().list.view_height()
+        let doc = r.presented("scroll-$pane") ?? ui.Rect.zero()
+        let (x, y) = (doc.x + doc.w - 7.0, doc.y + doc.h - 20.0)
+        r.pointer_move(x, y)
+        r.pointer_down(x, y)
+        r.pointer_up(x, y)
+        r.frame(TURN)
+        let paged = r.scrolled()
+        assert paged > 500.0
+        // Jump-to-click goes further on the same press.
+        r.desk.windows[0].tab_mut { mut t => t.panes[0].list.apply(kit.RowsAct.Top) }
+        r.update { mut g, mut _, mut _ => g.scroll_jumps = true }
+        r.frame(TURN)
+        r.frame(TURN)
+        r.pointer_move(x, y)
+        r.pointer_down(x, y)
+        r.pointer_up(x, y)
+        r.frame(TURN)
+        assert r.scrolled() > paged + 400.0
+        // Back to when-scrolling, it fades after its hold once the pointer leaves.
+        r.update { mut g, mut _, mut _ => g.scroll_bars_always = false; g.scroll_jumps = false }
+        r.pointer_move(100.0, 100.0)
+        r.frame(TURN)
+        r.frame(1.0)
+        r.frame(0.5)
+        assert !r.state().here().list.bar.shown
+        assert body > 100.0
+    }
+}

@@ -201,6 +201,8 @@ pub enum Errand {
     AskFolder(u64)
     /// Whether the desktop is dark by its own settings, where the portal doesn't say.
     AskDark
+    /// Whether the desktop says scroll bars stay shown, where the portal doesn't say.
+    AskBars
 }
 
 pub enum Reply {
@@ -217,6 +219,8 @@ pub enum Reply {
     LooksDark(bool)
     /// The desktop asks for less motion, or no longer.
     Still(bool)
+    /// Whether scroll bars stay shown, and whether the portal answered.
+    Bars { always: bool, portal: bool }
     /// Where the accessibility bus is, once someone listens there, or that nobody does any longer.
     Ears(Option<str>)
     /// What the one who listens wants.
@@ -262,8 +266,10 @@ fn worker(jobs: std.sync.Channel<Errand>, replies: std.sync.Channel<Reply>, host
     loop {
         let errand = jobs.recv() catch { std.sync.ChannelClosed {} => return }
         let dark: Option<bool> = if errand is .AskDark { provide { Interface } { desktop.read_color_scheme_fallback() } } else { .None }
+        let bars: Option<bool> = if errand is .AskBars { provide { Interface } { desktop.read_overlay_scrolling_fallback() } } else { .None }
         let said = answer(move errand)
         if dark is .Some(on) { said.push(.LooksDark(on)) }
+        if bars is .Some(always) { said.push(.Bars { always, portal: false }) }
         for reply in move said { if replies.send(move reply).is_err() { return } }
         let _ = Wake.post(host, NEWS, 0, 0, 0)
     }
@@ -298,6 +304,7 @@ fn follow(over: std.sync.Channel<bool>, bells: std.sync.Channel<std.sys.Waker>, 
         match move e {
             .Dark(on) => if theme { let _ = replies.send(.Dark(on)) }
             .Reduced(on) => { let _ = replies.send(.Still(on)) }
+            .ScrollBars(always) => { let _ = replies.send(.Bars { always, portal: true }) }
             .Heard(at) => { let _ = replies.send(.Ears(move at)) }
             _ => {}
         }
@@ -330,6 +337,7 @@ fn Shared.suit(mut g: Shared, said: Option<desktop.Look>) -> bool {
     let .Some(l) = said else { return false }
     g.system_dark = l.dark() ?? false
     g.reduced_motion = l.reduced() ?? false
+    if l.scroll_bars_always() is .Some(always) { g.scroll_bars_always = always; g.bars_known = true }
     l.dark().is_some()
 }
 
@@ -347,7 +355,7 @@ fn answer(move e: Errand) -> Vec<Reply> needs { Work, data.platform.Desktop } {
         .Launch(id, l) => if data.platform.Desktop.launch(l) is .Err(why) { out.push(.Say(id, move why)) }
         .AskFile(id) => out.push(.Picked(id, data.platform.Desktop.pick_files()))
         .AskFolder(id) => out.push(.Picked(id, data.platform.Desktop.pick_folder()))
-        .AskDark => {}
+        .AskDark | .AskBars => {}
     }
     out
 }
@@ -365,6 +373,8 @@ priv fn hear(mut d: Desk, replies: std.sync.Channel<Reply>) -> bool needs { std.
             .Dark(on) => { d.shared.system_dark = on; d.told = true }
             .LooksDark(on) => if !d.told { d.shared.system_dark = on }
             .Still(on) => d.shared.reduced_motion = on
+            .Bars { always, portal } => if portal { d.shared.scroll_bars_always = always; d.shared.bars_known = true }
+                else if !d.shared.bars_known { d.shared.scroll_bars_always = always }
             .Ears(.Some(at)) => d.speech.ears(.Some(move at))
             .Ears(.None) => d.speech.ears(.None)
             .Spoken(n) => d.speech.take(move n)
@@ -376,6 +386,8 @@ priv fn hear(mut d: Desk, replies: std.sync.Channel<Reply>) -> bool needs { std.
 /// How long after a worker's last answer the memory its work took goes back to the system. A picture
 /// or a page of formulas takes far more to make than to keep, and isn't let go of until it's shown.
 priv const QUIET_NS: u64 = 400_000_000
+/// How long the desktop's portal has to say how scroll bars are.
+priv const PORTAL_NS: u64 = 1_000_000_000
 
 priv fn no_fonts() -> u8 needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("Couldn’t load Mdow’s fonts.")
@@ -400,6 +412,9 @@ priv fn drive(mut d: Desk, mut r: ui.app.Runner<u64, Event>, jobs: std.sync.Chan
               replies: std.sync.Channel<Reply>, looks: std.sync.Channel<Option<desktop.Look>>
               spoken: std.sync.Channel<mdow.speak.Order>, gongs: std.sync.Channel<std.sys.Waker>, mut script: Script, signals: std.sys.SignalWatcher, speaking: bool) -> Option<u8>
     needs { std.sys.Signals, ui.WindowHost, mdow.mac.Host, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Net, std.sys.Unix, std.sys.Poll, Wake } {
+    // Its own settings are slow to load, so they're asked once the portal has had time to answer.
+    let bars_at: u64 = 0
+    let bars_asked = false
     loop {
         r.sample_clock()
         let now = r.now_ns()
@@ -448,6 +463,11 @@ priv fn drive(mut d: Desk, mut r: ui.app.Runner<u64, Event>, jobs: std.sync.Chan
         }
         perform(mut d, mut r, jobs)
         if d.trim_at is .Some(at) { d.wake = .Some(std.num.min(d.wake ?? at, at)) }
+        if std.os.target() is .Linux && !bars_asked {
+            if bars_at == 0 { bars_at = now + PORTAL_NS }
+            if now < bars_at { d.wake = .Some(std.num.min(d.wake ?? bars_at, bars_at)) }
+            else { bars_asked = true; if !d.shared.bars_known { send(jobs, .AskBars) } }
+        }
         if script.next < script.steps.len() { d.wake = .Some(std.num.min(d.wake ?? script.at, script.at)) }
         if d.quitting { return .Some(left(d)) }
         if !turn(mut r, mut d, looks) {
