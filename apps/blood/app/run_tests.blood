@@ -1,0 +1,49 @@
+/// The workers `mdow.run` starts, without its window.
+namespace mdow
+
+/// Web pictures wait until `open` closes. Everything else is done at once.
+priv layer SilentWeb(open: std.sync.Channel<bool>): Work {
+    fn run(move job: Job, mut out: Vec<Landed>) {
+        if move job is .Media(id, j) {
+            if j is .Remote { .. } { let _ = try open.recv() }
+            let key = match move j { .File { key, .. } => key, .Remote { key, .. } => key, .Math { key, .. } => key }
+            out.push(.Media(id, .Failed(key, "")))
+        }
+    }
+}
+
+priv layer Nowhere: data.platform.Desktop {
+    fn open_url(_url: str, _token: str) -> bool { false }
+    fn reveal(_path: str) -> bool { false }
+    fn launch(_l: data.platform.Launch) -> Result<(), str> { .Ok(()) }
+    fn pick_files() -> Vec<str> { [] }
+    fn pick_folder() -> Vec<str> { [] }
+}
+
+test "pictures whose servers never answer leave the workers for what's on disk free" {
+    let jobs = std.sync.Channel.unbounded<Errand>()
+    let far = std.sync.Channel.unbounded<Errand>()
+    let replies = std.sync.Channel.unbounded<Reply>()
+    let open = std.sync.Channel.unbounded<bool>()
+    let first: Option<str> = .None
+    provide { std.sys.Host, std.tasks.PoolTasks } { provide { std.sys.Env.Snapshot, SilentWeb(open), Nowhere, Wake } {
+        scope(max_concurrency = 32) {
+            let working: Vec<std.tasks.Task<(), std.tasks.NoError>> = []
+            for _ in 0..4 { working.push(fork { worker(jobs, replies, 0) }) }
+            for _ in 0..media.REMOTE_THREADS { working.push(fork { worker(far, replies, 0) }) }
+            // More of them than there are workers of both kinds.
+            for i in 0..50 { assign(.Media(1, .Remote { key: "web$i", url: "http://silent/$i.png" }), jobs, far) }
+            assign(.Media(1, .File { key: "disk", path: "/a.png" }), jobs, far)
+            if replies.recv_timeout(10_000_000_000) is .Ok(.Landed(.Media(_, .Failed(key, _)))) { first = .Some(key) }
+            open.close()
+            jobs.close()
+            far.close()
+            for t in move working { t.join_ok() }
+        }
+    } }
+    assert first == .Some("disk")
+    jobs.release()
+    far.release()
+    replies.release()
+    open.release()
+}

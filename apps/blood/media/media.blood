@@ -16,7 +16,7 @@ priv const MAX_IMAGE_BYTES: u64 = 32 * 1024 * 1024
 /// leave it loading.
 priv const FETCH_TIMEOUT: u64 = 30_000
 /// Workers fetching remote files at once.
-pub const REMOTE_THREADS: u64 = 4
+pub const REMOTE_THREADS: u64 = 12
 
 pub enum Asset {
     Pending

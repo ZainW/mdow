@@ -346,6 +346,12 @@ fn Shared.suit(mut g: Shared, said: Option<desktop.Look>) -> bool {
     l.dark().is_some()
 }
 
+/// Gives `job` to the workers. What waits on a server, which may take as long as it likes to answer,
+/// goes to workers of its own, so it never holds up what's on disk.
+fn assign(move job: Job, jobs: std.sync.Channel<Errand>, far: std.sync.Channel<Errand>) {
+    if job is .Media(_, .Remote { .. }) | .Notion(_) { send(far, .Job(move job)) } else { send(jobs, .Job(move job)) }
+}
+
 /// Does one errand.
 fn answer(move e: Errand) -> Vec<Reply> needs { Work, data.platform.Desktop } {
     let out: Vec<Reply> = []
@@ -412,7 +418,7 @@ priv struct Script { steps: Vec<mdow.actions.Step>, next: u64 = 0, at: u64 = 1_0
 
 /// One turn after another until the main window closes. None when somebody listens for the first
 /// time: it wants to be called again, with `converse` on a thread of its own.
-priv fn drive(mut d: Desk, mut r: ui.app.Runner<u64, Event>, jobs: std.sync.Channel<Errand>
+priv fn drive(mut d: Desk, mut r: ui.app.Runner<u64, Event>, jobs: std.sync.Channel<Errand>, far: std.sync.Channel<Errand>
               orders: std.sync.Channel<companion.service.Order>
               replies: std.sync.Channel<Reply>, looks: std.sync.Channel<Option<desktop.Look>>
               spoken: std.sync.Channel<mdow.speak.Order>, gongs: std.sync.Channel<std.sys.Waker>, mut script: Script, signals: std.sys.SignalWatcher, speaking: bool) -> Option<u8>
@@ -463,7 +469,7 @@ priv fn drive(mut d: Desk, mut r: ui.app.Runner<u64, Event>, jobs: std.sync.Chan
         for j in move asked {
             match move j {
                 .Companion(window, job) => { let _ = orders.send(companion.service.Order { window, job: move job }) }
-                other => send(jobs, .Job(move other))
+                other => assign(move other, jobs, far)
             }
         }
         perform(mut d, mut r, jobs)
@@ -549,6 +555,8 @@ fn run(move g: Shared, move perf: mdow.perf.Perf, opt: Options, fonts: Fonts, mo
     if !opened || !r.is_open(mdow.windows.MAIN) { return no_window() }
     let host = r.window_handle(mdow.windows.MAIN)
     let jobs = std.sync.Channel.unbounded<Errand>()
+    // For what waits on the web: see `assign`.
+    let far = std.sync.Channel.unbounded<Errand>()
     let replies = std.sync.Channel.unbounded<Reply>()
     let orders = std.sync.Channel.unbounded<companion.service.Order>()
     let done = std.sync.Channel.unbounded<bool>()
@@ -562,11 +570,13 @@ fn run(move g: Shared, move perf: mdow.perf.Perf, opt: Options, fonts: Fonts, mo
     // A theme named on the command line stays, whatever the desktop says.
     let themed = d.themed
     if themed { d.told = true }
-    let code = scope(max_concurrency = 8) {
+    let code = scope(max_concurrency = 20) {
         let a = fork { worker(jobs, replies, host); let _ = done.send(true) }
         let b = fork { worker(jobs, replies, host); let _ = done.send(true) }
         let c = fork { worker(jobs, replies, host); let _ = done.send(true) }
         let e = fork { worker(jobs, replies, host); let _ = done.send(true) }
+        let fetchers: Vec<std.tasks.Task<(), std.tasks.NoError>> = []
+        for _ in 0..media.REMOTE_THREADS { fetchers.push(fork { worker(far, replies, host); let _ = done.send(true) }) }
         let service = fork { attend(orders, replies, pages, host) }
         let outside = fork { follow(over, bells, !themed, replies, host) }
         let at_door = fork { if gate is .Some(g) { stand(g, replies, host) } }
@@ -574,7 +584,7 @@ fn run(move g: Shared, move perf: mdow.perf.Perf, opt: Options, fonts: Fonts, mo
         let speaker: Vec<std.tasks.Task<(), std.tasks.NoError>> = []
         let status: Option<u8> = .None
         while status.is_none() {
-            status = drive(mut d, mut r, jobs, orders, replies, looks, spoken, gongs, mut script, signals, !speaker.is_empty())
+            status = drive(mut d, mut r, jobs, far, orders, replies, looks, spoken, gongs, mut script, signals, !speaker.is_empty())
             if status.is_none() {
                 speaker.push(fork { converse(spoken, gongs, replies, host) })
                 d.speech.post(spoken, gongs)
@@ -583,6 +593,7 @@ fn run(move g: Shared, move perf: mdow.perf.Perf, opt: Options, fonts: Fonts, mo
         let status = status ?? 0
         d.stop()
         jobs.close()
+        far.close()
         orders.close()
         // Everything is saved, so the next launch may take the name: no need to wait for the agents.
         if door is .Some(o) { o.ring() }
@@ -599,11 +610,12 @@ fn run(move g: Shared, move perf: mdow.perf.Perf, opt: Options, fonts: Fonts, mo
         // The agents end first. A worker still waiting on the network is left behind, as Rune's
         // `fast_exit` leaves it: whatever it would bring, there's no loop to save it.
         service.join_ok()
-        if !finished(done, 4) { std.os.exit(status) }
+        if !finished(done, 4 + media.REMOTE_THREADS) { std.os.exit(status) }
         a.join_ok()
         b.join_ok()
         c.join_ok()
         e.join_ok()
+        for t in move fetchers { t.join_ok() }
         status
     }
     over.release()
@@ -611,6 +623,7 @@ fn run(move g: Shared, move perf: mdow.perf.Perf, opt: Options, fonts: Fonts, mo
     spoken.release()
     bells.close_drain { move b => b.release() }
     jobs.release()
+    far.release()
     orders.release()
     replies.release()
     done.release()

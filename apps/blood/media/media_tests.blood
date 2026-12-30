@@ -58,7 +58,7 @@ priv fn worker(jobs: [Job]) -> Vec<Landed> needs { Works } {
     out
 }
 
-// `Media` starts no threads here: the app hands its jobs to four workers, which this test stands
+// `Media` starts no threads here: the app hands its jobs to a few workers, which this test stands
 // in for. And a formula is `Ready` only once a window has its picture, which a test has none of,
 // so the five hundred are counted where they wait for one.
 test "thousands_of_requests_share_a_few_threads_and_all_land" {
@@ -73,7 +73,7 @@ test "thousands_of_requests_share_a_few_threads_and_all_land" {
         let began = std.sys.Clock.now()
         while !m.jobs.is_empty() {
             assert std.sys.Clock.now() - began < 60_000_000_000
-            let shares: Vec<Vec<Job>> = [[], [], [], []]
+            let shares: Vec<Vec<Job>> = [[] for _ in 0..REMOTE_THREADS]
             let jobs = std.mem.take(mut m.jobs)
             let n: u64 = 0
             for job in move jobs {
