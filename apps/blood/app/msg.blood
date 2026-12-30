@@ -18,6 +18,8 @@ pub enum Msg {
     NotionSettings(mdow.notion_settings.Msg)
     Companion(mdow.companion_view.Msg)
     Popup(kit.PopupAct)
+    /// The system's own menu closed, with the id of what was picked in it.
+    Chose(Option<str>)
     Tip(kit.TipAct)
     /// The window manager closed the window, or says how it is now.
     Close
@@ -72,6 +74,7 @@ fn handle(mut g: Shared, mut s: App, move m: Msg, mut tx: Tx) needs { std.sys.Fs
                 .Picked(id) => mdow.popups.picked(mut g, mut s, .Some(move id), mut tx)
             }
         }
+        .Chose(id) => mdow.popups.picked(mut g, mut s, id, mut tx)
         .Tip(act) => s.tip(move act, mut tx)
         .Close => tx.close_window()
         .Changed(info) => {

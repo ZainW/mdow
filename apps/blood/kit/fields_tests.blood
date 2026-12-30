@@ -124,3 +124,33 @@ test "a field is as square as its theme" {
         assert at is .Some(i) && w.slab.v.decl.style_of(i).radius == radius
     }
 }
+
+test "a right press on a Mac's field keeps a selection it lands in, and moves the caret elsewhere" {
+    let sel = kit.Range { from: 2, to: 6 }
+    for at in [2u64, 4, 6] { assert kit.right_press(sel, at, true) is .None }
+    assert kit.right_press(sel, 1, true) is .Some(.Select { anchor: 1, caret: 1 })
+    assert kit.right_press(sel, 7, true) is .Some(.Select { anchor: 7, caret: 7 })
+    assert kit.right_press(kit.Range { from: 3, to: 3 }, 3, true) is .Some(.Select { anchor: 3, caret: 3 })
+    assert kit.right_press(sel, 7, false) is .None
+}
+
+fn both_draw(on: bool, mut v: ui.View<PadMsg>) {
+    let words = kit.TextEdit.new("ntn_abc")
+    words.set_selection(0, 7)
+    words.focused = on
+    let token = kit.SecretInput.new("ntn_abc")
+    token.set_selection(0, 7)
+    token.focused = on
+    v.col("root", ui.Box { pad: ui.Insets.all(10.0) }) { mut v =>
+        kit.text_edit_with(mut v, pal(true), "words", kit.Field { label: "Words" }, words, { move a => PadMsg.Edit(move a) }) { mut _ => }
+        kit.secret_input(mut v, pal(true), "token", kit.Field { label: "Token" }, token) { move a => PadMsg.Edit(move a) }
+    }
+}
+
+test "what's selected in a field can be copied, but for a token" {
+    let w = ui.Scene.open<PadMsg>(64, 400.0, 300.0)
+    let _ = w.step_with(true, mut ui.FakeShell {}, ui.OutlineText {}, both_draw)
+    let selects: Vec<bool> = []
+    for m in w.slab.v.decl.marks { if m.edit_rect.is_some() { selects.push(m.edit_selects) } }
+    assert selects == [true, false]
+}

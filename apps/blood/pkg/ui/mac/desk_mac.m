@@ -74,10 +74,13 @@ static bool system_dark(void) {
 - (void)themeChanged:(NSNotification *)n;
 - (void)displayChanged:(NSNotification *)n;
 - (void)picked:(NSMenuItem *)item;
+- (void)chose:(NSMenuItem *)item;
 - (void)quitAsked:(NSAppleEventDescriptor *)event reply:(NSAppleEventDescriptor *)reply;
 @end
 
 static MdowDesk *g_desk;
+// The id of the item picked in the pop-up menu that's open.
+static NSString *g_chosen;
 
 @implementation MdowDesk
 - (void)themeChanged:(NSNotification *)n {
@@ -91,6 +94,7 @@ static MdowDesk *g_desk;
 - (void)picked:(NSMenuItem *)item {
     if ([item.representedObject isKindOfClass:NSString.class]) ui_mac_happened('m', @[item.representedObject]);
 }
+- (void)chose:(NSMenuItem *)item { g_chosen = item.representedObject; }
 // The Dock's Quit, a log out, a restart. Answering normally says the app is on its way, where
 // refusing to terminate, as -applicationShouldTerminate: would have to, calls the log out off.
 - (void)quitAsked:(NSAppleEventDescriptor *)event reply:(NSAppleEventDescriptor *)reply {
@@ -246,6 +250,154 @@ void blood_mac_menu(const uint8_t *items, uint64_t len) {
     }
 }
 
+// MARK: Pop-up menus and tooltips
+
+static NSRect in_view(NSView *view, float x, float y, float w, float h) {
+    double scale = view.bounds.size.width > 0.0 ? ui_shell_scale_of((__bridge void *)view) : 1.0;
+    return NSMakeRect(x * scale, y * scale, w * scale, h * scale);
+}
+
+// The menu to open once the app has drawn: over which of its items, at a point of the view's or from
+// a rect of it, and whose. A field's own menu is for no window's handler: its items are the Edit menu's.
+static struct {
+    NSMenu *menu;
+    NSMenuItem *over;
+    NSRect from;
+    uint64_t host, window;
+    bool field;
+} g_popup;
+
+// Where a menu that hung from a control was closed, and when: the press that closes it comes to the view
+// as well, and would open it again.
+static struct { __weak NSView *view; NSRect at; NSTimeInterval when; } g_closed;
+
+// The field under the pointer, and where: none, one without the keyboard, with it, or with words selected
+// that may be copied.
+static struct { uint64_t host, how; NSRect at; } g_field;
+
+// A menu opens a frame or two after it's asked for: under it the window only goes on with what's moving,
+// so the app draws first what the press did.
+static const double MENU_WAITS = 0.03;
+
+bool ui_mac_menu_coming(void) { return g_popup.menu != nil; }
+
+static void set_symbol(NSMenuItem *item, NSString *name) {
+    if (name.length == 0) return;
+    item.image = [NSImage imageWithSystemSymbolName:name accessibilityDescription:nil];
+    // macOS 27 hides the pictures of a menu's items unless they ask to be seen.
+    if ([item respondsToSelector:NSSelectorFromString(@"setPreferredImageVisibility:")]) [item setValue:@1 forKey:@"preferredImageVisibility"];
+}
+
+// Opens a menu from its items in order: records with a newline after each, and in a record the title of
+// the menu it's in (empty for the first), the id (empty for a separator), the title, the symbol, and "1"
+// for ticked and for greyed out, a NUL between them. It hangs from the rect, or lies over it by its
+// ticked item where `over` says so. What was picked comes back as 'c'.
+void blood_mac_popup(uint64_t host, uint64_t window, const uint8_t *items, uint64_t len, float x, float y, float w, float h, uint64_t over) {
+    if (!g_started) return;
+    @autoreleasepool {
+        NSView *view = (__bridge NSView *)ui_shell_view(host);
+        if (!view) { ui_mac_happened('c', @[number(window)]); return; }
+        NSMenu *menu = [[NSMenu alloc] init];
+        menu.autoenablesItems = NO;
+        g_popup.over = nil;
+        for (NSString *record in [ui_mac_str(items, len) componentsSeparatedByString:@"\n"]) {
+            NSArray<NSString *> *f = [record componentsSeparatedByString:@"\0"];
+            if (f.count != 6) continue;
+            NSMenu *in = f[0].length > 0 ? under(menu, f[0]) : menu;
+            if (f[1].length == 0) { [in addItem:NSMenuItem.separatorItem]; continue; }
+            NSMenuItem *item = add(in, f[2], @selector(chose:), @"");
+            item.target = g_desk;
+            item.representedObject = f[1];
+            item.state = [f[4] isEqualToString:@"1"] ? NSControlStateValueOn : NSControlStateValueOff;
+            item.enabled = ![f[5] isEqualToString:@"1"];
+            set_symbol(item, f[3]);
+            if (over != 0u && item.state == NSControlStateValueOn) g_popup.over = item;
+        }
+        g_popup.menu = menu;
+        g_popup.from = in_view(view, x, y, w, h);
+        g_popup.host = host;
+        g_popup.window = window;
+        g_popup.field = false;
+        menu.minimumWidth = g_popup.from.size.width;
+        ui_shell_menu_opens(host);
+        ui_shell_menu_soon(MENU_WAITS);
+    }
+}
+
+void blood_mac_over_field(uint64_t host, uint64_t how, float x, float y, float w, float h) {
+    NSView *view = (__bridge NSView *)ui_shell_view(host);
+    g_field.host = host;
+    g_field.how = view ? how : 0u;
+    g_field.at = view ? in_view(view, x, y, w, h) : NSZeroRect;
+}
+
+void ui_mac_right_click(void *view_, uint64_t host, NSEvent *e) {
+    if (!g_started || g_field.host != host || g_field.how == 0u) return;
+    NSView *view = (__bridge NSView *)view_;
+    // The pointer may have left it since the app last drew.
+    if (!NSPointInRect([view convertPoint:e.locationInWindow fromView:nil], g_field.at)) return;
+    // One with the keyboard puts its caret there itself (`right_press` in `kit`).
+    if (g_field.how == 1u) ui_shell_click(host, e);
+    g_popup.menu = [[NSMenu alloc] init];
+    g_popup.menu.autoenablesItems = NO;
+    g_popup.over = nil;
+    g_popup.from = (NSRect){ [view convertPoint:e.locationInWindow fromView:nil], NSZeroSize };
+    g_popup.host = host;
+    g_popup.field = true;
+    // The pointer stays on the field, which says by then whether words are selected in it.
+    ui_shell_menu_soon(MENU_WAITS);
+}
+
+void ui_mac_open_menu(void) {
+    NSMenu *menu = g_popup.menu;
+    if (!menu) return;
+    g_popup.menu = nil;
+    uint64_t host = g_popup.host, window = g_popup.window;
+    bool field = g_popup.field;
+    NSRect from = g_popup.from;
+    NSMenuItem *over = g_popup.over;
+    g_popup.over = nil;
+    g_chosen = nil;
+    NSView *view = (__bridge NSView *)ui_shell_view(host);
+    if (view.window.visible) {
+        if (field) {
+            bool some = g_field.how == 3u;
+            // By way of an action of our own: AppKit gives an item with one of these a picture.
+            for (NSString *what in @[@"Cut", @"Copy", @"Paste"]) {
+                NSMenuItem *item = add(menu, what, @selector(chose:), @"");
+                item.target = g_desk;
+                item.representedObject = [what.lowercaseString stringByAppendingString:@":"];
+                item.enabled = some || [what isEqualToString:@"Paste"];
+            }
+        }
+        g_closed.view = nil;
+        NSPoint at = NSMakePoint(from.origin.x, over ? NSMinY(from) : NSMaxY(from));
+        BOOL chose = [menu popUpMenuPositioningItem:over atLocation:at inView:view];
+        if (!chose && !NSIsEmptyRect(from)) {
+            g_closed.view = view;
+            g_closed.at = from;
+            g_closed.when = NSProcessInfo.processInfo.systemUptime;
+        }
+        ui_shell_menu_closed(host);
+        if (field && g_chosen) [NSApp sendAction:NSSelectorFromString(g_chosen) to:view from:nil];
+    }
+    if (!field) ui_mac_happened('c', g_chosen ? @[number(window), g_chosen] : @[number(window)]);
+    g_chosen = nil;
+}
+
+bool ui_mac_menu_closed_by(NSEvent *e, void *view) {
+    NSView *was = g_closed.view;
+    g_closed.view = nil;
+    return was && was == (__bridge NSView *)view && e.timestamp <= g_closed.when
+        && NSPointInRect([was convertPoint:e.locationInWindow fromView:nil], g_closed.at);
+}
+
+// The tooltip of the control under the pointer, or none.
+void blood_mac_tip(uint64_t host, const uint8_t *text, uint64_t len) {
+    if (!g_started) return;
+    @autoreleasepool { ui_shell_tip(host, ui_mac_str(text, len)); }
+}
+
 // ⌘1 to ⌘9 go to the window first, which may have something of its own to pick by number.
 bool ui_mac_desk_leaves_key(NSEvent *e) {
     if (!g_started) return false;
@@ -359,11 +511,6 @@ void blood_mac_note_recent(const uint8_t *path, uint64_t len) {
 }
 
 // MARK: Share, Look Up, speech
-
-static NSRect in_view(NSView *view, float x, float y, float w, float h) {
-    double scale = view.bounds.size.width > 0.0 ? ui_shell_scale_of((__bridge void *)view) : 1.0;
-    return NSMakeRect(x * scale, y * scale, w * scale, h * scale);
-}
 
 // The Share menu for a file, or for a link where `what` has a scheme, under a rectangle of the window's.
 void blood_mac_share(uint64_t host, const uint8_t *what, uint64_t len, float x, float y, float w, float h) {

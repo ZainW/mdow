@@ -729,6 +729,16 @@ static void post_wakeup_event(void) {
 
 void ui_shell_wake(void) { post_wakeup_event(); }
 
+enum { MENU_EVENT = 1 };
+
+void ui_shell_menu_soon(double seconds) {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(seconds * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        NSEvent *e = [NSEvent otherEventWithType:NSEventTypeApplicationDefined location:NSZeroPoint modifierFlags:0
+                                       timestamp:0 windowNumber:0 context:nil subtype:MENU_EVENT data1:0 data2:0];
+        if (e) [NSApp postEvent:e atStart:NO];
+    });
+}
+
 static void sync_metal_view_layer(const MacShell *s, NSView *view) {
     if (!s || s->headless || !view) return;
     CALayer *ml = view.layer;
@@ -1441,8 +1451,13 @@ static _Thread_local bool     tl_test_ime_skip_saw_repeat = false;
 
 @interface UiMetalView : NSView <NSTextInputClient> {
     NSTrackingArea *_trackingArea;
+    NSString *_tip;
+    __weak id _tipOwner;
+    void *_tipData;
+    bool _tipping;
 }
 @property (nonatomic, assign) uint64_t shellHandle;
+- (void)showTip:(NSString *)text;
 - (void)pushNonPanelMouseDown:(NSEvent *)e button:(uint32_t)button;
 @end
 
@@ -1565,6 +1580,7 @@ static void dispatch_edit_action(NSView *view, uint64_t handle, SEL action) {
 }
 
 - (void)mouseDown:(NSEvent *)e {
+    if (ui_mac_menu_closed_by(e, (__bridge void *)self)) return;
     [self pushNonPanelMouseDown:e button:UI_BUTTON_LEFT];
     // Not passed on: where the title bar is under the view, AppKit would move the window by any press.
 }
@@ -1572,9 +1588,51 @@ static void dispatch_edit_action(NSView *view, uint64_t handle, SEL action) {
     [self pushNonPanelMouseDown:e button:UI_BUTTON_RIGHT];
     [super rightMouseDown:e];
 }
+- (void)rightMouseUp:(NSEvent *)e {
+    ui_mac_right_click((__bridge void *)self, self.shellHandle, e);
+    [super rightMouseUp:e];
+}
 - (void)otherMouseDown:(NSEvent *)e {
     if (e.buttonNumber == 2) [self pushNonPanelMouseDown:e button:UI_BUTTON_MIDDLE];
     [super otherMouseDown:e];
+}
+
+// AppKit shows a tooltip when the pointer comes into its rect. Here the pointer is on the control
+// already when its words are known, so the rect is the whole plane and its owner, AppKit's own tooltip
+// manager, is told that the pointer came or left, as WebKit does it.
+enum { TIP_RECT = 0x4D646F77 };
+- (NSTrackingRectTag)addTrackingRect:(NSRect)rect owner:(id)owner userData:(void *)data assumeInside:(BOOL)inside {
+    if (!_tipping) return [super addTrackingRect:rect owner:owner userData:data assumeInside:inside];
+    _tipOwner = owner;
+    _tipData = data;
+    return TIP_RECT;
+}
+- (void)removeTrackingRect:(NSTrackingRectTag)tag {
+    if (tag != TIP_RECT) { [super removeTrackingRect:tag]; return; }
+    _tipOwner = nil;
+    _tipData = NULL;
+}
+- (NSString *)view:(NSView *)view stringForToolTip:(NSToolTipTag)tag point:(NSPoint)point userData:(void *)data {
+    (void)view; (void)tag; (void)point; (void)data;
+    return _tip ?: @"";
+}
+- (void)tellTip:(NSEventType)what {
+    id owner = _tipOwner;
+    NSEvent *e = [NSEvent enterExitEventWithType:what location:NSZeroPoint modifierFlags:0 timestamp:0
+                                    windowNumber:self.window.windowNumber context:nil eventNumber:0
+                                  trackingNumber:TIP_RECT userData:_tipData];
+    if (what == NSEventTypeMouseEntered && [owner respondsToSelector:@selector(mouseEntered:)]) [owner mouseEntered:e];
+    if (what == NSEventTypeMouseExited && [owner respondsToSelector:@selector(mouseExited:)]) [owner mouseExited:e];
+}
+- (void)showTip:(NSString *)text {
+    if (_tip) [self tellTip:NSEventTypeMouseExited];
+    [self removeAllToolTips];
+    _tip = text.length > 0 ? [text copy] : nil;
+    if (!_tip) return;
+    _tipping = true;
+    [self addToolTipRect:NSMakeRect(-100000.0, -100000.0, 200000.0, 200000.0) owner:self userData:NULL];
+    _tipping = false;
+    [self tellTip:NSEventTypeMouseEntered];
 }
 
 - (void)updateTrackingAreas {
@@ -3582,7 +3640,7 @@ static uint64_t blood_ui_poll_impl(
                             bool sibling_drag = is_btn_drag && *owner_ptr == 2u;
                             if (!hit_checked && overlay_active) hit_v = shell_hit_view(dst, e.locationInWindow);
                             bool over_overlay = overlay_active && hit_v == dst->overlay_metal_view;
-                            if (dst->metal_view && !sibling_drag) {
+                            if (dst->metal_view && !sibling_drag && !ui_mac_menu_coming()) {
                                 dst->pointer_on_sibling = false;
                                 NSPoint pt = [dst->metal_view convertPoint:e.locationInWindow fromView:nil];
                                 inbox_push(dst, (HostEvent){
@@ -3870,6 +3928,10 @@ static uint64_t blood_ui_poll_impl(
                         tl_live_poll.in_appkit_send = false;
                     }
                 }
+            } else if (e.subtype == MENU_EVENT) {
+                tl_live_poll.in_appkit_send = true;
+                ui_mac_open_menu();
+                tl_live_poll.in_appkit_send = false;
             }
             e = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:[NSDate distantPast] inMode:NSDefaultRunLoopMode dequeue:YES];
         }
@@ -3887,6 +3949,50 @@ static uint64_t blood_ui_poll_impl(
     pthread_mutex_unlock(&s_out->mu);
     if (more_fd) flush_fd_overflow(host, s_out);
     return written;
+}
+
+static HostEvent pointer_event_at(MacShell *s, uint32_t kind, uint32_t button, NSPoint in_window) {
+    double inv_ui = (s->ui_scale > 0.0f) ? (1.0 / (double)s->ui_scale) : 1.0;
+    NSPoint pt = [s->metal_view convertPoint:in_window fromView:nil];
+    return (HostEvent){
+        .kind = kind, .mods = button << UI_BUTTON_SHIFT,
+        .a = (int32_t)lround(pt.x * inv_ui * 16.0), .b = (int32_t)lround(pt.y * inv_ui * 16.0), .t_ns = shell_now_ns(s),
+    };
+}
+
+// Lets go of the buttons a menu has the release of, at `at`.
+static void release_buttons(MacShell *s, NSPoint at) {
+    if (s->left_drag_owner == 1u) inbox_push(s, pointer_event_at(s, 5u, UI_BUTTON_LEFT, at));
+    if (s->right_drag_owner == 1u) inbox_push(s, pointer_event_at(s, 5u, UI_BUTTON_RIGHT, at));
+    s->left_drag_owner = s->right_drag_owner = 0u;
+    s->left_press = nil;
+}
+
+void ui_shell_menu_opens(uint64_t host) {
+    BORROW_SHELL(s, host);
+    if (!s || !s->metal_view) return;
+    release_buttons(s, NSMakePoint(-1.0, -1.0));
+    inbox_push(s, (HostEvent){ .kind = 3u, .a = -16, .b = -16, .t_ns = shell_now_ns(s) });
+}
+
+void ui_shell_menu_closed(uint64_t host) {
+    BORROW_SHELL(s, host);
+    if (!s || !s->window || !s->metal_view) return;
+    NSPoint at = s->window.mouseLocationOutsideOfEventStream;
+    release_buttons(s, at);
+    if (NSPointInRect([s->metal_view convertPoint:at fromView:nil], s->metal_view.bounds)) inbox_push(s, pointer_event_at(s, 3u, 0u, at));
+}
+
+void ui_shell_click(uint64_t host, NSEvent *at) {
+    BORROW_SHELL(s, host);
+    if (!s || !s->metal_view) return;
+    inbox_push(s, pointer_event_at(s, 4u, UI_BUTTON_LEFT, at.locationInWindow));
+    inbox_push(s, pointer_event_at(s, 5u, UI_BUTTON_LEFT, at.locationInWindow));
+}
+
+void ui_shell_tip(uint64_t host, NSString *text) {
+    NSView *view = (__bridge NSView *)ui_shell_view(host);
+    if ([view isKindOfClass:UiMetalView.class]) [(UiMetalView *)view showTip:text];
 }
 
 uint64_t blood_ui_poll(uint64_t host, uint64_t wait_ms, HostEvent *ev_buf, uint64_t ev_cap) {

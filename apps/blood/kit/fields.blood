@@ -398,7 +398,7 @@ pub fn editor<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, e: kit.TextEdit, l
     let st = v.style(ui.Style { hover_bg: .None, pressed_bg: .None, pressed_border: .None, ..shell })
     v.row(key, ui.Box { w: .Fixed(look.width), h: .Fixed(view_h + pad * 2.0), style: st }) { mut v =>
         let y = pad - scroll
-        v.edit_cursor(ui.Rect.new(pad + cx, y + cline.to_f32() * lh + 1.0, 1.5, lh - 2.0))
+        v.edit_cursor(ui.Rect.new(pad + cx, y + cline.to_f32() * lh + 1.0, 1.5, lh - 2.0), !sel.is_empty())
         if shown.is_empty() {
             let _ = v.paint_text(look.placeholder, ui.PaintText { at: ui.Rect.new(pad, pad + drop_of(mut v, ty), inner, lh), on_pixel: true, color: p.tertiary, font: ty.font() })
         } else {
@@ -421,7 +421,7 @@ pub fn editor<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, e: kit.TextEdit, l
             .Composing { text, caret: _ } => .Some(.Compose { text: move text })
             .Focus => .Some(.Focus { on: true })
             .Blur => .Some(.Focus { on: false })
-            .Down { button, clicks } => if button is .Left && !composing { .Some(.Press { at: hit, clicks, extend: ev.mods.shift }) } else { .None }
+            .Down { button, clicks } => if button is .Left && !composing { .Some(.Press { at: hit, clicks, extend: ev.mods.shift }) } else if button is .Right && !composing { right_press(sel, hit) } else { .None }
             .Move => if e.pressed && !composing { .Some(.Drag { at: hit }) } else { .None }
             .Up { button: _ } => .Some(.Release)
             .Cancel => .Some(.Release)
