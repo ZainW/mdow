@@ -13,6 +13,9 @@ pub shareable extern service Host {
     /// than `out` stays where it is.
     fn next(mut out: [u8]) -> u64 = "blood_mac_next"
     fn menu(items: [u8]) = "blood_mac_menu"
+    fn popup(host: u64, window: u64, items: [u8], x: f32, y: f32, w: f32, h: f32, over: u64) = "blood_mac_popup"
+    fn over_field(host: u64, how: u64, x: f32, y: f32, w: f32, h: f32) = "blood_mac_over_field"
+    fn tip(host: u64, text: [u8]) = "blood_mac_tip"
     fn pick(host: u64, window: u64, title: [u8], extensions: [u8]) = "blood_mac_pick"
     fn save(host: u64, window: u64, title: [u8], folder: [u8], name: [u8]) = "blood_mac_save"
     fn keeps_windows() -> u64 = "blood_mac_keeps_windows"
@@ -51,6 +54,30 @@ pub enum Ask {
     /// A file, or a link, and what the menu hangs from.
     Share(str, ui.Rect)
     LookUp(str, f32, f32)
+    /// Opens the window's menu.
+    Popup
+    /// The tooltip of what the pointer is on, or none.
+    Tip(str)
+    /// The pointer came to a field or left one, or what's selected in the field changed: a right press
+    /// opens a field's own menu.
+    OverField(UnderPointer)
+}
+
+@derive(Copy, Eq, Show)
+pub enum OverField {
+    Not
+    /// Without the keyboard.
+    Resting
+    Typing
+    /// With words selected.
+    Selecting
+}
+
+/// The field under the pointer, and where it is.
+@derive(Copy, Eq)
+pub struct UnderPointer {
+    pub how: OverField = .Not
+    pub at: ui.Rect = ui.Rect.zero()
 }
 
 /// What the Mac tells.
@@ -67,6 +94,8 @@ pub enum Heard {
     Listener
     /// An item of the menu bar, by its id.
     Menu(str)
+    /// A window's menu closed, with the id of what was picked in it.
+    Chose(u64, Option<str>)
     /// Files opened from Finder.
     Files(Vec<str>)
     /// What a panel for a window was left with.
@@ -95,6 +124,7 @@ pub fn heard(bytes: [u8]) -> Option<Heard> {
         'q' => .Some(.Quit)
         'v' => .Some(.Listener)
         'm' => .Some(.Menu(words[0].clone()))
+        'c' => .Some(.Chose(window, if words.len() == 2 { .Some(words[1].clone()) } else { .None }))
         'p' => .Some(.Files(move words))
         'f' | 'o' if words.len() == 2 => .Some(.Picked(window, words[1].clone()))
         's' if words.len() == 2 => .Some(.Save(window, words[1].clone()))
@@ -137,6 +167,21 @@ pub fn bar(items: [mdow.menu.Item]) -> str {
     out
 }
 
+/// A menu as [[Host]] takes it: a newline after each item, and in it the title of the menu it's in (empty
+/// for the first), the id (empty for a line), the title, the symbol, and "1" for ticked and for greyed
+/// out, with a NUL between them.
+pub fn popup_rows(items: [kit.PopupItem], under: str) -> str {
+    let out = ""
+    for i in items {
+        if !i.sub.is_empty() { out.push(popup_rows(i.sub, i.title)); continue }
+        let ticked = if i.ticked { "1" } else { "0" }
+        let greyed = if i.enabled { "0" } else { "1" }
+        let title = i.title.replace("\n", " ")
+        out.push("$under\u{0}${i.id}\u{0}$title\u{0}${i.symbol}\u{0}$ticked\u{0}$greyed\n")
+    }
+    out
+}
+
 /// What a window is called where the system keeps its place on the screen.
 fn name_of(window: u64) -> str {
     if window == mdow.windows.MAIN { "main" } else if window == mdow.windows.SETTINGS { "settings" }
@@ -152,11 +197,11 @@ fn saved_size() -> Option<(f32, f32)> needs { Host } {
     .None
 }
 
-/// Takes in what the Mac tells. Whether anything came.
-fn attend(mut d: mdow.Desk) -> bool needs { Host, std.sys.Fs } {
+/// Takes in what the Mac tells, at `now` in seconds. Whether anything came.
+fn attend(mut d: mdow.Desk, now: f64) -> bool needs { Host, std.sys.Fs } {
     let all = news()
     let any = !all.is_empty()
-    for h in move all { d.hear_mac(move h) }
+    for h in move all { d.hear_mac(move h, now) }
     any
 }
 
@@ -229,7 +274,7 @@ fn pages(g: mdow.Shared, mut s: mdow.App, w: ui.Scene<mdow.Event>, host: u64) ne
         let dark = s.dark(g) && s.prefs.darken_html
         // Nothing may lie over a page but what the window draws above everything, and a page has its
         // own idea of the keyboard and the pointer: so it steps aside for whatever takes the window.
-        let covered = s.covered() || s.popup.is_some()
+        let covered = s.covered()
         let radius = s.palette(g).radius
         for page in open {
             let id = page.pane
@@ -282,6 +327,12 @@ fn perform(mut g: mdow.Shared, mut s: mdow.App, mut w: ui.Scene<mdow.Event>, hos
             .Hush => Host.hush()
             .Share(what, at) => Host.share(host, what, at.x, at.y, at.w, at.h)
             .LookUp(text, x, y) => Host.look_up(host, text, x, y)
+            .Popup => if s.popup is .Some(p) {
+                let from = p.menu.from()
+                Host.popup(host, s.key, popup_rows(p.menu.items, ""), from.x, from.y, from.w, from.h, if p.menu.covers { 1 } else { 0 })
+            }
+            .Tip(text) => Host.tip(host, text)
+            .OverField(f) => Host.over_field(host, match f.how { .Not => 0, .Resting => 1, .Typing => 2, .Selecting => 3 }, f.at.x, f.at.y, f.at.w, f.at.h)
         }
     }
 }

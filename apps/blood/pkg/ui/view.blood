@@ -2486,11 +2486,12 @@ pub fn View.on_window_key<Msg>(mut v: ui.View<Msg>, send: ui.KeyPress -> Option<
 }
 
 /// The local caret rectangle of a custom `on_input` editor. Only the focused editor enables IME.
-pub fn View.edit_cursor<Msg>(mut v: ui.View<Msg>, rect: ui.Rect) {
+/// `selects` is whether words are selected in it, for the menu a system opens over a field.
+pub fn View.edit_cursor<Msg>(mut v: ui.View<Msg>, rect: ui.Rect, selects: bool = false) {
     let .Some(node) = last_scoped_node(v) else { return }
     v.decl.custom_edit = true
     v.memo_poisoned = true
-    ui.engine.insert_mark_sorted(mut v.decl, ui.engine.Mark { node, edit_rect: .Some(rect), flags: 0u8, value_at: 0u32, value_len: 0u32 })
+    ui.engine.insert_mark_sorted(mut v.decl, ui.engine.Mark { node, edit_rect: .Some(rect), edit_selects: selects, flags: 0u8, value_at: 0u32, value_len: 0u32 })
     v.memo_edit(node.to_u64())
 }
 
@@ -3893,6 +3894,7 @@ pub struct Mark {
     pub right_click: Option<u32> = .None
     pub extra: u8 = 0u8
     edit_rect: Option<ui.Rect> = .None
+    edit_selects: bool = false
     /// `View.part` and `View.traits`.
     part: ui.Part = .Plain
     level: u8 = 0
