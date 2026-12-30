@@ -551,6 +551,29 @@ test "the way back from a footnote is a link, underlined under the pointer" {
     }
 }
 
+/// `Rig.open` makes room for 2,048 rows, as the app does. These need more for the part that's on screen.
+test "a page with more on it than the window first had room for is drawn whole" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let notes = "Words"
+        for n in 0..300 { notes.push("[^$n] ") }
+        for n in 0..300 { notes.push("\n\n[^$n]: Note $n.") }
+        let list = "- Top\n"
+        for n in 0..400 { list.push("  - Inner $n\n") }
+        let quote = "> First\n"
+        for n in 0..1000 { quote.push(">\n> Line $n\n") }
+        let pages: Vec<(str, str)> = [("notes.md", notes), ("list.md", list), ("quote.md", quote)]
+        for (name, text) in pages {
+            let r = reading_rig(dir, name, text)?
+            defer r.close()
+            let shown: view ui.engine.Shown = r.scene.slab.shown
+            assert shown.presented.len() > 2048
+            assert shown.drawn.len() == shown.presented.len()
+        }
+    }
+}
+
 test "a document that can't be read is one to a screen reader, and has its whole path in a tip when it's cut" {
     provide { std.sys.Host, ui.WindowHost, SettingsWork } {
         let dir = std.r#test.TempDir.new()?
