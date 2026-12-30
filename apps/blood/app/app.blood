@@ -957,14 +957,15 @@ fn App.rescan_tab(mut s: App, ti: u64) needs { std.sys.Fs } {
 
 /// Shows a new `scan` of `folder` in every tab on it, with the Files tree's open folders kept, and
 /// searches it again.
-fn App.share_scan(mut s: App, folder: str, scan: data.files.Scan) {
+fn App.share_scan(mut s: App, folder: str, move scan: data.files.Scan) {
     // What waited for its files to settle is in it.
     s.rescans.retain { r => r.folder != folder }
-    for t in mut s.tabs {
-        if t.folder is .Some(f) && f == folder {
-            t.scan = .Some(scan.clone())
-            t.files.forget()
-        }
+    let on: Vec<u64> = [i for i in 0..s.tabs.len() if s.tabs[i].folder is .Some(f) && f == folder]
+    for i in on { s.tabs[i].files.forget() }
+    // A copy is of every name in the folder, so the last tab gets the scan itself.
+    if (try on.pop()).ok() is .Some(last) {
+        for i in on { s.tabs[i].scan = .Some(scan.clone()) }
+        s.tabs[last].scan = .Some(move scan)
     }
     let _ = s.sync_files()
     s.folder_search.rescan()

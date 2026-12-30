@@ -81,7 +81,7 @@ pub fn App.set_folder(mut s: App, mut g: Shared, folder: str) needs { std.sys.Fs
     let front = s.front()
     s.tabs[front].folder = .Some(folder.clone())
     s.tabs[front].files = mdow.sidebar.FilesTree.empty()
-    s.share_scan(folder, scan)
+    s.share_scan(folder, move scan)
     s.prefs = g.prefs.update { mut p =>
         p.note_recent(folder)
         p.sidebar_open = true
