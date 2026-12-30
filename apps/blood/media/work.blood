@@ -22,7 +22,7 @@ priv fn decode(move key: str, bytes: [u8], dir: Option<str>, fit: f32) -> Landed
 /// read: PNG, JPEG, GIF, WebP, BMP and ICO. One that's still is kept no larger than it's drawn at
 /// `fit` pixels wide needs.
 priv fn photograph(move key: str, bytes: [u8], fit: f32) -> Landed {
-    if moving(bytes) is .Some(still) { return shown(move key, move still) }
+    if moving(bytes) is .Some(still) { return shown(move key, move still, fit) }
     // A GIF is only ever read frame by frame: one that gave none is broken.
     if begins(bytes, 0, b"GIF8") { return .Failed(move key, "image decode failed") }
     let side = MAX_PIXELS.to_u64()
@@ -30,7 +30,7 @@ priv fn photograph(move key: str, bytes: [u8], fit: f32) -> Landed {
     let .Some(header) = image.probe(bytes, caps) else {
         if looks_icon(bytes) {
             return match icon(bytes) {
-                .Ok(still) => shown(move key, move still)
+                .Ok(still) => shown(move key, move still, fit)
                 .Err(why) => .Failed(move key, move why)
             }
         }
@@ -38,12 +38,10 @@ priv fn photograph(move key: str, bytes: [u8], fit: f32) -> Landed {
     }
     if header.format is .Qoi | .Ppm { return .Failed(move key, "unsupported image format") }
     if header.w.to_u64() > side || header.h.to_u64() > side { return .Failed(move key, "image exceeds pixel budget") }
-    match (try image.decode(bytes, caps)) {
+    match move (try image.decode(bytes, caps)) {
         .Ok(i) => {
-            let size: [f32; 2] = [i.w.to_f32(), i.h.to_f32()]
-            let by = halvings(i.w.to_u64(), i.h.to_u64(), fit)
-            let rgba = if by == 0 { i.pixels } else { halved(i.pixels, i.w.to_u64(), i.h.to_u64(), by) }
-            .Raster { key, w: i.w >> by, h: i.h >> by, size, rgba, motion: .None }
+            let image.Image { w, h, pixels } = move i
+            shown(move key, Still { w, h, pixels: move pixels, motion: .None }, fit)
         }
         .Err(_) => .Failed(move key, "image decode failed")
     }
@@ -94,9 +92,12 @@ priv fn halved(from: [u8], w: u64, h: u64, by: u32) -> Vec<u8> {
     out
 }
 
-priv fn shown(move key: str, move still: Still) -> Landed {
+/// `still` as it's kept: halved when it has more pixels than `fit` needs, unless it moves.
+priv fn shown(move key: str, move still: Still, fit: f32) -> Landed {
     let Still { w, h, pixels, motion } = move still
-    .Raster { key, w, h, size: [w.to_f32(), h.to_f32()], rgba: move pixels, motion: move motion }
+    let by = if motion.is_some() { 0u32 } else { halvings(w.to_u64(), h.to_u64(), fit) }
+    let rgba = if by == 0 { move pixels } else { halved(pixels, w.to_u64(), h.to_u64(), by) }
+    .Raster { key, w: w >> by, h: h >> by, size: [w.to_f32(), h.to_f32()], rgba, motion: move motion, less: by > 0 }
 }
 
 /// What a fetch reaches the web through.
