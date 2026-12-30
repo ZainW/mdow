@@ -133,8 +133,9 @@ test "a_deleted_file_leaves_the_folder" {
         r.side_folder(link)
         assert r.state().tab().scan is .Some(scan) && scan.lists_document(gone)
         std.sys.Fs.remove(gone)?
-        let tx = r.tx()
-        assert r.desk.windows[0].handle_changes([gone], mut tx)
+        r.update { mut _, mut s, mut tx => s.handle_changes([gone.clone()], mut tx) }
+        r.frame(0.12)
+        assert r.state().tab().scan is .Some(scan) && !scan.lists_document(gone)
     }
 }
 
