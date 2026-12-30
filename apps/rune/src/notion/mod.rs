@@ -271,6 +271,25 @@ impl Notion {
         self.root.join(id).join(PAGE_FILE)
     }
 
+    /// Where the saved pages wait to be deleted, on the same disk.
+    fn leaving(&self) -> PathBuf {
+        self.root.with_extension("deleting")
+    }
+
+    /// Takes everything saved away at once, for [`Self::sweep`] to delete. If it can't be moved,
+    /// it's deleted here.
+    fn clear(&self) -> std::io::Result<()> {
+        std::fs::rename(&self.root, self.leaving())
+            .or_else(|_| deleted(std::fs::remove_dir_all(&self.root)))
+    }
+
+    /// Deletes what [`Self::clear`] took away. That may take long, so it's never done on a
+    /// window's thread or with the state locked, but with `saving` held: nobody else's pages are
+    /// saved before the last ones are gone.
+    fn sweep(&self) -> std::io::Result<()> {
+        deleted(std::fs::remove_dir_all(self.leaving()))
+    }
+
     fn save_library(&self, epoch: u64) {
         let _saving = self.saving.lock().unwrap_or_else(|e| e.into_inner());
         let library = {
@@ -295,6 +314,11 @@ impl Notion {
             (st.epoch, st.on) = (1, on);
             1
         };
+        // Mdow may have quit before the pages of a connection that ended were all deleted.
+        self.spawn(|n| {
+            let _saving = n.saving.lock().unwrap_or_else(|e| e.into_inner());
+            let _ = n.sweep();
+        });
         self.take_up(epoch);
     }
 
@@ -488,16 +512,13 @@ impl Notion {
             let cleared = self.commit(epoch, |st| {
                 st.library = Arc::default();
                 st.pages.clear();
-                match std::fs::remove_dir_all(&self.root) {
-                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(Error::Other(
-                        "Mdow couldn’t delete the pages saved for the last account.".into(),
-                    )),
-                    _ => Ok(()),
-                }
+                self.clear()
             });
             // Nothing, if this connection was given up meanwhile.
             let Some(cleared) = cleared else { return Ok(()) };
-            cleared?;
+            cleared.and_then(|()| self.sweep()).map_err(|_| {
+                Error::Other("Mdow couldn’t delete the pages saved for the last account.".into())
+            })?;
             self.forget_recents();
         }
         if self.lock().epoch != epoch {
@@ -591,7 +612,7 @@ impl Notion {
     fn disconnect(self: &Arc<Self>) {
         let epoch = {
             let mut st = self.lock();
-            let _ = std::fs::remove_dir_all(&self.root);
+            let _ = self.clear();
             *st = State {
                 revision: st.revision + 1,
                 epoch: st.epoch + 1,
@@ -611,6 +632,7 @@ impl Notion {
                 let _ = n.credentials.delete(SERVICE);
                 let _ = std::fs::remove_dir_all(&n.root);
             }
+            let _ = n.sweep();
         });
     }
 
@@ -955,6 +977,11 @@ impl Notion {
         let id = parts.next()?.to_str()?;
         (parts.next()? == PAGE_FILE && parts.next().is_none()).then(|| id.to_string())
     }
+}
+
+/// Whether a folder is gone, as it is when there was none to delete.
+fn deleted(done: std::io::Result<()>) -> std::io::Result<()> {
+    done.or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) })
 }
 
 /// Makes folder `dir`, for the user's eyes only.
