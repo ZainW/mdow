@@ -835,7 +835,10 @@ impl App {
             }
             paths
         };
-        if self.folder_search.poll(tab.folder.as_deref(), paths, self.waker.clone()) {
+        // By the settings alone: a wider window shows the sidebar with no poll to follow.
+        if !(self.prefs.sidebar_open && self.prefs.sidebar_mode == SidebarMode::Search) {
+            self.folder_search.poll_hidden(tab.folder.as_deref());
+        } else if self.folder_search.poll(tab.folder.as_deref(), paths, self.waker.clone()) {
             changed = true;
         }
         if self.sync_web_views() {

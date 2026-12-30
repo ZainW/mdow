@@ -307,6 +307,18 @@ impl FolderSearch {
         self.generation.fetch_add(1, Ordering::Relaxed);
     }
 
+    /// In place of `poll` while the panel is hidden. A search under way ends as it would, and what
+    /// changes is searched once the panel is shown.
+    pub fn poll_hidden(&mut self, folder: Option<&Path>) {
+        if self.asked.as_ref().is_some_and(|(asked, _)| Some(asked.as_path()) != folder) {
+            // Its edits aren't heard of from here on, so coming back to it searches it again.
+            self.rescan();
+        }
+        if self.asked.is_none() {
+            self.cache.lock().unwrap().clear();
+        }
+    }
+
     /// The query in the field, when the results shown are its matches in `folder`.
     fn live_query(&self, folder: Option<&Path>) -> Option<&str> {
         let (searched, query) = self.results_for.as_ref()?;
@@ -798,6 +810,50 @@ mod tests {
         assert_eq!(search(&paths, "new", &cache, &never).unwrap().total, 0);
         std::fs::write(dir.join("a.md"), "brand new words").unwrap();
         assert_eq!(search(&paths, "new", &cache, &never).unwrap().total, 1);
+    }
+
+    /// Two folders' documents edited, with either in front and the panel shown or hidden: whatever
+    /// the panel shows once it has searched is what a first search finds.
+    #[test]
+    fn a_search_shown_again_finds_what_a_first_one_does() {
+        const WORDS: [&str; 3] = ["one needle", "a needle and a needle", "a thread"];
+        let run = |seed: u64| {
+            let mut state = seed;
+            let mut pick = |n: usize| {
+                state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                (state >> 33) as usize % n
+            };
+            let folders = [(); 2].map(|_| folder(&[("a.md", WORDS[0]), ("b.md", WORDS[2])]));
+            let (mut fs, mut front, mut shown) = (FolderSearch::default(), 0, true);
+            for step in 0..60 {
+                match pick(6) {
+                    0 => front = 1 - front,
+                    1 | 2 => shown = !shown,
+                    3 if shown => fs.query.replace_text(["needle", "thread"][pick(2)]),
+                    _ => {
+                        let edited = pick(2);
+                        std::fs::write(&folders[edited].1[pick(2)], WORDS[pick(3)]).unwrap();
+                        // Only the folder in front is heard of.
+                        if edited == front {
+                            fs.rescan();
+                        }
+                    }
+                }
+                let (dir, paths) = &folders[front];
+                if !shown {
+                    fs.poll_hidden(Some(&**dir));
+                    assert!(fs.asked.is_some() || fs.cache.lock().unwrap().is_empty());
+                    continue;
+                }
+                while fs.poll(Some(&**dir), || paths.clone(), None) || fs.running {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                let query = fs.query.text.clone();
+                let first = search(paths, &query, &Cache::default(), &never);
+                assert_eq!(fs.results, first.filter(|_| !query.is_empty()), "{seed}, step {step}");
+            }
+        };
+        std::thread::scope(|s| (1..=16).for_each(|seed| _ = s.spawn(move || run(seed))));
     }
 
     #[test]

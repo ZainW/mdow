@@ -578,6 +578,42 @@ fn folder_search_opens_no_match_of_a_query_it_has_replaced() {
 }
 
 #[test]
+fn a_hidden_folder_search_waits_until_its_shown() {
+    use crate::prefs::SidebarMode;
+    let dir = fixture();
+    let notes = crate::files::normalize(&dir.join("notes.md"));
+    std::fs::write(&notes, "One needle.\n").unwrap();
+    let mut rt = runtime(Vec::new());
+    rt.update(|s, tx| {
+        s.set_folder(&dir);
+        s.run(Cmd::FindInFolder, tx);
+        s.folder_search.query.replace_text("needle");
+    });
+    finish_search(&mut rt);
+    for hide in [Cmd::Sidebar(SidebarMode::Outline), Cmd::ToggleSidebar] {
+        let before = rt.state.folder_search.results.as_ref().unwrap().total;
+        let more = std::fs::read_to_string(&notes).unwrap() + "\nAnother needle.\n";
+        rt.update(|s, tx| s.run(hide, tx));
+        std::fs::write(&notes, more).unwrap();
+        rt.update(|s, tx| {
+            s.handle_changes(std::slice::from_ref(&notes), tx);
+        });
+        rt.frame(1.0 / 60.0);
+        assert!(!rt.state.folder_search.running, "nobody would see it");
+        rt.update(|s, tx| s.run(Cmd::FindInFolder, tx));
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.folder_search.running, "before the first frame that shows it");
+        finish_search(&mut rt);
+        assert_eq!(rt.state.folder_search.results.as_ref().unwrap().total, before + 1);
+    }
+    for cmd in [Cmd::ToggleSidebar, Cmd::FindInFolder] {
+        rt.update(|s, tx| s.run(cmd, tx));
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(!rt.state.folder_search.running, "nothing changed while it was hidden");
+}
+
+#[test]
 fn the_files_tree_opens_documents_and_keeps_the_current_one_selected() {
     let dir = fixture();
     let mut rt = runtime(Vec::new());
@@ -2029,6 +2065,7 @@ fn bench_poll() {
             s.run(Cmd::NewTab, tx);
         }
         s.files_filter.replace_text("readme");
+        s.run(Cmd::FindInFolder, tx);
         s.folder_search.query.replace_text("zzzq");
     });
     for i in 0..10 {
