@@ -1,19 +1,13 @@
 import { getReleases } from './changelog'
 import { GITHUB_URL } from './site'
 
-/**
- * Enough for a new connection to GitHub from the other side of the world. Don't go lower:
- * without an answer the changelog decides, and it can name a release that never came out.
- */
-const WAIT_MS = 1000
-
 /** Asks github.com, not api.github.com, whose hourly limit is shared by every site on Cloudflare. */
 async function publishedVersion(): Promise<string | null> {
   try {
     const res = await fetch(`${GITHUB_URL}/releases/latest`, {
       method: 'HEAD',
       redirect: 'manual',
-      signal: AbortSignal.timeout(WAIT_MS),
+      signal: AbortSignal.timeout(2000),
     })
     return res.headers.get('location')?.match(/\/releases\/tag\/v(\d+\.\d+\.\d+)$/)?.[1] ?? null
   } catch {

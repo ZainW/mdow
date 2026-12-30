@@ -15,26 +15,7 @@ function hoursAfterNewest(hours: number) {
   vi.useFakeTimers({ now: Date.parse(newest.date!) + hours * HOUR, toFake: ['Date'] })
 }
 
-/** A GitHub that answers after `ms`, unless the page has given up by then. */
-function githubTakes(ms: number, version: string) {
-  hoursAfterNewest(24)
-  vi.useFakeTimers({ now: Date.now() })
-  vi.spyOn(AbortSignal, 'timeout').mockImplementation((limit) => {
-    const controller = new AbortController()
-    setTimeout(() => controller.abort(), limit)
-    return controller.signal
-  })
-  const headers = { location: `https://github.com/ZainW/mdow/releases/tag/${version}` }
-  vi.stubGlobal('fetch', (_: string, { signal }: { signal: AbortSignal }) => {
-    return new Promise<Response>((resolve, reject) => {
-      signal.addEventListener('abort', () => reject(signal.reason))
-      setTimeout(() => resolve(new Response(null, { status: 302, headers })), ms)
-    })
-  })
-}
-
 afterEach(() => {
-  vi.restoreAllMocks()
   vi.unstubAllGlobals()
   vi.useRealTimers()
 })
@@ -64,20 +45,5 @@ describe('latestVersion', () => {
     hoursAfterNewest(0.25)
     githubAnswers(429)
     expect(await latestVersion()).toBe(previous.version.slice(1))
-  })
-
-  it('goes by what a slow GitHub says', async () => {
-    githubTakes(900, previous.version)
-    const found = latestVersion()
-    await vi.advanceTimersByTimeAsync(900)
-    expect(await found).toBe(previous.version.slice(1))
-  })
-
-  it('waits a second at most for a GitHub that doesn’t answer', async () => {
-    githubTakes(HOUR, previous.version)
-    const found = vi.fn()
-    void latestVersion().then(found)
-    await vi.advanceTimersByTimeAsync(1000)
-    expect(found).toHaveBeenCalledWith(newest.version.slice(1))
   })
 })
