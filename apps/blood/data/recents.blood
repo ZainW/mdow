@@ -18,6 +18,8 @@ pub struct Recents {
     /// There's one job out at a time, so that a share that never answers holds one worker and no
     /// more. What's asked for meanwhile waits here.
     priv asking: bool = false
+    /// Noted since that job went out, which may have asked before.
+    priv noted: Vec<str> = []
     priv wanted: Vec<str> = []
     pub jobs: Vec<Job> = []
 }
@@ -45,12 +47,18 @@ priv fn Recents.send(mut r: Recents) {
 }
 
 pub fn Recents.land(mut r: Recents, move l: Landed) {
-    for (path, kind) in l.answers { r.note(path, kind) }
+    let noted = std.mem.take(mut r.noted)
+    for (path, kind) in l.answers { if !noted.contains(path) { r.learn(path, kind) } }
     r.send()
 }
 
 /// Notes what `path` is, for one just opened: it's there, however long the disk takes to say so.
 pub fn Recents.note(mut r: Recents, path: str, kind: Kind) {
+    if r.asking { r.noted.push(path.clone()) }
+    r.learn(path, kind)
+}
+
+priv fn Recents.learn(mut r: Recents, path: str, kind: Kind) {
     if r.kind(path) != kind { r.revision += 1 }
     r.known.insert(path.clone(), kind)
 }

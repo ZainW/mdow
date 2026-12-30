@@ -23,6 +23,20 @@ test "a share that never answers holds one worker, however often it's asked abou
     assert r.jobs.is_empty()
 }
 
+test "what's opened while the disk is asked is there, whatever it answers for before" {
+    let r = Recents.new()
+    let paths = ["/share/a.md", "/share/b.md"]
+    r.ask(paths)
+    r.jobs.clear()
+    r.note("/share/a.md", .File)
+    r.land(Landed { answers: [(path.clone(), .Gone) for path in paths] })
+    assert r.kind("/share/a.md") == .File && r.kind("/share/b.md") == .Gone
+    // What's asked from then on counts again.
+    r.ask(paths)
+    r.land(Landed { answers: [(path.clone(), .Gone) for path in paths] })
+    assert r.kind("/share/a.md") == .Gone
+}
+
 test "the disk says what each recent is" {
     provide { std.sys.Host } {
         let dir = std.r#test.TempDir.new()?

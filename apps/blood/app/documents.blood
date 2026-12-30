@@ -87,6 +87,7 @@ pub fn App.set_folder(mut s: App, mut g: Shared, folder: str) needs { std.sys.Fs
         p.sidebar_open = true
         p.sidebar_mode = .Files
     }
+    g.recents.note(folder, .Folder)
     if s.here().doc.is_none() && first is .Some(first) {
         let id = s.here().id
         s.navigate(mut g, id, first)
