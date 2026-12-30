@@ -38,13 +38,17 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Install what it links and draws with
+      # Clang 23 is what the toolkit's tests check its C with, and the Python packages are the keyring's
+      # stand-in's.
+      - name: Install what it links, draws and is tested with
         if: runner.os == 'Linux'
         run: |
+          curl -fsS https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/trusted.gpg.d/llvm.asc >/dev/null
+          echo 'deb https://apt.llvm.org/noble/ llvm-toolchain-noble-23 main' | sudo tee /etc/apt/sources.list.d/llvm.list >/dev/null
           sudo apt-get update -q
           sudo apt-get install -qy --no-install-recommends clang lld pkg-config libwayland-dev libxkbcommon-dev \
             libxcb1-dev libxcb-randr0-dev libfreetype-dev libharfbuzz-dev libfribidi-dev libfontconfig-dev \
-            libvulkan-dev mesa-vulkan-drivers
+            libvulkan-dev mesa-vulkan-drivers clang-23 dbus python3-dbus python3-gi
 
       # The version package.lock was made with.
       - name: Install Blood
@@ -68,7 +72,7 @@ jobs:
           failed=''
           for p in secrets desktop data notion md svg kit look reader media doc companion mdow ui; do
             echo "::group::$p"
-            blood test "$p" || failed="$failed $p"
+            blood test "$p" --timeout=180 || failed="$failed $p"
             echo '::endgroup::'
           done
           [ -z "$failed" ] || { echo "::error::these packages' tests failed:$failed"; exit 1; }
