@@ -393,6 +393,10 @@ pub fn view(
         .on_change(|s: &mut App, _tx: &mut Tx| {
             if let Some(q) = s.quick_open.as_mut() {
                 q.query_changed();
+                // For the next change: files are deleted in other apps while this is up.
+                if !q.notion_only {
+                    recents::ask(&s.prefs.recents);
+                }
             }
         })
         .on_key(|s: &mut App, ev: &KeyEvent, tx: &mut Tx| {

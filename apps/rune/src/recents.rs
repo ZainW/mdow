@@ -67,36 +67,46 @@ impl Recents {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn look(self: &Arc<Self>, paths: &[PathBuf]) {
+    /// Whether a thread began for `paths`. There's one at a time: a busy one goes on to them.
+    fn ask(self: &Arc<Self>, paths: &[PathBuf]) -> bool {
         let mut st = self.lock();
         st.wanted = Some(paths.to_vec());
-        // One thread at a time: it goes on to these, and one that's stuck isn't waited for again.
+        Arc::make_mut(&mut st.known).0.retain(|path, _| paths.contains(path));
         if std::mem::replace(&mut st.asking, true) {
-            return;
+            return false;
         }
         let me = self.clone();
-        std::thread::spawn(move || me.ask());
-        let _ = self.done.wait_timeout_while(st, self.wait, |st| st.asking);
+        std::thread::spawn(move || me.answer());
+        true
     }
 
-    fn ask(&self) {
+    fn look(self: &Arc<Self>, paths: &[PathBuf]) {
+        // A thread that was busy may be stuck: it isn't waited for again.
+        if self.ask(paths) {
+            let _ = self.done.wait_timeout_while(self.lock(), self.wait, |st| st.asking);
+        }
+    }
+
+    fn note(&self, path: &Path, kind: Kind) {
+        let mut st = self.lock();
+        let news = st.known.kind(path) != kind;
+        Arc::make_mut(&mut st.known).0.insert(path.into(), kind);
+        st.revision += u64::from(news);
+        drop(st);
+        if news {
+            crate::windows::wake_all();
+        }
+    }
+
+    fn answer(&self) {
         let mut st = self.lock();
         while let Some(paths) = st.wanted.take() {
             drop(st);
             // Each answer counts as it comes: the next may never.
             for path in &paths {
-                let kind = (self.disk)(path);
-                let mut st = self.lock();
-                let news = st.known.kind(path) != kind;
-                Arc::make_mut(&mut st.known).0.insert(path.clone(), kind);
-                st.revision += u64::from(news);
-                drop(st);
-                if news {
-                    crate::windows::wake_all();
-                }
+                self.note(path, (self.disk)(path));
             }
             st = self.lock();
-            Arc::make_mut(&mut st.known).0.retain(|path, _| paths.contains(path));
         }
         st.asking = false;
         self.done.notify_all();
@@ -126,6 +136,19 @@ pub fn look(paths: &[PathBuf]) {
     }
 }
 
+/// The same without the wait: `known` has the answers once they're in.
+pub fn ask(paths: &[PathBuf]) {
+    if !paths.is_empty() {
+        shared().ask(paths);
+    }
+}
+
+/// Notes that document `path` was opened: it's there, whatever its name, and however long the
+/// thread is held up elsewhere.
+pub fn opened(path: &Path) {
+    shared().note(path, Kind::File);
+}
+
 pub fn known() -> Arc<Known> {
     shared().lock().known.clone()
 }
@@ -149,6 +172,7 @@ mod tests {
         let_go: Condvar,
         gone: Mutex<Vec<PathBuf>>,
         asked: Mutex<Vec<(ThreadId, PathBuf)>>,
+        question: Condvar,
     }
 
     impl Share {
@@ -161,6 +185,7 @@ mod tests {
 
         fn answer(&self, path: &Path) -> Kind {
             self.asked.lock().unwrap().push((std::thread::current().id(), path.into()));
+            self.question.notify_all();
             drop(self.let_go.wait_while(self.held.lock().unwrap(), |held| *held).unwrap());
             match path {
                 _ if self.gone.lock().unwrap().iter().any(|p| p == path) => Kind::Gone,
@@ -172,6 +197,11 @@ mod tests {
         fn hold(&self, held: bool) {
             *self.held.lock().unwrap() = held;
             self.let_go.notify_all();
+        }
+
+        /// Waits for the first question: the thread may take a while to start.
+        fn reached(&self) {
+            drop(self.question.wait_while(self.asked.lock().unwrap(), |a| a.is_empty()).unwrap());
         }
 
         fn asked(&self) -> usize {
@@ -240,6 +270,7 @@ mod tests {
             let disk = Share::held();
             *disk.gone.lock().unwrap() = share(&["b.md"]);
             let mut rt = window(paths, &share(&["a.md", "b.md", "docs", "c.md"]), mode);
+            disk.reached();
             quick_open(&mut rt);
             assert_eq!(rows(&rt).0[..3], ["a.md", "b.md", "c.md"], "taken to be there");
             key(&mut rt, Key::Down);
@@ -272,6 +303,7 @@ mod tests {
         let disk = Share::held();
         let recents = share(&["a.md", "b.md"]);
         let mut rt = window(vec![], &recents, SidebarMode::Outline);
+        disk.reached();
         for _ in 0..20 {
             quick_open(&mut rt);
         }
@@ -302,6 +334,64 @@ mod tests {
         assert_eq!(first(&mut rt), ["b.txt", "Open…"]);
         std::fs::write(&paths[0], "").unwrap();
         assert_eq!(first(&mut rt), ["a.md", "b.txt"]);
+    }
+
+    #[test]
+    fn a_recent_deleted_while_quick_open_is_up_leaves_as_its_answer_is_in() {
+        let disk = Share::held();
+        disk.hold(false);
+        let mut rt = window(vec![], &share(&["a.md", "b.md"]), SidebarMode::Outline);
+        quick_open(&mut rt);
+        all_answered();
+        *disk.gone.lock().unwrap() = share(&["a.md"]);
+        disk.hold(true);
+        key(&mut rt, Key::Text(".m".into()));
+        assert_eq!(rows(&rt).0, ["a.md", "b.md"], "no answer yet");
+        disk.hold(false);
+        all_answered();
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rows(&rt).0, ["a.md", "b.md"], "no row moves by itself");
+        key(&mut rt, Key::Text("d".into()));
+        assert_eq!(rows(&rt).0, ["b.md"]);
+    }
+
+    #[test]
+    fn a_document_opened_while_a_share_hangs_is_in_quick_open() {
+        let dir = crate::tests::TempDir::new("recents");
+        let notes = dir.join("notes.txt");
+        std::fs::write(&notes, "Here").unwrap();
+        let disk = Share::held();
+        let mut rt = window(vec![], &share(&["a.md"]), SidebarMode::Outline);
+        disk.reached();
+        rt.update(|s, tx| s.open_in_front(&notes, false, tx));
+        rt.frame(1.0 / 60.0);
+        let first = |rt: &Runtime<App>| rows(rt).0[..2].to_vec();
+        quick_open(&mut rt);
+        assert_eq!(first(&rt), ["notes.txt", "a.md"]);
+        // The disk has the last word.
+        *disk.gone.lock().unwrap() = vec![notes];
+        disk.hold(false);
+        all_answered();
+        quick_open(&mut rt);
+        assert_eq!(first(&rt), ["a.md", "Open…"]);
+    }
+
+    #[test]
+    fn what_a_share_answers_late_leaves_a_document_opened_since() {
+        let dir = crate::tests::TempDir::new("recents");
+        let notes = dir.join("notes.txt");
+        std::fs::write(&notes, "Here").unwrap();
+        let disk = Share::held();
+        let mut rt = window(vec![], &share(&["a.md"]), SidebarMode::Outline);
+        disk.reached();
+        rt.update(|s, tx| s.open_in_front(&notes, false, tx));
+        rt.frame(1.0 / 60.0);
+        disk.hold(false);
+        all_answered();
+        disk.hold(true);
+        quick_open(&mut rt);
+        assert_eq!(rows(&rt).0[..2], ["notes.txt", "a.md"]);
+        disk.hold(false);
     }
 
     #[test]

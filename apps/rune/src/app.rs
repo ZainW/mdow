@@ -1259,6 +1259,7 @@ impl App {
         self.find_origin = 0;
         if ok {
             self.prefs = prefs::update(|p| p.note_recent(&path));
+            recents::opened(&path);
         }
         self.assets_dirty = true;
         self.watch_dirty = true;
