@@ -182,7 +182,7 @@ test "a tab that comes forward shows what changed behind it" {
     }
 }
 
-test "a folder opened again is searched again" {
+test "a folder that is scanned again is searched again" {
     provide { std.sys.Host, ui.WindowHost, SidebarWork } {
         let temp = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move temp)
@@ -202,6 +202,17 @@ test "a folder opened again is searched again" {
         r.side_msg(.Run(.FindInFolder))
         r.found_all()
         assert r.state().folder_search.results is .Some(found) && found.total == 1
+        // One that comes while the search is open is found without asking again.
+        let new = temp.join("newer.md")?
+        std.sys.write_text(new, "A needle.\n")?
+        r.update { mut _, mut s, mut tx => s.handle_changes([new.clone()], mut tx) }
+        let total: u64 = 1
+        for _ in 0..300 {
+            r.frame(1.0 / 60.0)
+            if r.state().folder_search.results is .Some(found) { total = found.total }
+            if total == 2 { return }
+        }
+        assert false
     }
 }
 
