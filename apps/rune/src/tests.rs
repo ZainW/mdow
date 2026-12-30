@@ -118,7 +118,7 @@ fn runtime(paths: Vec<PathBuf>) -> Runtime<App> {
 
 /// A window of its own key, for a test that sends its window a command: every `"test"` window
 /// reads the same queue.
-fn runtime_keyed(key: &str, paths: Vec<PathBuf>) -> Runtime<App> {
+pub fn runtime_keyed(key: &str, paths: Vec<PathBuf>) -> Runtime<App> {
     let env = Env { system_dark: false, scale: 2.0 };
     let init = || App::new("test".into(), Vec::new());
     let spec = rune::AppSpec::new("test", (1100.0, 800.0), init, crate::ui::view);
@@ -1305,46 +1305,6 @@ fn a_page_of_many_remote_pictures_is_looked_through_once_not_for_each() {
     // Once as they're started, and once each frame.
     let looked = rt.state.media.looked();
     assert!((MANY..20 * MANY).contains(&looked), "{looked}");
-}
-
-#[test]
-fn a_document_opened_again_gets_the_pictures_a_dropped_line_left_out() {
-    use crate::media::{Asset, image_key};
-    let up = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let line = up.clone();
-    let server = Server::new(move |head, _, stream| {
-        if line.load(Relaxed)
-            || ["/0.svg", "/1.svg", "/2.svg"].iter().any(|path| head.contains(path))
-        {
-            return answer(stream, "200 OK", "", 40);
-        }
-        let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: 66\r\n\r\n<svg xmlns='http");
-        false
-    });
-    let dir = fixture();
-    let pictures: Vec<_> = (0..9).map(|i| server.picture(i)).collect();
-    let text: String = (0..9).map(|i| format!("![{i}]({}/{i}.svg)\n\n", server.url)).collect();
-    std::fs::write(dir.join("a.md"), text).unwrap();
-    let mut rt = runtime(vec![dir.join("a.md")]);
-    rt.update(|s, _| s.media.setup(Arc::new(|| {})));
-    let land = |rt: &mut Runtime<App>| {
-        rt.frame(1.0 / 60.0);
-        let began = std::time::Instant::now();
-        while rt.state.media.loading() {
-            assert!(began.elapsed().as_secs() < 10, "everything is settled");
-            std::thread::sleep(std::time::Duration::from_millis(5));
-            rt.frame(1.0 / 60.0);
-        }
-        let shows = |src| matches!(rt.state.media.get(&image_key(src)), Some(Asset::Ready(..)));
-        pictures.iter().filter(|src| shows(src)).count()
-    };
-    assert_eq!(land(&mut rt), 3);
-    let asked = server.asked();
-    up.store(true, Relaxed);
-    // As from the file manager, while it's still open here.
-    rt.update(|s, tx| s.open_paths(&[dir.join("a.md")], tx));
-    assert_eq!(land(&mut rt), 9);
-    assert_eq!(server.asked(), asked + 6, "only those left out are fetched");
 }
 
 #[test]

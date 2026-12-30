@@ -649,6 +649,7 @@ impl App {
         if self.media.poll() {
             changed = true;
         }
+        self.assets_dirty |= std::mem::take(&mut self.media.again);
         // A theme change (the setting, the system's, or `omarchy theme set`) redraws the window
         // and the diagrams and formulas in it.
         if crate::omarchy::revision() != self.theme_revision {
@@ -1406,6 +1407,7 @@ impl App {
         if i < self.tabs.len() {
             crate::perf::mark(format!("switch to tab {}", i + 1));
             self.active = i;
+            self.media.shown_again();
             self.close_find();
             tx.set_title(self.window_title());
         }

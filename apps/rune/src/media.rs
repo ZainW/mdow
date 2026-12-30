@@ -28,14 +28,14 @@ const SILENCE: Duration = Duration::from_secs(30);
 const FETCH_TIMEOUT: Duration = Duration::from_secs(600);
 /// Remote pictures fetched at once.
 const REMOTE_AT_ONCE: usize = 24;
-/// Pictures fetched at once from one server, as many as a browser does.
-const PER_HOST: usize = 6;
+/// Pictures fetched at once from one server. With more, a slow line shows its first ones later.
+const PER_HOST: usize = 4;
 /// How long a server may send nothing before its picture no longer counts towards those two.
-const PATIENCE: Duration = Duration::from_secs(5);
+const PATIENCE: Duration = Duration::from_secs(3);
 /// The most pictures asked for at once with those of silent servers, from one server and in all,
 /// so that a struggling one isn't asked for ever more and leaves room for the others.
-const HOST_THREADS: usize = 24;
-const REMOTE_THREADS: usize = 64;
+const HOST_THREADS: usize = 12;
+const REMOTE_THREADS: usize = 32;
 
 #[derive(Clone)]
 pub enum Asset {
@@ -53,6 +53,8 @@ enum Done {
     Decoding(String, rune::Image),
     Image(String, rune::Image, [f32; 2]),
     Failed(String, String),
+    /// Its server didn't answer, or stopped halfway.
+    Unanswered(String, u64, String),
 }
 
 impl Done {
@@ -123,8 +125,8 @@ struct Queue {
 }
 
 impl Queue {
-    /// The first picture whose server isn't busy, which is now being fetched.
-    fn next(&mut self, patience: Duration) -> Option<Waiting> {
+    /// Where the first picture is whose server isn't busy.
+    fn first(&mut self, patience: Duration) -> Option<usize> {
         if self.waiting.is_empty() || self.fetching.len() >= REMOTE_THREADS {
             return None;
         }
@@ -137,14 +139,17 @@ impl Queue {
         let of = |servers: &[u64], server: u64| servers.iter().filter(|s| **s == server).count();
         let mut busy = all.clone();
         busy.retain(|s| of(&sending, *s) >= PER_HOST || of(&all, *s) >= HOST_THREADS);
-        busy.sort_unstable();
-        busy.dedup();
         let at = self.waiting.iter().position(|picture| !busy.contains(&picture.server));
         #[cfg(test)]
         {
             self.looked += at.map_or(self.waiting.len(), |at| at + 1);
         }
-        let at = at?;
+        at
+    }
+
+    /// Takes the first picture whose server isn't busy, which is now being fetched.
+    fn next(&mut self, patience: Duration) -> Option<Waiting> {
+        let at = self.first(patience)?;
         let next = self.waiting.remove(at);
         *next.heard.lock().unwrap() = Instant::now();
         self.fetching.push((next.server, next.heard.clone()));
@@ -160,6 +165,11 @@ impl Queue {
 struct Remote {
     queue: Arc<Mutex<Queue>>,
     patience: Duration,
+    start: fn(Job) -> std::io::Result<()>,
+}
+
+fn start_thread(work: Job) -> std::io::Result<()> {
+    std::thread::Builder::new().name("mdow-remote".into()).spawn(work).map(drop)
 }
 
 impl Remote {
@@ -167,11 +177,10 @@ impl Remote {
     /// others without any thread ending, so this is called again while some wait.
     fn fill(&self) {
         let patience = self.patience;
-        loop {
-            let Some(first) = self.queue.lock().unwrap().next(patience) else { return };
+        while self.queue.lock().unwrap().first(patience).is_some() {
             let (give, take) = channel::<Waiting>();
             let queue = self.queue.clone();
-            let thread = std::thread::Builder::new().name("mdow-remote".into()).spawn(move || {
+            let started = (self.start)(Box::new(move || {
                 let mut next = take.recv().ok();
                 while let Some(picture) = next {
                     (picture.job)();
@@ -179,15 +188,14 @@ impl Remote {
                     queue.done(&picture.heard);
                     next = queue.next(patience);
                 }
-            });
-            if thread.is_err() {
-                // It waits for a thread that's running, or for the next `poll`.
-                let mut queue = self.queue.lock().unwrap();
-                queue.done(&first.heard);
-                queue.waiting.insert(0, first);
+            }));
+            // Without another thread, they wait for one that's running, or for the next `poll`.
+            if started.is_err() {
                 return;
             }
-            let _ = give.send(first);
+            if let Some(first) = self.queue.lock().unwrap().next(patience) {
+                let _ = give.send(first);
+            }
         }
     }
 }
@@ -216,6 +224,12 @@ pub struct Media {
     remote: Remote,
     /// Fetches every remote picture, so that those from one server share its connections.
     agent: ureq::Agent,
+    /// The servers that answered the last time one of their pictures was settled.
+    answering: Arc<Mutex<HashSet<u64>>>,
+    /// The servers of the pictures that got no answer, until those are asked for again: once each.
+    unanswered: HashMap<String, Option<u64>>,
+    /// Some of those may be asked for again: request them.
+    pub again: bool,
     /// The last palette all of whose formulas were drawn: they stand in for the next one's until
     /// those are, so a change of theme never shows a formula's source or moves the page.
     pub before: Option<u32>,
@@ -239,8 +253,11 @@ impl Default for Media {
             tx,
             rx,
             local: Pool::new(std::thread::available_parallelism().map_or(2, |n| n.get().min(4))),
-            remote: Remote { queue: Arc::default(), patience: PATIENCE },
+            remote: Remote { queue: Arc::default(), patience: PATIENCE, start: start_thread },
             agent: agent(SILENCE),
+            answering: Default::default(),
+            unanswered: HashMap::new(),
+            again: false,
             before: None,
             #[cfg(test)]
             missed: Default::default(),
@@ -336,6 +353,23 @@ impl Media {
         }
     }
 
+    /// Has the pictures that got no answer from a server that `may` be asked now asked for again,
+    /// unless they have been.
+    fn ask_again(&mut self, may: impl Fn(u64) -> bool) {
+        for (key, server) in &mut self.unanswered {
+            if server.is_some_and(&may) && matches!(self.assets.get(key), Some(Asset::Failed(_))) {
+                *server = None;
+                self.assets.remove(key);
+                self.again = true;
+            }
+        }
+    }
+
+    /// The reader came back to a document.
+    pub fn shown_again(&mut self) {
+        self.ask_again(|_| true);
+    }
+
     /// Fetches the remote pictures still waiting, in the order of `keys`.
     pub fn fetch_in_order(&mut self, keys: &[String]) {
         let mut queue = self.remote.queue.lock().unwrap();
@@ -425,11 +459,23 @@ impl Media {
             }
             ImageSrc::Remote(url) => {
                 let (agent, server, of) = (self.agent.clone(), server(&url), key.clone());
+                let answering = self.answering.clone();
                 let heard = Arc::new(Mutex::new(Instant::now()));
                 let last = heard.clone();
-                let job = self.job(move || match fetch(&agent, &url, &last) {
-                    Ok(bytes) => decode(key, bytes, None),
-                    Err(e) => Done::Failed(key, e.to_string()),
+                let job = self.job(move || {
+                    use ureq::Error::{ConnectionFailed, HostNotFound, Io, Timeout};
+                    let met = answering.lock().unwrap().contains(&server);
+                    let got = fetch(&agent, &url, &last, met);
+                    let none =
+                        matches!(got, Err(Io(_) | Timeout(_) | HostNotFound | ConnectionFailed));
+                    let mut answering = answering.lock().unwrap();
+                    _ = if none { answering.remove(&server) } else { answering.insert(server) };
+                    drop(answering);
+                    match got {
+                        Ok(bytes) => decode(key, bytes, None),
+                        Err(e) if none => Done::Unanswered(key, server, e.to_string()),
+                        Err(e) => Done::Failed(key, e.to_string()),
+                    }
                 });
                 let picture = Waiting { key: of, server, heard, job };
                 self.remote.queue.lock().unwrap().waiting.push(picture);
@@ -505,7 +551,15 @@ impl Media {
                         self.assets.insert(key, Asset::Failed(err));
                     }
                 }
+                Done::Unanswered(key, server, err) => {
+                    self.unanswered.entry(key.clone()).or_insert(Some(server));
+                    self.assets.insert(key, Asset::Failed(err));
+                }
             }
+        }
+        if !self.unanswered.is_empty() {
+            let answering = self.answering.lock().unwrap().clone();
+            self.ask_again(|server| answering.contains(&server));
         }
         // Raster files report their size once Rune's decoder is done.
         let mut still = Vec::new();
@@ -540,21 +594,21 @@ fn agent(silence: Duration) -> ureq::Agent {
     ureq::Agent::new_with_config(config.build())
 }
 
-fn fetch(agent: &ureq::Agent, url: &str, heard: &Heard) -> Result<Vec<u8>, ureq::Error> {
-    let get = || {
-        let body = agent.get(url).call()?.into_body();
-        let mut body = body.into_with_config().limit(MAX_IMAGE_BYTES).reader();
-        let (mut bytes, mut part) = (Vec::new(), vec![0; 64 * 1024]);
-        loop {
-            *heard.lock().unwrap() = Instant::now();
-            match body.read(&mut part)? {
-                0 => return Ok(bytes),
-                n => bytes.extend_from_slice(&part[..n]),
-            }
-        }
-    };
+/// `met`: the server has answered before, so a connection to it may have been kept.
+fn fetch(agent: &ureq::Agent, url: &str, heard: &Heard, met: bool) -> Result<Vec<u8>, ureq::Error> {
+    let ask = || agent.get(url).call();
     // A server can close a kept connection just as it's used again.
-    get().or_else(|e| if matches!(e, ureq::Error::Io(_)) { get() } else { Err(e) })
+    let answer =
+        ask().or_else(|e| if met && matches!(e, ureq::Error::Io(_)) { ask() } else { Err(e) })?;
+    let mut body = answer.into_body().into_with_config().limit(MAX_IMAGE_BYTES).reader();
+    let (mut bytes, mut part) = (Vec::new(), vec![0; 64 * 1024]);
+    loop {
+        *heard.lock().unwrap() = Instant::now();
+        match body.read(&mut part)? {
+            0 => return Ok(bytes),
+            n => bytes.extend_from_slice(&part[..n]),
+        }
+    }
 }
 
 fn looks_svg(bytes: &[u8]) -> bool {
@@ -680,39 +734,36 @@ mod tests {
 
     #[test]
     fn thousands_of_requests_share_a_few_threads_and_all_land() {
-        // But for those of the tests of remote pictures.
-        let threads = || {
-            let names = std::fs::read_dir("/proc/self/task").into_iter().flatten().flatten();
-            let names = names.filter_map(|t| std::fs::read_to_string(t.path().join("comm")).ok());
-            names.filter(|name| !["test-server", "mdow-remote"].contains(&name.trim())).count()
-        };
-        let before = threads();
+        // Each wakes the window from the thread it ran on.
+        let ran = Arc::new(Mutex::new(HashSet::new()));
+        let threads = ran.clone();
         let mut media = Media::default();
-        media.setup(Arc::new(|| {}));
+        media.setup(Arc::new(move || {
+            _ = threads.lock().unwrap().insert(std::thread::current().id())
+        }));
         let p = Palette::get(false);
         let files: Vec<ImageSrc> = (0..1500)
             .map(|i| ImageSrc::File(std::path::PathBuf::from(format!("/nonexistent/{i}.png"))))
             .collect();
         files.iter().for_each(|src| media.request_image(src));
         (0..500).for_each(|i| media.request_inline_math(&format!("x^{{{i}}}"), &p, 16.0));
-        // Other tests run alongside and have threads of their own, but not hundreds.
-        if cfg!(target_os = "linux") {
-            assert!(threads() < before + 50, "{before} threads, then {}", threads());
-        }
         let began = std::time::Instant::now();
         while media.loading() {
             assert!(began.elapsed().as_secs() < 60, "everything lands");
             std::thread::sleep(std::time::Duration::from_millis(5));
             media.poll();
         }
+        let ran = ran.lock().unwrap().len();
+        assert!((1..=4).contains(&ran), "{ran} threads");
         assert_eq!(media.assets.len(), 2000);
         assert!(files.iter().all(|f| matches!(media.get(&image_key(f)), Some(Asset::Failed(_)))));
         let formulas = media.assets.values().filter(|a| matches!(a, Asset::Ready(..))).count();
         assert_eq!(formulas, 500);
     }
 
-    use crate::tests::{Server, answer};
-    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    use crate::app::App;
+    use crate::tests::{Server, TempDir, answer};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 
     /// Polls until `done`, for ten seconds at most.
     fn until(media: &mut Media, what: &str, done: impl Fn(&Media) -> bool) {
@@ -725,7 +776,7 @@ mod tests {
     }
 
     fn started(silence: Duration, patience: Duration) -> Media {
-        let remote = Remote { queue: Arc::default(), patience };
+        let remote = Remote { queue: Arc::default(), patience, start: start_thread };
         let mut media = Media { agent: agent(silence), remote, ..Media::default() };
         media.setup(Arc::new(|| {}));
         media
@@ -733,24 +784,6 @@ mod tests {
 
     fn here(media: &Media, src: &ImageSrc) -> bool {
         matches!(media.get(&image_key(src)), Some(Asset::Ready(..)))
-    }
-
-    #[test]
-    fn a_silent_server_holds_up_no_other_and_its_pictures_fail_in_the_end() {
-        let silent = Server::new(|_, _, _| {
-            std::thread::sleep(Duration::from_secs(60));
-            false
-        });
-        let good = Server::new(|_, _, stream| answer(stream, "200 OK", "", 40));
-        let mut media = started(Duration::from_secs(2), SILENCE);
-        let stuck: Vec<_> = (0..PER_HOST + 1).map(|i| silent.picture(i)).collect();
-        let fine: Vec<_> = (0..20).map(|i| good.picture(i)).collect();
-        stuck.iter().chain(&fine).for_each(|src| media.request_image(src));
-        until(&mut media, "the others come", |m| fine.iter().all(|src| here(m, src)));
-        let waits = |src| matches!(media.get(&image_key(src)), Some(Asset::Pending));
-        assert!(stuck.iter().all(waits), "before any of the silent server's is given up");
-        until(&mut media, "those fail", |m| !m.loading());
-        assert!(stuck.iter().all(|s| matches!(media.get(&image_key(s)), Some(Asset::Failed(_)))));
     }
 
     fn stalling() -> Server {
@@ -775,7 +808,7 @@ mod tests {
     #[test]
     fn pictures_that_stall_hold_up_the_rest_for_a_moment_only() {
         // On the same server, and over enough others to take up all that's fetched at once.
-        for (servers, each) in [(1, 8), (5, 6)] {
+        for (servers, each) in [(1, 8), (REMOTE_AT_ONCE / PER_HOST, 5)] {
             let servers: Vec<_> = (0..servers).map(|_| stalling()).collect();
             let other = stalling();
             let good = if servers.len() == 1 { &servers[0] } else { &other };
@@ -793,6 +826,18 @@ mod tests {
             assert!(media.loading(), "the others are still waited for");
             assert_eq!(media.poll_in(), None, "with nothing left to start, it sleeps");
         }
+    }
+
+    #[test]
+    fn five_silent_servers_hold_up_no_other() {
+        let (silent, good): (Vec<_>, _) = ((0..5).map(|_| stalling()).collect(), stalling());
+        let mut media = started(SILENCE, SILENCE);
+        for i in 0..13 {
+            silent.iter().for_each(|s| media.request_image(&s.picture(format!("stall{i}"))));
+        }
+        let fine: Vec<_> = (0..20).map(|i| good.picture(i)).collect();
+        fine.iter().for_each(|src| media.request_image(src));
+        until(&mut media, "the good ones come", |m| fine.iter().all(|src| here(m, src)));
     }
 
     #[test]
@@ -945,5 +990,274 @@ mod tests {
             until(&mut media, "it's settled", |m| !m.loading());
             assert_eq!((here(&media, &src), server.asked()), (name != "never", asked), "{name}");
         }
+    }
+
+    /// A window with `media`, and a document in `dir` for each of `docs`: pictures' addresses.
+    fn window(
+        key: &str,
+        media: Media,
+        dir: &std::path::Path,
+        docs: &[Vec<String>],
+    ) -> (rune::Runtime<App>, Vec<std::path::PathBuf>) {
+        let write = |(i, doc): (usize, &Vec<String>)| {
+            let path = dir.join(format!("{i}.md"));
+            let text: String = doc.iter().map(|url| format!("![]({url}) ")).collect();
+            std::fs::write(&path, format!("Text.\n\n{text}\n")).unwrap();
+            path
+        };
+        let docs = docs.iter().enumerate().map(write).collect();
+        let mut rt = crate::tests::runtime_keyed(key, Vec::new());
+        rt.state.media = media;
+        (rt, docs)
+    }
+
+    /// Draws frames until every picture is settled.
+    fn settle(rt: &mut rune::Runtime<App>) {
+        let began = Instant::now();
+        rt.frame(1.0 / 60.0);
+        while rt.state.media.loading() {
+            assert!(began.elapsed().as_secs() < 30, "every picture is settled");
+            std::thread::sleep(Duration::from_millis(2));
+            rt.frame(1.0 / 60.0);
+        }
+    }
+
+    fn urls(server: &Server, count: usize) -> Vec<String> {
+        (0..count).map(|i| format!("{}/{i}.svg", server.url)).collect()
+    }
+
+    fn shown(rt: &rune::Runtime<App>, url: &str) -> bool {
+        here(&rt.state.media, &ImageSrc::Remote(url.into()))
+    }
+
+    /// Waits as a server that never answers does, until it's given up.
+    fn never(stream: &mut std::net::TcpStream) -> bool {
+        let _ = stream.read(&mut [0]);
+        false
+    }
+
+    #[test]
+    fn pictures_a_dead_line_left_out_come_once_its_back() {
+        let up = Arc::new(AtomicBool::new(false));
+        let line = up.clone();
+        let server = Server::new(move |_, before, stream| {
+            while before >= 15 && !line.load(SeqCst) {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            answer(stream, "200 OK", "", 40)
+        });
+        let dir = TempDir::new("outage");
+        let all = urls(&server, 39);
+        let media = started(Duration::from_millis(500), Duration::from_millis(50));
+        let (mut rt, docs) = window("outage", media, &dir, std::slice::from_ref(&all));
+        rt.update(|s, tx| s.open_paths(&docs, tx));
+        let began = Instant::now();
+        let failed = |rt: &rune::Runtime<App>| !rt.state.media.unanswered.is_empty();
+        while !failed(&rt) || server.asked() <= 15 + HOST_THREADS {
+            assert!(began.elapsed().as_secs() < 10, "some fail, and others are asked for");
+            std::thread::sleep(Duration::from_millis(2));
+            rt.frame(1.0 / 60.0);
+        }
+        up.store(true, SeqCst);
+        settle(&mut rt);
+        assert_eq!(all.iter().filter(|url| shown(&rt, url)).count(), 39);
+        assert!(server.asked() < 2 * 39, "{}", server.asked());
+    }
+
+    #[test]
+    fn a_dead_server_is_asked_for_each_picture_once_until_the_reader_comes_back() {
+        for silent in [true, false] {
+            let dead = Server::new(move |_, _, stream| silent && never(stream));
+            let good = Server::new(|_, _, stream| {
+                std::thread::sleep(Duration::from_millis(20));
+                answer(stream, "200 OK", "", 40)
+            });
+            let dir = TempDir::new("dead");
+            let (lost, fine) = (urls(&dead, 10), urls(&good, 60));
+            let media = started(Duration::from_secs(1), Duration::from_millis(50));
+            let both = [[lost, fine.clone()].concat(), Vec::new()];
+            let (mut rt, docs) = window("dead", media, &dir, &both);
+            rt.update(|s, tx| s.open_in_front(&docs[0], true, tx));
+            settle(&mut rt);
+            assert!(fine.iter().all(|url| shown(&rt, url)));
+            assert_eq!(dead.asked(), 10, "silent: {silent}");
+            rt.update(|s, tx| s.open_in_front(&docs[1], true, tx));
+            for _ in 0..3 {
+                rt.update(|s, tx| s.select_tab(1, tx));
+                settle(&mut rt);
+                rt.update(|s, tx| s.select_tab(0, tx));
+                settle(&mut rt);
+            }
+            assert_eq!(dead.asked(), 20, "however often its tab comes forward");
+        }
+    }
+
+    #[test]
+    fn a_picture_that_came_when_reloaded_stays_as_its_tab_comes_forward() {
+        let up = Arc::new(AtomicBool::new(false));
+        let line = up.clone();
+        let server =
+            Server::new(move |_, _, stream| line.load(SeqCst) && answer(stream, "200 OK", "", 40));
+        let dir = TempDir::new("reloaded");
+        let picture = urls(&server, 1);
+        let media = started(SILENCE, SILENCE);
+        let (mut rt, docs) = window("reloaded", media, &dir, std::slice::from_ref(&picture));
+        rt.update(|s, tx| s.open_paths(&docs, tx));
+        settle(&mut rt);
+        assert!(!shown(&rt, &picture[0]));
+        up.store(true, SeqCst);
+        rt.update(|s, tx| s.run(crate::app::Cmd::Reload, tx));
+        settle(&mut rt);
+        assert!(shown(&rt, &picture[0]));
+        rt.update(|s, tx| s.select_tab(0, tx));
+        settle(&mut rt);
+        assert!(shown(&rt, &picture[0]));
+        assert_eq!(server.asked(), 2);
+    }
+
+    #[test]
+    fn pictures_come_on_fewer_threads_when_no_more_can_be_started() {
+        static LEFT: AtomicUsize = AtomicUsize::new(0);
+        fn start(work: Job) -> std::io::Result<()> {
+            if LEFT.load(SeqCst) == 0 {
+                return Err(std::io::Error::other("no more threads"));
+            }
+            LEFT.fetch_sub(1, SeqCst);
+            start_thread(work)
+        }
+        let server = Server::new(|_, _, stream| answer(stream, "200 OK", "", 40));
+        let mut media = started(SILENCE, SILENCE);
+        media.remote.start = start;
+        let all: Vec<_> = (0..20).map(|i| server.picture(i)).collect();
+        all.iter().for_each(|src| media.request_image(src));
+        media.poll();
+        assert_eq!(server.asked(), 0);
+        assert!(media.loading() && media.poll_in().is_some(), "it's tried again");
+        LEFT.store(1, SeqCst);
+        until(&mut media, "one thread fetches them all", |m| !m.loading());
+        assert!(all.iter().all(|src| here(&media, src)));
+        assert_eq!((server.asked(), server.connections.load(SeqCst)), (20, 1));
+    }
+
+    /// Documents opened, reloaded and closed at random, with pictures from servers of every kind.
+    /// `MDOW_CASES` runs more of them, and `MDOW_SEED` starts from another.
+    #[test]
+    fn whatever_servers_do_each_picture_is_settled_and_asked_for_once_at_a_time() {
+        let set = |name, or| std::env::var(name).map_or(or, |n| n.parse::<u64>().unwrap());
+        let (first, cases) = (set("MDOW_SEED", 1), set("MDOW_CASES", 8));
+        let next = std::sync::atomic::AtomicU64::new(first);
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    loop {
+                        let seed = next.fetch_add(1, SeqCst);
+                        if seed >= first + cases {
+                            return;
+                        }
+                        random_case(seed);
+                    }
+                });
+            }
+        });
+    }
+
+    fn random_case(seed: u64) {
+        static STARTS: AtomicUsize = AtomicUsize::new(0);
+        fn start(work: Job) -> std::io::Result<()> {
+            if STARTS.fetch_add(1, SeqCst) % 3 == 2 {
+                return Err(std::io::Error::other("not this one"));
+            }
+            start_thread(work)
+        }
+        let mut state = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+        let mut random = move |below: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 33) as usize % below
+        };
+        // Good, slow, silent, closing at once, dropping halfway, and refusing.
+        let twice = Arc::new(Mutex::new(Vec::new()));
+        let servers: Vec<Server> = (0..6)
+            .map(|kind| {
+                let (now, twice) = (Mutex::new(HashSet::new()), twice.clone());
+                Server::new(move |head, before, stream| {
+                    use std::io::Write;
+                    // One that was given up takes a moment to notice.
+                    let began = Instant::now();
+                    while !now.lock().unwrap().insert(head.to_string()) {
+                        if began.elapsed().as_secs() > 5 {
+                            twice.lock().unwrap().push(head.to_string());
+                            return false;
+                        }
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    let open = match kind {
+                        0 => answer(stream, "200 OK", "", 40),
+                        1 => {
+                            std::thread::sleep(Duration::from_millis(before as u64 * 7 % 40));
+                            answer(stream, "200 OK", "", 40)
+                        }
+                        2 => never(stream),
+                        3 => false,
+                        4 => {
+                            let _ = stream
+                                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 90\r\n\r\n<svg");
+                            false
+                        }
+                        _ => answer(stream, "503 Busy", "", 40),
+                    };
+                    now.lock().unwrap().remove(head);
+                    open
+                })
+            })
+            .collect();
+        let mut picture = |_| format!("{}/{}.svg", servers[random(6)].url, random(12));
+        let docs: Vec<Vec<String>> =
+            [20, 20, 6, 1].map(|n| (0..n).map(&mut picture).collect()).into();
+        let dir = TempDir::new("random");
+        let mut media = started(Duration::from_secs(1), Duration::from_millis(50));
+        media.remote.start = start;
+        let (mut rt, paths) = window(&format!("random-{seed}"), media, &dir, &docs);
+        for _ in 0..12 {
+            let (doc, tab) = (&paths[random(paths.len())], random(rt.state.tabs.len()));
+            let what = random(6);
+            rt.update(|s, tx| match what {
+                0 => s.open_in_front(doc, true, tx),
+                1 => s.open_in_front(doc, false, tx),
+                2 => s.open_paths(std::slice::from_ref(doc), tx),
+                3 => s.select_tab(tab, tx),
+                4 => s.close_tab(tab, tx),
+                _ => s.run(crate::app::Cmd::Reload, tx),
+            });
+            for _ in 0..random(20) {
+                std::thread::sleep(Duration::from_millis(2));
+                rt.frame(1.0 / 60.0);
+            }
+        }
+        settle(&mut rt);
+        assert_eq!(*twice.lock().unwrap(), [""; 0], "seed {seed}: asked for twice at once");
+        for tab in &rt.state.tabs {
+            let Some(at) = paths.iter().position(|path| tab.pane().path() == Some(path)) else {
+                continue;
+            };
+            for url in &docs[at] {
+                let good = servers[..2].iter().any(|server| url.starts_with(&server.url));
+                let asset = rt.state.media.get(&format!("url:{url}"));
+                match asset {
+                    Some(Asset::Ready(..)) => assert!(good, "seed {seed}: {url} shows"),
+                    Some(Asset::Failed(why)) => assert!(!good, "seed {seed}: {url}: {why}"),
+                    _ => panic!("seed {seed}: {url} is neither shown nor failed"),
+                }
+            }
+        }
+        // Each thread has a hold of the queue.
+        let began = Instant::now();
+        while Arc::strong_count(&rt.state.media.remote.queue) > 1 {
+            assert!(began.elapsed().as_secs() < 5, "seed {seed}: a thread is left");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let queue = rt.state.media.remote.queue.lock().unwrap();
+        assert!(queue.waiting.is_empty() && queue.fetching.is_empty(), "seed {seed}");
     }
 }
