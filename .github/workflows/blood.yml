@@ -1,0 +1,96 @@
+name: Blood
+
+# Builds and tests Mdow in Blood (apps/blood) on Linux and on a Mac, and uploads the Mac app, signed
+# ad hoc, as an artifact. No release has it yet.
+'on':
+  pull_request:
+    paths:
+      - 'apps/blood/**'
+      - '.github/workflows/blood.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'apps/blood/**'
+      - '.github/workflows/blood.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: blood-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  blood:
+    name: blood (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: boat-large, target: linux-x64 }
+          - { os: macos-26, target: macos-arm64 }
+    defaults:
+      run:
+        working-directory: apps/blood
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install what it links and draws with
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends clang lld pkg-config libwayland-dev libxkbcommon-dev \
+            libxcb1-dev libxcb-randr0-dev libfreetype-dev libharfbuzz-dev libfribidi-dev libfontconfig-dev \
+            libvulkan-dev mesa-vulkan-drivers
+
+      # The version package.lock was made with.
+      - name: Install Blood
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          version=$(sed -n 's|.*refs/tags/v\([0-9.]*\)".*|\1|p' package.lock | sort -u)
+          file=blood-$version-$TARGET.tar.gz
+          mkdir "$RUNNER_TEMP/dl" "$RUNNER_TEMP/blood"
+          gh release download "v$version" -R anomalyco/blood -p "$file" -p SHA256SUMS.txt -D "$RUNNER_TEMP/dl"
+          cd "$RUNNER_TEMP/dl"
+          grep " [*]\{0,1\}$file\$" SHA256SUMS.txt | shasum -a 256 -c -
+          tar xzf "$file" -C "$RUNNER_TEMP/blood"
+          bin=$(find "$RUNNER_TEMP/blood" -type f -name blood -perm -100 | head -1)
+          "$bin" --version
+          dirname "$bin" >> "$GITHUB_PATH"
+
+      - name: Test
+        run: |
+          failed=''
+          for p in secrets desktop data notion md svg kit look reader media doc companion mdow ui; do
+            echo "::group::$p"
+            blood test "$p" || failed="$failed $p"
+            echo '::endgroup::'
+          done
+          [ -z "$failed" ] || { echo "::error::these packages' tests failed:$failed"; exit 1; }
+
+      - name: Build
+        if: runner.os == 'Linux'
+        run: |
+          tools/build.sh --release -o bin/mdow-release
+          bin/mdow-release --snap "$RUNNER_TEMP/readme.png" README.md
+          test -s "$RUNNER_TEMP/readme.png"
+
+      - name: Build the app
+        if: runner.os == 'macOS'
+        run: |
+          tools/package-mac.sh
+          "dist/Mdow (Blood).app/Contents/MacOS/mdow-blood" --snap "$RUNNER_TEMP/readme.png" README.md
+          test -s "$RUNNER_TEMP/readme.png"
+          ditto -c -k --keepParent "dist/Mdow (Blood).app" dist/Mdow-Blood.zip
+
+      - uses: actions/upload-artifact@v7
+        if: runner.os == 'macOS'
+        with:
+          name: mdow-blood-mac
+          path: apps/blood/dist/Mdow-Blood.zip
+          compression-level: 0
