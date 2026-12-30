@@ -463,7 +463,7 @@ pub fn Scene.step_motion<Msg>(mut w: ui.Scene<Msg>, dt_ns: u64) -> u64 { w.clock
 /// false when only a future `Cmds.after` timer is queued, so hosts can wait until `next_deadline_ns`.
 @budget(max_heap_allocs: 0)
 pub fn Scene.wants_frame_now<Msg>(w: ui.Scene<Msg>) -> bool {
-    w.wants_frame_at_same_time() || moving(w)
+    w.wants_frame_at_same_time() || moving(w) || w.slab.v.decl.drifting()
 }
 
 /// After a step, whether another frame can change the scene with the clock held still.
@@ -852,7 +852,7 @@ priv fn pixel_scale_dirty<Msg>(w: ui.Scene<Msg>) -> bool {
 
 @budget(max_heap_allocs: 0)
 priv fn moving<Msg>(w: ui.Scene<Msg>) -> bool {
-    springing(w) || w.motion.busy(w.shown_ns) || w.eph.scroll_busy(w.shown_ns) || w.eph.scroll_clock != w.last_commit_scroll_clock || pixel_scale_dirty(w) || w.slab.v.decl.drifting()
+    springing(w) || w.motion.busy(w.shown_ns) || w.eph.scroll_busy(w.shown_ns) || w.eph.scroll_clock != w.last_commit_scroll_clock || pixel_scale_dirty(w) || w.slab.v.decl.drifted(w.shown_ns, w.now_ns)
 }
 
 /// Internal to `pkg/ui`: swaps `w.slab.v` and `w.draft` so single-site inline pump loops always

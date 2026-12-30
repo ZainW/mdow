@@ -322,7 +322,9 @@ Blood:
 - `View.input_keeps_focus` (`view.blood`, `accept_input_down` in `step.blood`): a press the node takes leaves the
   keyboard where it was, for a scroll bar beside a search field.
 - `Drift.Breathe.behind_ns` and `Drift.Radar` (`canvas.blood`): strokes that breathe one after another,
-  and the dots of rune-kit's spinner, which step 30 times a second.
+  and the dots of rune-kit's spinner. Both step 30 times a second, and a window in which nothing else moves
+  is painted only as they step (`Decl.drifted` in `slab/slab.blood`, `moving` in `step.blood`).
+- `View.still` (`view.blood`): whether the window was asked for less motion.
 - `View.spring_from(name, from, …)` (`view.blood`, `motion/book.blood`): a number for something that comes into an
   open window, which starts at `from`. A tab grows with it.
 
