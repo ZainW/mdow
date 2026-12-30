@@ -1,6 +1,6 @@
 /// Search in the folder (⇧⌘F): every document of the tab's folder searched as find searches the
 /// one in front, through the text the reader draws. Each edit drops the search running and starts
-/// another after a short pause.
+/// another.
 ///
 /// Rust runs a search on a thread of its own and tells it to stop. Here a search is jobs for the
 /// app's workers, each a stretch of the folder: `land` asks for the next stretch, or, when the
@@ -13,10 +13,13 @@ pub const MAX_MATCHES: u64 = 2000
 /// Larger documents aren't searched, and the results say how many: parsing one stalls every
 /// search for seconds. Find in the document still reaches it.
 priv const MAX_BYTES: u64 = 4 << 20
-/// How long after an edit a search starts.
+/// How long a search waits once documents have changed: more changes often follow.
 priv const PAUSE_MS: i64 = 100
 /// The most pauses out at once, each of which holds a worker.
 priv const MAX_PAUSES: u64 = 2
+/// How long a search runs before its spinner shows, in seconds. Most end within a frame or two, and
+/// it would blink at every key.
+priv const SPIN_AFTER: f64 = 0.1
 /// How much one job reads, in bytes of documents: a changed query waits for it.
 priv const STRETCH: u64 = 1 << 20
 /// A document read before costs this much less to search than one to read.
@@ -75,7 +78,7 @@ priv struct Search {
 
 /// Something for a worker to do. `run` does it.
 pub enum Job {
-    /// Wait a little in case more is typed.
+    /// Wait a little in case more documents change.
     Pause(u64)
     /// Search a stretch of the folder.
     Search(Search)
@@ -242,13 +245,18 @@ pub struct FolderSearch {
     pub jobs: Vec<Job> = []
     /// Bumped by each search: what lands with a number behind isn't wanted.
     priv generation: u64 = 0
-    /// Where the texts read so far are. None while a job has them.
-    priv cache: Option<Cache> = .Some(Cache {})
-    /// The folder changed while a job had them, so they go when they're back.
-    priv stale: bool = false
+    /// The texts read so far, but for those a job has.
+    priv cache: Cache = Cache {}
+    /// The first search since the folder last changed: what an earlier one read isn't kept.
+    priv kept_from: u64 = 0
+    /// The folder each search at work reads, by generation. One at a time does, so that no document
+    /// is read twice at once and a share that's gone holds one worker; it holds up no other folder's.
+    priv out: Vec<(u64, str)> = []
     /// The documents to search for `generation`, until its search starts.
     priv waiting: Option<Vec<str>> = .None
-    /// The pause since the last edit is over.
+    /// Documents changed since the last `poll`.
+    priv edited: bool = false
+    /// The pause since they last did is over.
     priv rested: bool = false
     priv pauses: u64 = 0
     /// Something landed since the last `poll`.
@@ -260,6 +268,9 @@ pub struct FolderSearch {
     /// open: a match of the last query would open with find on this one.
     priv results_for: Option<(str, str)> = .None
     pub running: bool = false
+    /// When its spinner shows, while one runs, and whether it does.
+    priv spin_at: Option<f64> = .None
+    pub spins: bool = false
     /// Files whose matches are folded away.
     pub collapsed: Set<str> = Set.new<str>()
     /// The match the field's Up and Down keys moved to, by file and ordinal.
@@ -276,6 +287,7 @@ pub fn FolderSearch.new() -> FolderSearch { FolderSearch {} }
 pub fn FolderSearch.poll(mut f: FolderSearch, folder: Option<str>, query: str, headless: bool, files: || -> Vec<str>) -> bool
     needs { std.sys.Fs } {
     let changed = std.mem.replace(mut f.news, false)
+    let edited = std.mem.replace(mut f.edited, false)
     let same = match f.asked {
         .Some((asked, q)) => folder is .Some(now) && asked == now && q == query
         .None => folder.is_none()
@@ -285,13 +297,14 @@ pub fn FolderSearch.poll(mut f: FolderSearch, folder: Option<str>, query: str, h
         .Some((asked, _)) => !(folder is .Some(now) && asked == now)
         .None => folder.is_some()
     }
-    if elsewhere {
-        if f.cache.is_some() { f.cache = .Some(Cache {}) } else { f.stale = true }
-    }
     f.asked = if folder is .Some(now) { .Some((now.clone(), query.clone())) } else { .None }
     f.generation += 1
+    if elsewhere {
+        f.cache = Cache {}
+        f.kept_from = f.generation
+    }
     f.waiting = .None
-    f.rested = false
+    f.rested = !edited
     if folder.is_none() || query.is_empty() {
         f.results = .None
         f.selected = .None
@@ -301,7 +314,7 @@ pub fn FolderSearch.poll(mut f: FolderSearch, folder: Option<str>, query: str, h
     }
     let paths = files()
     if headless {
-        let s = begin(f.generation, move paths, query, std.mem.replace(mut f.cache, .None) ?? Cache {})
+        let s = begin(f.generation, move paths, query, std.mem.replace(mut f.cache, Cache {}))
         search_all(mut s)
         f.finish(move s)
         f.news = false
@@ -309,8 +322,33 @@ pub fn FolderSearch.poll(mut f: FolderSearch, folder: Option<str>, query: str, h
     }
     f.running = true
     f.waiting = .Some(move paths)
-    f.pause()
+    if edited { f.pause() } else { f.start() }
     true
+}
+
+/// In place of `poll` while the panel is hidden. A search under way ends as it would, and what
+/// changes is searched once the panel is shown.
+pub fn FolderSearch.poll_hidden(mut f: FolderSearch, folder: Option<str>) {
+    // Another folder's edits aren't heard of from here on, so coming back to it searches it again.
+    if f.asked is .Some((asked, _)) && !(folder is .Some(now) && asked == now) { f.rescan() }
+    if f.asked.is_none() { f.cache = Cache {} }
+}
+
+/// Shows the spinner of a search that takes a while. Whether it came or went, and when to ask again.
+pub fn FolderSearch.poll_spinner(mut f: FolderSearch, now: f64) -> (bool, Option<f64>) {
+    f.spin_at = if f.running { .Some(f.spin_at ?? now + SPIN_AFTER) } else { .None }
+    let spins = f.spin_at is .Some(at) && at <= now
+    let changed = std.mem.replace(mut f.spins, spins) != spins
+    (changed, if spins { .None } else { f.spin_at })
+}
+
+/// Starts the search that waits, once it's rested and it's the folder's turn.
+priv fn FolderSearch.start(mut f: FolderSearch) {
+    let .Some((folder, query)) = f.asked.clone() else { return }
+    if !f.rested || f.waiting.is_none() || f.out.any({ o => o.1 == folder }) { return }
+    let paths = std.mem.replace(mut f.waiting, .None) ?? []
+    f.out.push((f.generation, move folder))
+    f.jobs.push(.Search(begin(f.generation, move paths, query, std.mem.replace(mut f.cache, Cache {}))))
 }
 
 priv fn FolderSearch.pause(mut f: FolderSearch) {
@@ -325,7 +363,7 @@ pub fn FolderSearch.land(mut f: FolderSearch, move l: Landed) {
         .Paused(generation) => {
             f.pauses -= 1
             if generation == f.generation { f.rested = true }
-            // More was typed since, with as many pauses out as there can be: wait once more.
+            // More changed since, with as many pauses out as there can be: wait once more.
             else if f.waiting.is_some() && !f.rested && f.pauses == 0 { f.pause() }
         }
         .Searched(s) => {
@@ -333,26 +371,24 @@ pub fn FolderSearch.land(mut f: FolderSearch, move l: Landed) {
                 f.jobs.push(.Search(move s))
                 return
             }
+            f.out.retain { o => o.0 != s.generation }
             if s.generation == f.generation {
                 f.news = true
                 f.finish(move s)
-            } else { f.keep(std.mem.replace(mut s.cache, Cache {})) }
+            } else { f.keep(move s) }
         }
     }
-    if !f.rested || f.cache.is_none() || f.waiting.is_none() { return }
-    let paths = std.mem.replace(mut f.waiting, .None) ?? []
-    let query = if f.asked is .Some((_, q)) { q.clone() } else { "" }
-    let cache = std.mem.replace(mut f.cache, .None) ?? Cache {}
-    f.jobs.push(.Search(begin(f.generation, move paths, query, move cache)))
+    f.start()
 }
 
-priv fn FolderSearch.keep(mut f: FolderSearch, move cache: Cache) {
-    f.cache = .Some(if std.mem.replace(mut f.stale, false) { Cache {} } else { move cache })
+/// Keeps what a search has read for the next.
+priv fn FolderSearch.keep(mut f: FolderSearch, move s: Search) {
+    if s.generation >= f.kept_from { f.cache = std.mem.replace(mut s.cache, Cache {}) }
 }
 
 priv fn FolderSearch.finish(mut f: FolderSearch, move s: Search) {
-    f.keep(std.mem.replace(mut s.cache, Cache {}))
     f.results = .Some(std.mem.replace(mut s.results, Results {}))
+    f.keep(move s)
     f.results_for = f.asked.clone()
     f.selected = .None
     f.running = false
@@ -386,6 +422,7 @@ pub fn FolderSearch.step(mut f: FolderSearch, forward: bool) {
 pub fn FolderSearch.rescan(mut f: FolderSearch) {
     f.asked = .None
     f.waiting = .None
+    f.edited = true
     f.rested = false
     f.generation += 1
 }

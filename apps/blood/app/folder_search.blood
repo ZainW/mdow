@@ -219,12 +219,12 @@ priv fn list(g: mdow.Shared, s: mdow.App, p: look.Palette, folder: str, r: data.
     }
 }
 
-priv fn status(s: mdow.App, summary: str, running: bool, p: look.Palette, mut v: ui.View<mdow.Msg>) {
+priv fn status(s: mdow.App, summary: str, spins: bool, p: look.Palette, mut v: ui.View<mdow.Msg>) {
     v.row("search-status", ui.Box { h: .Fixed(22.0), gap: 6.0, align: .Center, pad: ui.Insets.xy(18.0, 0.0) }) { mut v =>
         let ty = kit.sans(11.0, kit.MEDIUM).tabular()
-        let room = s.sidebar_width() - 36.0 - (if running { 24.0 } else { 0.0 })
+        let room = s.sidebar_width() - 36.0 - (if spins { 24.0 } else { 0.0 })
         kit.line(mut v, "summary", summary, ty, p.tertiary, .Fixed(std.f32.min(kit.width_of(mut v, summary, ty), room)))
-        if running {
+        if spins {
             v.spacer("room", .Fill, .Fixed(1.0))
             kit.spinner(mut v, "progress", 12.0, p.tertiary)
         }
@@ -240,7 +240,7 @@ pub fn view(g: mdow.Shared, s: mdow.App, p: look.Palette, mut v: ui.View<mdow.Ms
             return
         }
         let .Some(r) = fs.results else {
-            if fs.running { status(s, "Searching…", true, p, mut v) }
+            if fs.running { status(s, "Searching…", fs.spins, p, mut v) }
             else { mdow.sidebar.empty("Search the text of every document in this folder.", "", s, p, mut v) }
             return
         }
@@ -249,7 +249,7 @@ pub fn view(g: mdow.Shared, s: mdow.App, p: look.Palette, mut v: ui.View<mdow.Ms
             1 => "1 match"
             n => "${data.search.count(n)} matches in ${data.search.documents(r.files.len())}"
         }
-        status(s, summary, fs.running, p, mut v)
+        status(s, summary, fs.spins, p, mut v)
         if r.total > 0 { list(g, s, p, folder.clone(), r, mut v) }
         if r.capped { mdow.sidebar.note("cap", "Showing the first ${data.search.count(data.search.MAX_MATCHES)} matches.", s, p, mut v) }
         if r.too_large > 0 { mdow.sidebar.note("large", data.search.too_large(r.too_large), s, p, mut v) }
