@@ -1060,20 +1060,36 @@ static bool is_emoji_face(CTFontRef font) {
     return [name containsString:@EMOJI_FACE];
 }
 
-// The emoji's font with an emoji as wide as `pt`, as Rune draws them. CoreText makes one up to a quarter
-// wider when text is small, by less and less as it grows, so the size to ask for is closed in on.
+// The emoji's font with a picture as wide as `pt`, as Rune draws them. CoreText makes one a quarter wider
+// up to 16 points, and by less and less up to 24.
 static CTFontRef copy_emoji_font(double pt) {
-    double ask = pt;
+    double ask = pt <= 20.0 ? pt * 0.8 : pt < 24.0 ? pt * 2.0 - 24.0 : pt;
     for (int i = 0; ; i++) {
         CTFontRef font = CTFontCreateWithName(CFSTR(EMOJI_FACE), ask, NULL);
         UniChar smile[2] = { 0xD83D, 0xDE00 };
         CGGlyph glyphs[2] = { 0, 0 };
         if (!font || !CTFontGetGlyphsForCharacters(font, smile, glyphs, 2)) return font;
-        double wide = CTFontGetAdvancesForGlyphs(font, kCTFontOrientationHorizontal, glyphs, NULL, 1);
-        if (i == 6 || !(wide > 0.0) || fabs(wide - pt) < 0.01) return font;
+        double wide = CTFontGetBoundingRectsForGlyphs(font, kCTFontOrientationHorizontal, glyphs, NULL, 1).size.width;
+        if (i == 6 || !(wide > 0.0) || fabs(wide - pt) < 0.001) return font;
         ask *= pt / wide;
         CFRelease(font);
     }
+}
+
+// Has each emoji of a run take exactly `pt`: CoreText gives it whole points, up to one too many.
+static void space_emoji(CFMutableAttributedStringRef text, CTRunRef run, CTFontRef emoji, double pt) {
+    CGGlyph glyph = 0;
+    CTRunGetGlyphs(run, CFRangeMake(0, 1), &glyph);
+    CFNumberRef track = (CFNumberRef)CFDictionaryGetValue(CTRunGetAttributes(run), kCTTrackingAttributeName);
+    double more = 0.0;
+    if (track) CFNumberGetValue(track, kCFNumberDoubleType, &more);
+    more += pt - CTFontGetAdvancesForGlyphs(emoji, kCTFontOrientationHorizontal, &glyph, NULL, 1);
+    // A kern of its own has a letter ignore its tracking, but for one of nothing.
+    CFNumberRef kern = CFNumberCreate(NULL, kCFNumberDoubleType, &more);
+    if (!kern) return;
+    CFAttributedStringRemoveAttribute(text, CTRunGetStringRange(run), kCTTrackingAttributeName);
+    CFAttributedStringSetAttribute(text, CTRunGetStringRange(run), kCTKernAttributeName, kern);
+    CFRelease(kern);
 }
 
 static bool may_be_emoji(UniChar c) {
@@ -1095,6 +1111,7 @@ static CFAttributedStringRef with_emoji(CFAttributedStringRef text, CTFontRef fo
         if (!out) out = CFAttributedStringCreateMutableCopy(NULL, 0, text);
         if (!emoji || !out) break;
         CFAttributedStringSetAttribute(out, CTRunGetStringRange(run), kCTFontAttributeName, emoji);
+        space_emoji(out, run, emoji, CTFontGetSize(font));
     }
     if (emoji) CFRelease(emoji);
     if (line) CFRelease(line);
@@ -3091,6 +3108,16 @@ static bool draws_icons(CTFontRef font) {
     return icons;
 }
 
+// How many of an emoji's `side` rows are above the baseline. As Rune counts them: in the font's own
+// picture, the smallest that's large enough, an eighth and to a whole row.
+static int emoji_rise(int side, double exact) {
+    static const int strikes[] = { 20, 26, 32, 40, 48, 52, 64, 96, 160 };
+    int of = 160;
+    for (size_t i = sizeof strikes / sizeof *strikes; i-- > 0u; ) if ((double)strikes[i] >= exact) of = strikes[i];
+    int rise = (int)(((double)of - round((double)of / 8.0)) * exact / (double)of);
+    return rise < side ? rise : side;
+}
+
 static const AtlasEntry *atlas_lookup_or_raster(
     UiMetal *m, CTFontRef font, uint32_t font_id, CGGlyph glyph, uint8_t steps, uint8_t step, uint8_t light
 ) {
@@ -3146,6 +3173,13 @@ miss:;
     int px1 = (int)ceilf((float)(bb.origin.x + bb.size.width) * sc + sub_off) + 1;
     int py1 = (int)ceilf((float)(bb.origin.y + bb.size.height) * sc) + 1;
     if (px0 < INT16_MIN || px0 > INT16_MAX || py1 < -INT16_MAX || py1 > INT16_MAX) goto fallback;
+    // An emoji's picture starts at the pen and fills whole pixels.
+    double exact = bb.size.width * (double)sc + 0.001;
+    int side = color && is_emoji_face(font) ? (int)exact : 0;
+    if (side > 0) {
+        px0 = 0; px1 = side;
+        py1 = emoji_rise(side, exact); py0 = py1 - side;
+    }
     int gw = px1 - px0;
     int gh = py1 - py0;
     if (gw <= 0 || gh <= 0 || bb.size.width <= 0.0 || bb.size.height <= 0.0) {
@@ -3206,8 +3240,11 @@ miss:;
     // The persistent bitmap can be taller than this glyph. Translate the glyph into its top
     // gh rows so packed rows match the old per-glyph context bit-for-bit.
     CGContextTranslateCTM(ctx, 0.0, (CGFloat)(m->txb_raster_h - (uint32_t)gh));
-    CGContextScaleCTM(ctx, sc, sc);
     CGPoint pos = CGPointMake((-(double)px0 + (double)sub_off) / sc, (-(double)py0) / sc);
+    if (side > 0) {
+        CGContextScaleCTM(ctx, side / bb.size.width, side / bb.size.height);
+        pos = CGPointMake(-bb.origin.x, -bb.origin.y);
+    } else CGContextScaleCTM(ctx, sc, sc);
     uint64_t raster_t0 = m->glyph_budget_active ? now_ns(m) : 0uLL;
     CTFontDrawGlyphs(font, &glyph, &pos, 1, ctx);
     CGContextRestoreGState(ctx);
