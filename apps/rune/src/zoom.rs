@@ -83,7 +83,7 @@ fn ready(s: &App, image: &Image) -> Option<(rune::Image, [f32; 2])> {
         return None;
     }
     match s.media.get(&media::image_key(&image.src))? {
-        Asset::Ready(img, size) if !s.media.is_blank(img) => Some((img.clone(), *size)),
+        Asset::Ready(img, size) if size[0] > 0.0 => Some((img.clone(), *size)),
         _ => None,
     }
 }

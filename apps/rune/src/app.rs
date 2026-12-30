@@ -690,6 +690,7 @@ impl App {
         if self.watch_dirty {
             self.watch_dirty = false;
             self.update_watches();
+            self.let_pictures_go();
         }
         changed |= self.copy.poll(now);
         if self.poll_toast(tx) {
@@ -936,6 +937,17 @@ impl App {
         let keys =
             palettes.into_iter().flatten().flat_map(|id| wanted.iter().map(move |w| w.key(id)));
         self.media.retain(&keys.collect());
+    }
+
+    fn let_pictures_go(&mut self) {
+        let st = self.read_style();
+        let docs = self.tabs.iter().flat_map(|t| &t.panes).filter_map(|p| p.doc.as_ref());
+        self.media.let_go(|| {
+            let mut shown = Vec::new();
+            docs.flat_map(|d| &d.doc.blocks)
+                .for_each(|b| reader::blocks::wanted(b, &st, &mut shown));
+            shown.iter().map(|w| w.key(0)).collect()
+        });
     }
 
     fn update_watches(&mut self) {
@@ -1427,7 +1439,6 @@ impl App {
             }
         }
         self.close_find();
-        self.assets_dirty = true;
         self.watch_dirty = true;
         tx.set_title(self.window_title());
     }
@@ -2368,7 +2379,6 @@ impl App {
         self.sheet = None;
         self.themes = None;
         self.companion.shutdown();
-        self.assets_dirty = true;
         self.watch_dirty = true;
         // The tabs just saved stay the session: the empty window isn't one to restore.
         self.saved_session = self.session();

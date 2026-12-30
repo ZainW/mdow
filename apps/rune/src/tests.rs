@@ -1159,9 +1159,7 @@ fn with_media(path: PathBuf, size: (f32, f32), scale: f32) -> Runtime<App> {
 fn picture(s: &App, path: &Path) -> Option<([u32; 2], [f32; 2])> {
     let key = crate::media::image_key(&crate::doc::ImageSrc::File(path.into()));
     match s.media.get(&key) {
-        Some(crate::media::Asset::Ready(image, size)) if !s.media.is_blank(image) => {
-            Some((image.size()?, *size))
-        }
+        Some(crate::media::Asset::Ready(image, size)) => Some((image.size()?, *size)),
         _ => None,
     }
 }

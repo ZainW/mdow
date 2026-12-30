@@ -17,9 +17,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 pub const SCALE: f32 = 2.0;
 const MAX_PIXELS: f32 = 8192.0;
 const CACHE_LIMIT: usize = 600;
-/// The most bytes kept of pictures no open tab shows, for going back to them: once decoded, and
-/// once more as they were fetched.
-const SPARE_BYTES: usize = 64 * 1024 * 1024;
+/// Once pictures take more bytes than this, those of closed documents go.
+const PICTURES_LIMIT: usize = if cfg!(test) { 40 } else { 300 } * 1024 * 1024;
 /// The most bytes read for one picture, from disk or the web.
 const MAX_IMAGE_BYTES: u64 = 32 * 1024 * 1024;
 /// How long a remote picture may take, so a server that never answers doesn't leave it loading.
@@ -142,8 +141,8 @@ pub struct Media {
     opened: Option<String>,
     /// Remote files as they came, so that none is fetched twice.
     fetched: Arc<Mutex<HashMap<String, Arc<[u8]>>>>,
-    /// Holds the room of each picture let go of, until it's wanted again and has loaded.
-    blank: Option<rune::Image>,
+    /// Whether a picture is on the graphics card.
+    resident: fn(&rune::Image) -> bool,
     /// How far each inline formula reaches below the baseline, in points.
     depths: HashMap<String, f32>,
     depth_tx: Sender<(String, f32)>,
@@ -175,7 +174,7 @@ impl Default for Media {
             short: false,
             opened: None,
             fetched: Default::default(),
-            blank: None,
+            resident: rune::Image::is_resident,
             depths: HashMap::new(),
             depth_tx,
             depth_rx,
@@ -224,9 +223,7 @@ pub fn inline_math_key(tex: &str, palette: u32, size: f32) -> String {
 
 impl Media {
     pub fn setup(&mut self, waker: rune::Waker) {
-        let cache = rune::ImageCache::new(waker.clone());
-        self.blank = Some(cache.rgba(1, 1, vec![0; 4]));
-        self.cache = Some(Arc::new(cache));
+        self.cache = Some(Arc::new(rune::ImageCache::new(waker.clone())));
         self.waker = Some(waker);
     }
 
@@ -280,35 +277,31 @@ impl Media {
     }
 
     /// Once the cache holds more than `CACHE_LIMIT`, forgets what isn't in `wanted` and has
-    /// finished loading. Pictures go once those not wanted pass `SPARE_BYTES`, and leave their room.
+    /// finished loading.
     pub fn retain(&mut self, wanted: &HashSet<String>) {
+        if self.assets.len() <= CACHE_LIMIT {
+            return;
+        }
         // `open` sees to the one opened large.
-        let spare = |key: &String| !wanted.contains(key) && !key.starts_with("large:");
-        if self.assets.len() > CACHE_LIMIT {
-            self.assets.retain(|k, a| !spare(k) || matches!(a, Asset::Pending));
-            let assets = &self.assets;
-            self.depths.retain(|k, _| assets.contains_key(k));
-        }
-        let pictures = self.assets.iter_mut().filter_map(|(key, asset)| match asset {
-            Asset::Ready(image, _) if is_picture(key) && spare(key) => Some(image),
-            _ => None,
-        });
-        let pictures: Vec<_> = pictures.collect();
-        if pictures.iter().map(|image| image.decoded_bytes()).sum::<usize>() > SPARE_BYTES
-            && let Some(blank) = &self.blank
-        {
-            pictures.into_iter().for_each(|image| *image = blank.clone());
-        }
-        let mut fetched = self.fetched.lock().unwrap();
-        let unwanted = fetched.iter().filter(|(key, _)| spare(key));
-        if unwanted.map(|(_, bytes)| bytes.len()).sum::<usize>() > SPARE_BYTES {
-            fetched.retain(|key, _| !spare(key));
-        }
+        let kept = |k: &String| wanted.contains(k) || k.starts_with("large:");
+        self.assets.retain(|k, a| kept(k) || matches!(a, Asset::Pending));
+        let assets = &self.assets;
+        self.depths.retain(|k, _| assets.contains_key(k));
+        self.fetched.lock().unwrap().retain(|k, _| assets.contains_key(k));
     }
 
-    /// Whether `image` only stands in for a picture that's still loading.
-    pub fn is_blank(&self, image: &rune::Image) -> bool {
-        self.blank.as_ref().is_some_and(|blank| blank.id() == image.id())
+    /// Once pictures take more than `PICTURES_LIMIT`, forgets those that aren't `shown` in an open
+    /// document and have finished loading.
+    pub fn let_go(&mut self, shown: impl FnOnce() -> HashSet<String>) {
+        let bytes = |asset: &Asset| match asset {
+            Asset::Ready(image, _) => image.decoded_bytes(),
+            _ => 0,
+        };
+        if self.assets.values().map(bytes).sum::<usize>() > PICTURES_LIMIT {
+            let shown = shown();
+            self.assets
+                .retain(|k, a| !is_picture(k) || shown.contains(k) || matches!(a, Asset::Pending));
+        }
     }
 
     /// Loads the picture opened large whole, if the page's is smaller, and lets go of the one
@@ -366,8 +359,8 @@ impl Media {
         let key = image_key(src);
         match self.assets.get(&key) {
             None => _ = self.assets.insert(key.clone(), Asset::Pending),
-            // Let go of, or drawn wider than it was. What's here shows until the next has come.
-            Some(Asset::Ready(image, _)) if self.is_blank(image) || !enough(image, self.fit) => {}
+            // Drawn wider than it was. What's here shows until the next has come.
+            Some(Asset::Ready(image, _)) if !enough(image, self.fit) => {}
             Some(_) => return,
         }
         self.load(src, key, self.fit);
@@ -493,14 +486,19 @@ impl Media {
             let page = key.strip_prefix("large:").unwrap_or(&key);
             if let Some(Asset::Ready(now, _)) = self.assets.get(page) {
                 // Until it's on the graphics card nothing would show where the one here does.
-                if now.is_resident() && !self.is_blank(now) && !image.is_resident() {
+                if (self.resident)(now) && !(self.resident)(&image) {
                     image.warm();
                     still.push((key, image));
                     continue;
                 }
             }
             self.coming.remove(&key);
-            self.short |= page == key && !enough(&image, self.fit);
+            // One with no more pixels than the last won't gain any by being asked for again.
+            let before = match self.assets.get(page) {
+                Some(Asset::Ready(before, _)) => before.size(),
+                _ => None,
+            };
+            self.short |= page == key && image.size() > before && !enough(&image, self.fit);
             self.assets.insert(key, Asset::Ready(image, size));
             changed = true;
         }
@@ -511,10 +509,8 @@ impl Media {
     /// Notes that `key` couldn't be loaded, unless there's a smaller one of it.
     fn fail(&mut self, key: String, err: String) {
         self.coming.remove(&key);
-        match self.assets.get(&key) {
-            None => {}
-            Some(Asset::Ready(image, _)) if !self.is_blank(image) => {}
-            Some(_) => _ = self.assets.insert(key, Asset::Failed(err)),
+        if let Some(asset @ Asset::Pending) = self.assets.get_mut(&key) {
+            *asset = Asset::Failed(err);
         }
     }
 }
@@ -666,9 +662,7 @@ mod tests {
     /// The pixels held of `src` and its size in points, unless it's still loading.
     fn held(media: &Media, src: &ImageSrc) -> Option<([u32; 2], [f32; 2])> {
         match media.get(&image_key(src)) {
-            Some(Asset::Ready(image, size)) if !media.is_blank(image) => {
-                Some((image.size().unwrap(), *size))
-            }
+            Some(Asset::Ready(image, size)) => Some((image.size().unwrap(), *size)),
             _ => None,
         }
     }
@@ -717,35 +711,100 @@ mod tests {
         let dir = TempDir::new("drag");
         let photo = ImageSrc::File(dir.join("photo.jpg"));
         std::fs::write(dir.join("photo.jpg"), jpeg(3200, 2400, 1, 0)).unwrap();
-        for let_go in [false, true] {
-            let mut media = Media { fit: 800.0, ..Media::default() };
-            media.setup(Arc::new(|| {}));
-            media.request_image(&photo);
-            land(&mut media);
-            if let (true, Some(blank)) = (let_go, media.blank.clone()) {
-                media.assets.insert(image_key(&photo), Asset::Ready(blank, [3200.0, 2400.0]));
-            }
-            for fit in 801..=2000 {
-                media.fit = fit as f32;
-                media.request_image(&photo);
-                assert_eq!(media.working, 1);
-            }
-            land(&mut media);
-            // That was for where the drag began.
-            assert!(std::mem::take(&mut media.short));
+        let mut media = Media { fit: 800.0, ..Media::default() };
+        media.setup(Arc::new(|| {}));
+        media.request_image(&photo);
+        land(&mut media);
+        for fit in 801..=2000 {
+            media.fit = fit as f32;
             media.request_image(&photo);
             assert_eq!(media.working, 1);
-            land(&mut media);
-            assert!(!media.short);
-            assert_eq!(held(&media, &photo), Some(([3200, 2400], [3200.0, 2400.0])));
+        }
+        land(&mut media);
+        // That was for where the drag began.
+        assert!(std::mem::take(&mut media.short));
+        media.request_image(&photo);
+        assert_eq!(media.working, 1);
+        land(&mut media);
+        assert!(!media.short);
+        assert_eq!(held(&media, &photo), Some(([3200, 2400], [3200.0, 2400.0])));
+    }
+
+    #[test]
+    fn a_larger_photo_waits_for_the_graphics_card_while_the_one_before_shows() {
+        let dir = TempDir::new("resident");
+        let photo = ImageSrc::File(dir.join("photo.jpg"));
+        std::fs::write(dir.join("photo.jpg"), jpeg(3200, 2400, 1, 0)).unwrap();
+        // Only the first one is on it.
+        let resident = |image: &rune::Image| image.size() == Some([1600, 1200]);
+        let mut media = Media { fit: 1440.0, resident, ..Media::default() };
+        media.setup(Arc::new(|| {}));
+        media.request_image(&photo);
+        land(&mut media);
+        media.fit = 2000.0;
+        media.request_image(&photo);
+        media.open(Some(&photo));
+        let decoded = |m: &Media| m.decoding.iter().filter(|(_, i)| i.size().is_some()).count();
+        let began = std::time::Instant::now();
+        while decoded(&media) < 2 {
+            assert!(began.elapsed().as_secs() < 20, "both are decoded");
+            media.poll();
+        }
+        media.poll();
+        assert_eq!(held(&media, &photo), Some(([1600, 1200], [3200.0, 2400.0])));
+        assert!(media.whole(&image_key(&photo), [3200.0, 2400.0]).is_none());
+        media.resident = |_| true;
+        media.poll();
+        assert_eq!(held(&media, &photo), Some(([3200, 2400], [3200.0, 2400.0])));
+        assert!(media.whole(&image_key(&photo), [3200.0, 2400.0]).is_some());
+    }
+
+    #[test]
+    fn a_photo_past_runes_limits_is_loaded_once_and_shows_when_its_whole_file_does() {
+        let dir = TempDir::new("limits");
+        for (w, h) in [(9000, 100), (16000, 12000), (8192, 8192)] {
+            let photo = ImageSrc::File(dir.join(format!("{w}.jpg")));
+            std::fs::write(dir.join(format!("{w}.jpg")), jpeg(w, h, 1, 0)).unwrap();
+            for fit in [1440.0, 5000.0, f32::INFINITY] {
+                let mut media = Media { fit, ..Media::default() };
+                media.setup(Arc::new(|| {}));
+                let mut loads = 0;
+                while loads == 0 || std::mem::take(&mut media.short) {
+                    media.request_image(&photo);
+                    loads += media.working;
+                    land(&mut media);
+                }
+                assert_eq!(loads, 1);
+                let whole = media.cache.as_ref().unwrap().load(jpeg(w, h, 1, 0));
+                while whole.error().is_none() && whole.intrinsic_size().is_none() {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                let points = held(&media, &photo).map(|(_, points)| points);
+                assert_eq!(points, whole.intrinsic_size(), "{w}x{h} at {fit}");
+            }
         }
     }
 
     #[test]
-    fn pictures_no_longer_wanted_go_once_they_are_many_and_leave_their_room() {
-        let dir = TempDir::new("spare");
+    fn a_photo_that_comes_no_larger_than_it_was_is_not_asked_for_again() {
+        let mut media = Media::default();
+        media.setup(Arc::new(|| {}));
+        media.assets.insert("file:photo.jpg".into(), Asset::Pending);
+        for short in [true, false] {
+            let cache = media.cache.as_ref().unwrap();
+            let small = jpeg(800, 600, 1, 0);
+            let small = cache.load_resized(small, [400.0, 300.0], 1.0, rune::SurfaceFit::Stretch);
+            media.decoding.push(("file:photo.jpg".into(), small));
+            land(&mut media);
+            assert_eq!(std::mem::take(&mut media.short), short);
+        }
+    }
+
+    #[test]
+    fn pictures_no_document_shows_go_once_there_are_many() {
+        let dir = TempDir::new("many");
         // About 10 MB each, decoded.
-        let photos: Vec<ImageSrc> = (0..12)
+        let photos: Vec<ImageSrc> = (0..8)
             .map(|n| {
                 let path = dir.join(format!("{n}.jpg"));
                 std::fs::write(&path, jpeg(1600, 1200, 1, n)).unwrap();
@@ -754,23 +813,15 @@ mod tests {
             .collect();
         let mut media = Media::default();
         media.setup(Arc::new(|| {}));
-        photos.iter().for_each(|src| media.request_image(src));
-        land(&mut media);
-        let mut retain = |wanted: &[ImageSrc]| {
-            media.retain(&wanted.iter().map(image_key).collect());
+        let mut left = |here: &[ImageSrc], shown: &[ImageSrc]| {
+            here.iter().for_each(|src| media.request_image(src));
+            land(&mut media);
+            media.let_go(|| shown.iter().map(image_key).collect());
             photos.iter().filter(|src| held(&media, src).is_some()).count()
         };
-        assert_eq!(retain(&photos), 12, "all of them are wanted");
-        assert_eq!(retain(&photos[5..]), 12, "there's room for the other 5");
-        assert_eq!(retain(&photos[..3]), 3);
-        // Wanted again, one has its place in the page before it has loaded.
-        photos.iter().for_each(|src| media.request_image(src));
-        for src in &photos {
-            let Some(Asset::Ready(_, size)) = media.get(&image_key(src)) else { panic!("{src:?}") };
-            assert_eq!(*size, [1600.0, 1200.0]);
-        }
-        land(&mut media);
-        assert!(photos.iter().all(|src| held(&media, src).is_some()));
+        assert_eq!(left(&photos[..3], &[]), 3, "there's room for a few");
+        assert_eq!(left(&photos, &photos), 8, "a document keeps all of its own");
+        assert_eq!(left(&[], &photos[..5]), 5);
     }
 
     #[test]
@@ -809,7 +860,7 @@ mod tests {
         media.fit = 1440.0;
         all(&mut media, [1600, 1200]);
         serving.join().unwrap();
-        media.retain(&HashSet::new());
+        media.let_go(HashSet::new);
         assert!(photos.iter().all(|src| held(&media, src).is_none()), "they're let go");
         all(&mut media, [1600, 1200]);
         media.open(Some(&photos[0]));
@@ -818,6 +869,134 @@ mod tests {
         assert_eq!(whole.and_then(|i| i.size()), Some([3200, 2400]));
         media.fit = 2000.0;
         all(&mut media, [3200, 2400]);
+    }
+
+    /// Goes on as the app does, at random: documents open and close, the window and its display
+    /// change, pictures open large and their files come, go and change, while loads land late.
+    #[test]
+    fn whatever_happens_pictures_end_up_sharp_and_are_loaded_only_for_more_pixels() {
+        use rune_rand::WyRand;
+        use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+        static ON_CARD: AtomicU32 = AtomicU32::new(0);
+        const FILES: usize = 8;
+        let cases = std::env::var("CASES").map_or(40, |n| n.parse().unwrap());
+        for seed in 0..cases {
+            let mut rng = WyRand::new(seed);
+            let mut any = |n: usize| (rng.next_u64() % n as u64) as usize;
+            let dir = TempDir::new("random");
+            let src: Vec<_> =
+                (0..FILES).map(|i| ImageSrc::File(dir.join(format!("{i}.jpg")))).collect();
+            // Each file's size, unless it's missing or broken.
+            let mut files: [Option<[u32; 2]>; FILES] = [None; FILES];
+            let mut changed = [false; FILES];
+            let write = |i: usize, how: usize, version: u8| {
+                let path = dir.join(format!("{i}.jpg"));
+                let [w, h] = [[1600, 1200], [1599, 1067], [900, 1300], [300, 200]][how % 4];
+                match how {
+                    8 => _ = std::fs::remove_file(path),
+                    9 => std::fs::write(path, b"\xff\xd8broken").unwrap(),
+                    _ => std::fs::write(path, jpeg(w, h, 1, version)).unwrap(),
+                }
+                (how < 8).then_some([w as u32, h as u32])
+            };
+            for i in 0..FILES {
+                files[i] = write(i, any(10), 0);
+            }
+            let mut media = Media { fit: 300.0, ..Media::default() };
+            media.resident = |image| {
+                let on = ON_CARD.load(Relaxed);
+                on == u32::MAX || image.size().is_some_and(|[w, _]| (w + on).is_multiple_of(3))
+            };
+            media.setup(Arc::new(|| {}));
+            // Document `d` shows files `d` to `d + 3`.
+            let mut open = [true, false, false, false, false];
+            let mut large = None;
+            // How wide each was last loaded: unless it's opened anew or its file changes, each load
+            // is for more pixels than the one before.
+            let mut asked = [0; FILES];
+            for step in 0..60 {
+                let last = step == 59;
+                ON_CARD.store(if last { u32::MAX } else { any(3) as u32 }, Relaxed);
+                match any(8) {
+                    0..3 => media.fit = (300 + any(700)) as f32 * [1.0, 1.5, 2.0][any(3)],
+                    3 | 4 => {
+                        let d = any(open.len());
+                        open[d] = !open[d];
+                    }
+                    5 => large = (any(3) > 0).then(|| any(FILES)),
+                    6 => {
+                        let i = any(FILES);
+                        files[i] = write(i, any(10), step);
+                        (changed[i], asked[i]) = (true, 0);
+                    }
+                    _ => std::thread::sleep(std::time::Duration::from_millis(any(4) as u64)),
+                }
+                let shows = |i: usize| (0..open.len()).any(|d| open[d] && (d..d + 4).contains(&i));
+                let shown: Vec<usize> = (0..FILES).filter(|i| shows(*i)).collect();
+                if last {
+                    // A file that was broken as it was read, and isn't now, is tried again.
+                    land(&mut media);
+                    media.retry(|_| true);
+                }
+                let mut passes = 0;
+                loop {
+                    let had: Vec<_> =
+                        shown.iter().filter(|i| held(&media, &src[**i]).is_some()).collect();
+                    if last {
+                        land(&mut media);
+                    } else {
+                        media.poll();
+                    }
+                    let again = std::mem::take(&mut media.short);
+                    // The app asks once more only when one came too small.
+                    let asks = if passes == 0 || again { &shown[..] } else { &[] };
+                    for &i in asks {
+                        if !media.assets.contains_key(&image_key(&src[i])) {
+                            asked[i] = 0;
+                        }
+                        let before = media.working;
+                        media.request_image(&src[i]);
+                        // One whose file is gone is tried each time.
+                        if let Some(file) = files[i]
+                            && media.working > before
+                        {
+                            let needs = halved(file, media.fit)[0];
+                            let last = std::mem::replace(&mut asked[i], needs);
+                            assert!(needs > last, "{seed}: {i} is loaded again for {needs}");
+                        }
+                    }
+                    media.open(large.filter(|i| shown.contains(i)).map(|i| &src[i]));
+                    media.let_go(|| shown.iter().map(|i| image_key(&src[*i])).collect());
+                    assert!(had.iter().all(|i| held(&media, &src[**i]).is_some()), "{seed}: gone");
+                    let landing = media.working + media.decoding.len();
+                    assert_eq!(media.coming.len(), landing, "{seed}: one is loaded twice at once");
+                    passes += 1;
+                    if !last || !(again || media.loading()) {
+                        break;
+                    }
+                    assert!(passes < 10, "{seed}: it never settles");
+                }
+                if !last {
+                    continue;
+                }
+                assert!(!media.assets.values().any(|a| matches!(a, Asset::Pending)), "{seed}");
+                for &i in &shown {
+                    let Some(file) = files[i] else { continue };
+                    let (pixels, points) = held(&media, &src[i]).unwrap_or_else(|| {
+                        let why = match media.get(&image_key(&src[i])) {
+                            Some(Asset::Failed(why)) => why,
+                            _ => "it's not there",
+                        };
+                        panic!("{seed}: {i} doesn't show: {why}")
+                    });
+                    assert!(pixels[0] as f32 >= media.fit.min(points[0]), "{seed}: {i} is soft");
+                    if large == Some(i) && !changed[i] {
+                        let whole = media.whole(&image_key(&src[i]), points);
+                        assert_eq!(whole.map_or(Some(pixels), |w| w.size()), Some(file), "{seed}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]
