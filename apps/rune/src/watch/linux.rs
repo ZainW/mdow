@@ -47,7 +47,8 @@ impl Wanted {
     }
 }
 
-/// Sends each path that changed, and `None` when some changes were missed.
+/// Sends each path that changed, and `None` when some changes were missed, once every folder is
+/// watched again.
 pub fn start(changed: Sender<Option<PathBuf>>, waker: rune::Waker) -> io::Result<Wanted> {
     let watches = Watches::new(changed)?;
     let (woken, wake) = io::pipe()?;
@@ -65,9 +66,10 @@ struct Folder {
     wanted: bool,
     /// The last pass that found it.
     pass: usize,
-    /// Report what's in it when it's next watched: it was looked at before, or was just made, and
-    /// may have been filled since.
-    list: bool,
+    /// Just made, and may have been filled since it was scanned.
+    made: bool,
+    /// A pass has looked at it, so a new watch means another folder is there, or it's back.
+    looked: bool,
 }
 
 /// Every wanted folder is looked at, in passes: when others are asked for, and when anything says
@@ -85,6 +87,8 @@ struct Watches {
     pass: usize,
     /// Another pass is due after this one.
     again: bool,
+    /// Changes were missed. Told once no pass is due: what's gone after that is an event again.
+    missed: bool,
     changed: Sender<Option<PathBuf>>,
 }
 
@@ -103,6 +107,7 @@ impl Watches {
             at: 0,
             pass: 0,
             again: false,
+            missed: false,
             changed,
         })
     }
@@ -163,7 +168,7 @@ impl Watches {
             let path: Arc<Path> = path.as_path().into();
             let folder = self.folders.entry(path.clone()).or_default();
             folder.wanted = true;
-            folder.list |= made;
+            folder.made |= made;
             self.wanted.push(path);
         }
         // Let go of first, to make room under the system's limit.
@@ -199,14 +204,19 @@ impl Watches {
                 break;
             }
         }
+        if self.missed && !self.busy() {
+            self.missed = false;
+            sent |= self.changed.send(None).is_ok();
+        }
         sent
     }
 
     /// Watches the folder that's at `path` now, which may not be the one that was, or the nearest
     /// one above it while there's none. Whether what's in it was reported.
     fn look(&mut self, path: &Path) -> io::Result<bool> {
-        let folder = self.folders.get_mut(path);
-        let mut list = folder.is_some_and(|f| std::mem::replace(&mut f.list, true));
+        let Some(folder) = self.folders.get_mut(path) else { return Ok(false) };
+        let made = std::mem::take(&mut folder.made);
+        let mut looked = std::mem::replace(&mut folder.looked, true);
         loop {
             let mut above = path.ancestors();
             let (at, new) = loop {
@@ -222,13 +232,15 @@ impl Watches {
                 }
             };
             if at == path {
-                return Ok(new && list && self.list(path));
+                // What's in it says nothing of what was in the one before.
+                self.missed |= new && looked;
+                return Ok(new && (made || looked) && self.list(path));
             }
             if !new {
                 return Ok(false);
             }
             // It may have come back before the one above it was watched.
-            list = true;
+            looked = true;
         }
     }
 
@@ -288,7 +300,7 @@ impl Watches {
     /// Whether anything in `buf` was sent on.
     fn take_events(&mut self, buf: &[u8]) -> bool {
         const HEADER: usize = size_of::<libc::inotify_event>();
-        let (mut sent, mut missed) = (false, false);
+        let mut sent = false;
         let mut rest = buf;
         while let Some((header, after)) = rest.split_first_chunk::<HEADER>() {
             // The watch, what happened, a cookie that pairs moves, and the length of the name.
@@ -298,7 +310,7 @@ impl Watches {
             rest = after;
             let id = id as i32;
             if mask & libc::IN_Q_OVERFLOW != 0 {
-                missed = true;
+                (self.missed, self.again) = (true, true);
             } else if mask & libc::IN_IGNORED != 0 {
                 // The system let it go: the folder was deleted.
                 for path in self.paths.remove(&id).unwrap_or_default() {
@@ -320,10 +332,6 @@ impl Watches {
                     sent |= self.changed.send(Some(path)).is_ok();
                 }
             }
-        }
-        if missed {
-            self.again = true;
-            sent |= self.changed.send(None).is_ok();
         }
         sent
     }
@@ -419,9 +427,9 @@ mod tests {
     }
 
     #[test]
-    fn missed_changes_are_told_and_the_folders_looked_at_again() {
+    fn missed_changes_are_told_once_the_folders_are_watched_again() {
         let dir = crate::tests::TempDir::new("watch");
-        let sub = dir.join("sub");
+        let (sub, doc) = (dir.join("sub"), dir.join("sub/doc.md"));
         std::fs::create_dir(&sub).unwrap();
         let (mut w, rx) = watches();
         w.want(std::slice::from_ref(&sub));
@@ -429,17 +437,22 @@ mod tests {
         let before = w.folders[sub.as_path()].id;
         std::fs::remove_dir(&sub).unwrap();
         std::fs::create_dir(&sub).unwrap();
-        std::fs::write(sub.join("doc.md"), "").unwrap();
+        std::fs::write(&doc, "").unwrap();
         let mut lost = [0; size_of::<libc::inotify_event>()];
         lost[..4].copy_from_slice(&(-1i32).to_ne_bytes());
         lost[4..8].copy_from_slice(&libc::IN_Q_OVERFLOW.to_ne_bytes());
-        assert!(w.take_events(&lost));
-        assert_eq!(rx.try_iter().collect::<Vec<_>>(), [None]);
-        assert!(w.step(), "what's in the new one is reported");
-        assert_eq!(rx.try_iter().collect::<Vec<_>>(), [Some(sub.join("doc.md"))]);
-        assert!(w.folders[sub.as_path()].id.is_some());
+        w.take_events(&lost);
+        assert_eq!(rx.try_iter().collect::<Vec<_>>(), [], "it isn't watched yet");
+        while w.busy() {
+            w.step();
+        }
+        assert_eq!(rx.try_iter().collect::<Vec<_>>(), [Some(doc.clone()), None]);
         assert_ne!(w.folders[sub.as_path()].id, before);
         assert_eq!(w.paths.len(), 1);
+        // The app scans now, and this comes after.
+        std::fs::remove_file(&doc).unwrap();
+        read(&mut w);
+        assert!(rx.try_iter().any(|p| p == Some(doc.clone())));
     }
 
     /// The folder above an open document's is replaced, which nothing says, and then opened itself.

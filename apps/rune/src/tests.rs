@@ -546,6 +546,44 @@ fn everything_is_looked_at_again_when_the_watcher_missed_changes() {
     assert!(blocks(&rt) < before);
 }
 
+/// Moved away whole, with another put in its place before anything looked: nothing names what the
+/// old one had.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_folder_swapped_for_one_with_fewer_documents_loses_them() {
+    let dir = TempDir::new("rune-swap");
+    let (open, fresh) = (dir.join("open"), dir.join("fresh"));
+    std::fs::create_dir_all(open.join("sub")).unwrap();
+    std::fs::create_dir_all(fresh.join("sub")).unwrap();
+    std::fs::write(open.join("sub/old.md"), "# Old\n").unwrap();
+    // In both, so that a late word of the probe below changes nothing.
+    std::fs::write(fresh.join("sub/probe.md"), "").unwrap();
+    let mut rt = runtime(Vec::new());
+    rt.state.watcher.setup(std::sync::Arc::new(|| {}));
+    rt.update(|s, _| s.set_folder(&open));
+    let mut until = |what: &str, done: &mut dyn FnMut(&crate::files::Scan) -> bool| {
+        let began = std::time::Instant::now();
+        while !done(rt.state.tab().scan.as_ref().unwrap()) {
+            assert!(began.elapsed().as_secs() < 20, "never happened: {what}");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            rt.frame(1.0 / 60.0);
+        }
+    };
+    let listed = |scan: &crate::files::Scan, name: &str| {
+        scan.lists_document(&crate::files::normalize(&open).join("sub").join(name))
+    };
+    // Made again until it's listed: by then its folder is watched.
+    until("a watch", &mut |scan| {
+        let probe = open.join("sub/probe.md");
+        let _ = std::fs::remove_file(&probe);
+        std::fs::write(&probe, "").unwrap();
+        listed(scan, "probe.md")
+    });
+    std::fs::rename(&open, dir.join("away")).unwrap();
+    std::fs::rename(&fresh, &open).unwrap();
+    until("gone from the list", &mut |scan| !listed(scan, "old.md"));
+}
+
 /// The watcher names a deleted file as the folder was opened, which can't be resolved any more:
 /// through a link, or on Windows always.
 #[test]
