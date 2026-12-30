@@ -3,6 +3,7 @@
 #![allow(dead_code)]
 
 use std::cmp::Ordering;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 pub const MD_EXTENSIONS: [&str; 3] = ["md", "markdown", "mdx"];
@@ -159,7 +160,7 @@ struct Walk {
     truncated: bool,
     dirs: Vec<PathBuf>,
     /// The real path of every folder scanned, so a symlink back into the tree isn't followed.
-    seen: std::collections::HashSet<PathBuf>,
+    seen: HashSet<PathBuf>,
     root: PathBuf,
 }
 
@@ -170,15 +171,18 @@ pub fn compare_names(a: &str, b: &str) -> Ordering {
 }
 
 #[cfg(test)]
-thread_local! {
-    /// How many folders this test has scanned.
-    pub static SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+static SCANS: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+/// How many times `dir` or a folder in it was scanned, on any thread.
+#[cfg(test)]
+pub fn scans_in(dir: &Path) -> usize {
+    SCANS.lock().unwrap().iter().filter(|p| p.starts_with(dir)).count()
 }
 
 /// Documents under `root`, folders first, empty folders dropped, capped at `MAX_FILES`.
 pub fn scan_folder(root: &Path) -> Scan {
     #[cfg(test)]
-    SCANS.set(SCANS.get() + 1);
+    SCANS.lock().unwrap().push(root.to_path_buf());
     let mut walk = Walk {
         count: 0,
         truncated: false,
@@ -196,6 +200,17 @@ pub fn scan_folder(root: &Path) -> Scan {
         .chain(walk.dirs.iter().map(|d| (d.clone(), true)))
         .collect();
     Scan { tree, truncated: walk.truncated, dirs: walk.dirs, listed }
+}
+
+/// Scans `folder` again if any of `changed` came or went since `scan`, or if some were `missed`.
+pub fn scan_changed(
+    folder: &Path,
+    scan: &Scan,
+    changed: &HashSet<PathBuf>,
+    missed: bool,
+) -> Option<Scan> {
+    let scans = missed || changed.iter().any(|p| scan.changed_by(folder, p));
+    scans.then(|| scan_folder(folder))
 }
 
 /// Scans `dir`, whose path with every symlink resolved is `real`.

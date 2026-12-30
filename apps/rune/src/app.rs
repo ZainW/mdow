@@ -18,6 +18,7 @@ use std::collections::HashSet;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::SystemTime;
 
 /// Everything a menu item, a key or another window can ask a window to do.
@@ -361,11 +362,16 @@ struct Reload {
     doubted: bool,
 }
 
-/// A folder to scan again once files stop coming and going in it.
-struct Rescan {
-    folder: PathBuf,
+/// What changed in a folder. Once it settles a thread looks at it, and scans the folder again if
+/// need be; what changes meanwhile is looked at after.
+pub(crate) struct Rescan {
+    pub folder: PathBuf,
+    changed: HashSet<PathBuf>,
+    /// Some changes were missed, so it's scanned whatever these are.
+    missed: bool,
     due: f64,
     since: f64,
+    pub running: Option<Receiver<Option<Scan>>>,
 }
 
 const RELOAD_WAIT: f64 = 0.1;
@@ -437,7 +443,7 @@ pub struct App {
     pub window_width: std::cell::Cell<f32>,
     next_id: u64,
     reloads: Vec<Reload>,
-    rescans: Vec<Rescan>,
+    pub(crate) rescans: Vec<Rescan>,
     watch_dirty: bool,
     assets_dirty: bool,
     /// The theme assets were last requested for.
@@ -689,8 +695,7 @@ impl App {
         }
         let mut changes = self.watcher.changes();
         if std::mem::take(&mut self.watcher.missed) {
-            changes.extend(self.look_again());
-            changed = true;
+            changes.extend(self.look_again(tx));
         }
         if !changes.is_empty() {
             self.handle_changes(&changes, tx);
@@ -967,12 +972,10 @@ impl App {
 
     /// After changes the watcher missed: reads the folders again, and gives every open document as
     /// changed. One that's as it was isn't loaded again.
-    fn look_again(&mut self) -> Vec<PathBuf> {
-        let mut seen = HashSet::new();
-        for ti in 0..self.tabs.len() {
-            if seen.insert(self.tabs[ti].folder.clone()) {
-                self.rescan_tab(ti);
-            }
+    fn look_again(&mut self, tx: &mut Tx) -> Vec<PathBuf> {
+        let folders: HashSet<PathBuf> = self.tabs.iter().filter_map(|t| t.folder.clone()).collect();
+        for folder in folders {
+            self.rescan(folder, tx).missed = true;
         }
         let panes = self.tabs.iter().flat_map(|t| &t.panes);
         panes.filter_map(|p| p.path().map(Path::to_path_buf)).collect()
@@ -983,12 +986,9 @@ impl App {
         // FSEvents reports resolved paths (/private/tmp, not /tmp), so compare those.
         let real = files::real;
         let changes: Vec<PathBuf> = changes.iter().map(|c| real(c)).collect();
-        let front = self.tab().folder.clone();
         let mut seen = HashSet::new();
-        for tab in &self.tabs {
-            let (Some(folder), Some(scan)) = (tab.folder.as_deref(), tab.scan.as_ref()) else {
-                continue;
-            };
+        let mut found = Vec::new();
+        for folder in self.tabs.iter().filter_map(|t| t.folder.as_deref()) {
             if !seen.insert(folder) {
                 continue;
             }
@@ -999,20 +999,20 @@ impl App {
                 .filter_map(|c| c.strip_prefix(&real_folder).ok())
                 .map(|rel| folder.join(rel))
                 .collect();
-            if paths.iter().any(|p| scan.changed_by(folder, p)) {
-                let i = self.rescans.iter().position(|r| r.folder == folder).unwrap_or_else(|| {
-                    self.rescans.push(Rescan { folder: folder.into(), due: now, since: now });
-                    self.rescans.len() - 1
-                });
-                let r = &mut self.rescans[i];
-                r.due = settled(now, r.since);
-                tx.wake_at(r.due);
-            } else if front.as_deref() == Some(folder)
+            if !paths.is_empty() {
+                found.push((folder.to_path_buf(), paths));
+            }
+        }
+        for (folder, paths) in found {
+            // An edit leaves the listing as it was, but not what search finds.
+            let tab = self.tab();
+            if tab.folder.as_ref() == Some(&folder)
+                && let Some(scan) = &tab.scan
                 && paths.iter().any(|p| scan.lists_document(p))
             {
-                // An edit leaves the listing as it was, but not what search finds.
                 self.folder_search.rescan();
             }
+            self.rescan(folder, tx).changed.extend(paths);
         }
         if !self.prefs.reload_on_change {
             return;
@@ -1038,18 +1038,78 @@ impl App {
         }
     }
 
+    /// Has `folder` looked at once it settles, or after the look it's having.
+    fn rescan(&mut self, folder: PathBuf, tx: &mut Tx) -> &mut Rescan {
+        let now = self.clock;
+        let i = self.rescans.iter().position(|r| r.folder == folder).unwrap_or_else(|| {
+            self.rescans.push(Rescan {
+                folder,
+                changed: HashSet::new(),
+                missed: false,
+                due: now,
+                since: now,
+                running: None,
+            });
+            self.rescans.len() - 1
+        });
+        let r = &mut self.rescans[i];
+        if r.running.is_none() {
+            r.due = settled(now, r.since);
+            tx.wake_at(r.due);
+        }
+        r
+    }
+
     fn rescan_changed(&mut self, tx: &mut Tx) -> bool {
+        let now = self.clock;
         let mut changed = false;
-        for r in std::mem::take(&mut self.rescans) {
-            if self.clock < r.due {
-                tx.wake_at(r.due);
-                self.rescans.push(r);
-            } else if let Some(ti) =
-                self.tabs.iter().position(|t| t.folder.as_ref() == Some(&r.folder))
-            {
-                self.rescan_tab(ti);
-                changed = true;
+        for mut r in std::mem::take(&mut self.rescans) {
+            let Some(ti) = self.tabs.iter().position(|t| t.folder.as_ref() == Some(&r.folder))
+            else {
+                continue;
+            };
+            if let Some(found) = &r.running {
+                match found.try_recv() {
+                    Err(TryRecvError::Empty) => {
+                        self.rescans.push(r);
+                        continue;
+                    }
+                    Ok(Some(scan)) => {
+                        self.take_scan(ti, scan);
+                        changed = true;
+                    }
+                    _ => {}
+                }
+                r.running = None;
+                if r.changed.is_empty() && !r.missed {
+                    continue;
+                }
+                // Counted from here, so a slow disk rests between two scans.
+                r.since = now;
+                r.due = settled(now, now);
             }
+            if now < r.due {
+                tx.wake_at(r.due);
+            } else if let Some(scan) = self.tabs[ti].scan.clone() {
+                let (send, found) = channel();
+                let (folder, waker) = (r.folder.clone(), self.waker.clone());
+                let (changed, missed) = (std::mem::take(&mut r.changed), r.missed);
+                let look = move || {
+                    let _ = send.send(files::scan_changed(&folder, &scan, &changed, missed));
+                    if let Some(waker) = waker {
+                        waker();
+                    }
+                };
+                match std::thread::Builder::new().name("scan".into()).spawn(look) {
+                    Ok(_) => (r.missed, r.running) = (false, Some(found)),
+                    // The system has no thread to spare: tried again.
+                    Err(_) => {
+                        (r.missed, r.due) = (true, now + RELOAD_WAIT_MAX);
+                        tx.wake_at(r.due);
+                    }
+                }
+            }
+            self.rescans.push(r);
         }
         changed
     }
@@ -1132,8 +1192,15 @@ impl App {
     /// Scans tab `ti`'s folder again, for every tab on it, keeping the Files trees' open folders,
     /// and searches it again.
     fn rescan_tab(&mut self, ti: usize) {
+        if let Some(folder) = &self.tabs[ti].folder {
+            self.take_scan(ti, files::scan_folder(folder));
+        }
+    }
+
+    /// Shows a new `scan` of tab `ti`'s folder in every tab on it.
+    fn take_scan(&mut self, ti: usize, scan: Scan) {
         if let Some(folder) = self.tabs[ti].folder.clone() {
-            self.share_scan(&folder, files::scan_folder(&folder));
+            self.share_scan(&folder, scan);
         }
         self.folder_search.rescan();
         // New folders in it need watching.
@@ -1141,6 +1208,8 @@ impl App {
     }
 
     fn share_scan(&mut self, folder: &Path, scan: Scan) {
+        // What was waiting is in it, and what a thread finds is older.
+        self.rescans.retain(|r| r.folder != folder);
         let scan = Arc::new(scan);
         for tab in self.tabs.iter_mut().filter(|t| t.folder.as_deref() == Some(folder)) {
             tab.scan = Some(scan.clone());
