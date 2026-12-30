@@ -77,6 +77,10 @@ function builtAt(release: ChangelogRelease): number {
   return release.date ? Date.parse(release.date) + BUILD_MS : Infinity
 }
 
+function isOlder(version: string, than: string): boolean {
+  return version.localeCompare(than, 'en', { numeric: true }) < 0
+}
+
 function isFresh(known: Known): boolean {
   return known.version !== null && Date.now() - known.at < SHOWS_WITHIN
 }
@@ -101,9 +105,14 @@ export async function latestRelease(): Promise<{ release: ReleaseInfo; maxAge: n
   }
 
   const built = releases.find((r) => Date.now() > builtAt(r)) ?? releases[0]
-  // What GitHub said stands until another release has had time to build.
-  const published = isFresh(known) || known.at > builtAt(built) ? known.version : null
-  const version = published ?? built.version.replace(/^v/, '')
+  let version = built.version.replace(/^v/, '')
+  // What GitHub said stands until a newer release has had time to build.
+  if (
+    known.version &&
+    (isFresh(known) || known.at > builtAt(built) || !isOlder(known.version, version))
+  ) {
+    version = known.version
+  }
   const date = releases.find((r) => r.version === `v${version}`)?.date ?? null
   const maxAge = isFresh(known) ? Math.ceil((known.at + SHOWS_WITHIN - Date.now()) / 1000) : 30
   return { release: { version, date }, maxAge }

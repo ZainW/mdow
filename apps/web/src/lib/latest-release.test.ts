@@ -1,14 +1,28 @@
 import { waitUntil } from 'cloudflare:workers'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { getReleases } from './changelog'
+import type { ChangelogRelease } from './changelog'
 import { latestRelease } from './latest-release'
-
-const [newest, previous] = getReleases()
-const NEWEST = newest.version.slice(1)
-const PREVIOUS = previous.version.slice(1)
 
 const MINUTE = 60 * 1000
 const HOUR = 60 * MINUTE
+
+const NEWEST = '1.10.0'
+const PREVIOUS = '1.9.1'
+const NEWEST_AT = Date.parse('2026-10-23T15:00:00Z')
+
+/** The changelog: its newest two releases, this many hours apart, and one from long before. */
+let hoursApart: number
+const dateOf = (version: string) =>
+  new Date(NEWEST_AT - (version === NEWEST ? 0 : hoursApart * HOUR)).toISOString()
+
+vi.mock('./changelog', () => ({
+  getReleases: () =>
+    [
+      { version: `v${NEWEST}`, date: dateOf(NEWEST) },
+      { version: `v${PREVIOUS}`, date: dateOf(PREVIOUS) },
+      { version: 'v1.9.0', date: '2026-09-01T12:00:00Z' },
+    ] as ChangelogRelease[],
+}))
 
 const tag = (version: string) => `https://github.com/ZainW/mdow/releases/tag/v${version}`
 
@@ -55,8 +69,7 @@ async function view() {
 }
 
 const pass = (ms: number) => vi.setSystemTime(Date.now() + ms)
-const hoursAfterNewest = (hours: number) =>
-  vi.setSystemTime(Date.parse(newest.date!) + hours * HOUR)
+const hoursAfterNewest = (hours: number) => vi.setSystemTime(NEWEST_AT + hours * HOUR)
 
 beforeEach(() => {
   vi.useFakeTimers()
@@ -88,11 +101,15 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-describe('latestRelease', () => {
+describe.each([12, 1])('latestRelease, with releases %i hours apart', (hours) => {
+  beforeEach(() => {
+    hoursApart = hours
+  })
+
   it('offers the version GitHub has published, while a newer one is still building', async () => {
     hoursAfterNewest(0.25)
     publishes(PREVIOUS)
-    expect(await view()).toMatchObject({ version: PREVIOUS, date: previous.date })
+    expect(await view()).toMatchObject({ version: PREVIOUS, date: dateOf(PREVIOUS) })
   })
 
   it('has no date for a version the changelog doesn’t list', async () => {
@@ -111,11 +128,11 @@ describe('latestRelease', () => {
     ['can’t be reached', () => asked.mockRejectedValue(new Error('offline'))],
   ])('offers the changelog’s newest version when GitHub %s', async (_, fails) => {
     fails()
-    expect(await view()).toMatchObject({ version: NEWEST, date: newest.date, maxAge: 30 })
+    expect(await view()).toMatchObject({ version: NEWEST, date: dateOf(NEWEST), maxAge: 30 })
   })
 
   it('offers the version before when GitHub doesn’t answer and the newest may still be building', async () => {
-    hoursAfterNewest(0.25)
+    hoursAfterNewest(2.5)
     hangs()
     expect((await view()).version).toBe(PREVIOUS)
   })
@@ -150,7 +167,7 @@ describe('latestRelease', () => {
   })
 
   it('keeps an answer that came too late for the page that asked', async () => {
-    hoursAfterNewest(1)
+    hoursAfterNewest(2.5)
     publishes(NEWEST, 1500)
     expect((await view()).version).toBe(PREVIOUS)
     expect(await view()).toMatchObject({ version: NEWEST, waited: 0 })
@@ -189,14 +206,37 @@ describe('latestRelease', () => {
     expect(await view()).toMatchObject({ version: NEWEST, waited: 0, maxAge: 30 })
   })
 
-  it('doesn’t go back to the version before when GitHub stops answering', async () => {
-    hoursAfterNewest(0.5)
+  it.each([
+    [NEWEST, 'keeps saying so', () => {}],
+    [NEWEST, 'hangs', hangs],
+    [NEWEST, 'turns requests away', () => (github = { ms: 70, status: 429 })],
+    [PREVIOUS, 'hangs', hangs],
+    ['1.11.0', 'hangs', hangs],
+  ])(
+    'never offers less than the %s GitHub confirmed, when it then %s',
+    async (version, _, then) => {
+      hoursAfterNewest(0.5)
+      publishes(version)
+      await view()
+      then()
+      for (let i = 0; i < 12; i++) {
+        pass(20 * MINUTE)
+        const offered = (await view()).version
+        expect(offered.localeCompare(version, 'en', { numeric: true })).toBeGreaterThanOrEqual(0)
+      }
+    },
+  )
+
+  it('goes back when GitHub does, and stays there when it then stops answering', async () => {
+    hoursAfterNewest(4)
     await view()
-    github = { ms: 70, status: 429 }
-    for (let i = 0; i < 6; i++) {
-      pass(20 * MINUTE)
-      expect((await view()).version).toBe(NEWEST)
-    }
+    pass(20 * MINUTE)
+    publishes(PREVIOUS)
+    await view()
+    expect((await view()).version).toBe(PREVIOUS)
+    hangs()
+    pass(20 * MINUTE)
+    expect((await view()).version).toBe(PREVIOUS)
   })
 
   it('doesn’t offer a release GitHub said isn’t out, when it then stops answering', async () => {
