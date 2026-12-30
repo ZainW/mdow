@@ -697,7 +697,7 @@ fn files_that_come_together_are_scanned_together() {
 #[test]
 fn a_tab_coming_forward_shows_what_changed_behind_it() {
     let dir = fixture();
-    let id = |p: &str| crate::files::tree_id(&dir.join(p));
+    let id = |p: &str| crate::files::tree_id(&crate::files::normalize(&dir.join(p)));
     let mut rt = runtime(Vec::new());
     rt.update(|s, _| s.set_folder(&dir));
     rt.frame(1.0 / 60.0);
