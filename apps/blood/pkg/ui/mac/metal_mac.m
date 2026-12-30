@@ -1054,6 +1054,12 @@ static CTFontRef copy_key_font(CTFontRef like) {
 
 #define EMOJI_FACE "AppleColorEmoji"
 
+// Beside the system's font CoreText takes emoji from a copy with a name of its own, ".AppleColorEmojiUI".
+static bool is_emoji_face(CTFontRef font) {
+    NSString *name = CFBridgingRelease(CTFontCopyPostScriptName(font));
+    return [name containsString:@EMOJI_FACE];
+}
+
 // The emoji's font with an emoji as wide as `pt`, as Rune draws them. CoreText makes one up to a quarter
 // wider when text is small, by less and less as it grows, so the size to ask for is closed in on.
 static CTFontRef copy_emoji_font(double pt) {
@@ -1084,10 +1090,7 @@ static CFAttributedStringRef with_emoji(CFAttributedStringRef text, CTFontRef fo
     for (CFIndex i = 0, n = runs ? CFArrayGetCount(runs) : 0; i < n; i++) {
         CTRunRef run = (CTRunRef)CFArrayGetValueAtIndex(runs, i);
         CTFontRef used = (CTFontRef)CFDictionaryGetValue(CTRunGetAttributes(run), kCTFontAttributeName);
-        CFStringRef name = used ? CTFontCopyPostScriptName(used) : NULL;
-        bool is = name && CFEqual(name, CFSTR(EMOJI_FACE));
-        if (name) CFRelease(name);
-        if (!is) continue;
+        if (!used || !is_emoji_face(used)) continue;
         if (!emoji) emoji = copy_emoji_font(CTFontGetSize(font));
         if (!out) out = CFAttributedStringCreateMutableCopy(NULL, 0, text);
         if (!emoji || !out) break;
@@ -2081,9 +2084,8 @@ static float font_routes(CTFontRef font, const uint8_t *text, uint64_t len) {
     for (id run in (__bridge NSArray *)CTLineGetGlyphRuns(line)) {
         CTFontRef used = CFDictionaryGetValue(CTRunGetAttributes((__bridge CTRunRef)run), kCTFontAttributeName);
         if (!used) continue;
-        NSString *name = CFBridgingRelease(CTFontCopyPostScriptName(used));
-        if ([name isEqualToString:@EMOJI_FACE]) found |= 1u;
-        else if ([name isEqualToString:@MATHS_FACE]) found |= 2u;
+        if (is_emoji_face(used)) found |= 1u;
+        else if ([CFBridgingRelease(CTFontCopyPostScriptName(used)) isEqualToString:@MATHS_FACE]) found |= 2u;
     }
     CFRelease(line);
     return (float)found;
