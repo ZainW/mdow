@@ -88,6 +88,8 @@ pub struct Media {
     smaller: Map<str, (u32, f32)> = Map.new()
     /// The pictures on their way.
     coming: Set<str> = Set.new()
+    /// One came since `refit` last looked. The window may have grown while it was on its way.
+    came: bool = false
     /// The bytes each picture takes.
     bytes: Map<str, u64> = Map.new()
     /// The remote files of the pictures in `smaller`.
@@ -266,6 +268,19 @@ pub fn Media.request_image(mut m: Media, src: doc.ImageSrc) {
     m.load(src, move key, m.fit)
 }
 
+/// Takes in how many pixels a picture is drawn across now. Whether the documents' have to be asked
+/// for again: this is the first that's known of it, or one that's here has too few.
+pub fn Media.refit(mut m: Media, fit: f32) -> bool {
+    let before = std.mem.replace(mut m.fit, fit)
+    let came = std.mem.replace(mut m.came, false)
+    if fit == before && !came { return false }
+    if before == 0.0 { return true }
+    for key in m.smaller.keys_view() {
+        if !m.coming.contains_str(key) && (m.smaller.lookup_str(key) ?? (0, 0.0)).1 < fit && m.short(key, fit) { return true }
+    }
+    false
+}
+
 /// Whether the picture at `key` has fewer pixels than it needs, and its file has, to be drawn `fit` wide.
 priv fn Media.short(m: Media, key: str, fit: f32) -> bool {
     let .Some(now) = m.smaller.lookup_str(key) else { return false }
@@ -409,6 +424,7 @@ pub fn Media.upload(mut m: Media, mut sh: ui.Window, now: u64) -> bool needs { u
             m.bytes.insert(key.clone(), w.to_u64() * h.to_u64() * 4)
             if w < size[0].to_u32() {
                 m.smaller.insert(key.clone(), (w, (m.smaller.lookup_str(key) ?? (0, 0.0)).1))
+                m.came = true
             } else {
                 let _ = m.smaller.remove(key)
                 let _ = m.files.remove(key)

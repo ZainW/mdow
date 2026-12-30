@@ -535,6 +535,37 @@ priv fn hand_out(listener: std.os.Fd, file: [u8], count: u64) needs { std.sys.Ne
     }
 }
 
+test "only a picture that's too small now has the documents' asked for again" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let sh = ui.Window.open(100.0, 100.0, "", .Light, ui.SurfaceMode.Headless { scale: .Scale1x })
+        defer sh.close()
+        std.sys.Fs.write("${dir.path()}/small.png", grey(40, 30))?
+        std.sys.Fs.write("${dir.path()}/photo.png", grey(1600, 1200))?
+        let (small, photo) = (doc.ImageSrc.File("${dir.path()}/small.png"), doc.ImageSrc.File("${dir.path()}/photo.png"))
+        let m = Media {}
+        assert !m.refit(0.0) && m.refit(300.0) && !m.refit(300.0)
+        m.request_image(small)
+        assert held(mut m, mut sh, small) == 40 * 30
+        // It has all its pixels, so a drag asks for nothing.
+        for w in 301..400 { assert !m.refit(w.to_f32()) }
+        m.fit = 300.0
+        m.request_image(photo)
+        // The window grew before it came.
+        assert !m.refit(500.0)
+        assert held(mut m, mut sh, photo) == 400 * 300
+        assert m.refit(500.0) && !m.refit(500.0)
+        m.request_image(photo)
+        assert held(mut m, mut sh, photo) == 800 * 600
+        assert !m.refit(500.0)
+        for w in 501..800 { assert !m.refit(w.to_f32()) }
+        assert m.refit(801.0)
+        // A narrower one needs no more of them.
+        assert !m.refit(300.0)
+    }
+}
+
 test "a remote picture's file counts as well, and goes with it" {
     let m = Media {}
     let photo = doc.ImageSrc.Remote("http://silent/photo.png")
