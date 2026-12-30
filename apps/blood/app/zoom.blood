@@ -81,7 +81,9 @@ priv fn show(mut s: mdow.App, z: reader.Zoomed) {
 pub fn view(g: mdow.Shared, s: mdow.App, p: look.Palette, mut v: ui.View<mdow.Msg>) {
     let .Some(z) = s.zoomed else { return }
     let .Some(shown) = image(s, z) else { return }
-    let .Some((id, size)) = ready(s, shown) else { return }
+    let .Some((small, size)) = ready(s, shown) else { return }
+    // The page's may be smaller than the file: it shows until the whole one has loaded.
+    let id = s.media.whole(media.image_key(shown.src)) ?? small
     kit.image_preview(mut v, p.kit(), z.id(), reader.label(shown.alt), id, size, s.picture_zoom, g.reduced_motion, s.tips, { move a => mdow.Msg.Tip(move a) }) { act => mdow.Msg.Zoom(.Preview(act)) }
 }
 
@@ -124,5 +126,8 @@ pub fn App.sync_zoom(mut s: App) -> bool {
             _ => s.zoom_next = .None
         }
     }
+    let open: Option<doc.ImageSrc> = .None
+    if s.zoomed is .Some(z) && mdow.zoom.image(s, z) is .Some(i) { open = .Some(i.src) }
+    s.media.open(open)
     (s.zoomed, s.zoom_next) != before
 }

@@ -386,6 +386,8 @@ pub struct App {
     /// The keyboard's ring is showing, for the page when a wheel changes nothing.
     pub focus_visible: bool = false
     pub window_width: f32 = 1.0e9
+    /// Pixels a point, or 0 until the window has said.
+    pub window_scale: f32 = 0.0
     pub window_height: f32 = 800.0
     pub controls: Controls = Controls {}
     next_id: u64 = 1
@@ -570,7 +572,7 @@ pub fn App.poll(mut s: App, mut g: Shared, now: f64, mut tx: Tx) -> bool needs {
         s.assets_palette = .Some(palette)
         s.assets_dirty = true
     }
-    if std.mem.replace(mut s.assets_dirty, false) { s.request_assets(g) }
+    if std.mem.replace(mut s.assets_dirty, false) || s.media.fit != s.picture_fit() { s.request_assets(g) }
     // Another document in the pane, and nobody waits for the page any longer.
     if s.web.reveal is .Some(r) && !(s.document(r.pane) is .Some(d) && d.html && d.path == r.path) { s.web.reveal = .None }
     let changes = s.watcher.changes()
@@ -578,7 +580,10 @@ pub fn App.poll(mut s: App, mut g: Shared, now: f64, mut tx: Tx) -> bool needs {
     if s.sync_notion(mut g, mut tx) { changed = true }
     if s.watcher.missed() { s.look_again(mut tx); changed = true }
     if !s.reloads.is_empty() && s.reload_changed(mut g, mut tx) { changed = true }
-    if std.mem.replace(mut s.watch_dirty, false) { s.update_watches() }
+    if std.mem.replace(mut s.watch_dirty, false) {
+        s.update_watches()
+        s.let_pictures_go()
+    }
     if s.copied_code is .Some((_, until)) {
         if now >= until { s.copied_code = .None; changed = true } else { tx.wake_at(until) }
     }
@@ -762,7 +767,11 @@ pub fn App.sync_files(mut s: App) -> bool {
     sync_tree(mut s.tabs[s.front()], s.files_filter.text)
 }
 
+/// The most pixels a picture in a document is drawn across: its column's, were the window all document.
+priv fn App.picture_fit(s: App) -> f32 { reader.column_width(s.prefs, s.window_width) * s.window_scale }
+
 pub fn App.request_assets(mut s: App, g: Shared) needs { std.sys.Fs } {
+    s.media.fit = s.picture_fit()
     let p = s.palette(g)
     let st = s.read_style()
     let wanted: Vec<reader.Wanted> = []
@@ -776,8 +785,8 @@ pub fn App.request_assets(mut s: App, g: Shared) needs { std.sys.Fs } {
     let keys = Set.new<str>()
     for w in wanted {
         match w {
-            // Not one still on its way from Notion.
-            .Image(src) => if !(src is .File(path) && g.notion.awaits(path)) { s.media.request_image(src) }
+            // Not one still on its way from Notion, nor any before it's known how large they're drawn.
+            .Image(src) => if s.media.fit > 0.0 && !(src is .File(path) && g.notion.awaits(path)) { s.media.request_image(src) }
             .Math(tex, size) => s.media.request_math(tex, p, size)
             .InlineMath(tex, size) => s.media.request_inline_math(tex, p, size)
         }
@@ -785,6 +794,20 @@ pub fn App.request_assets(mut s: App, g: Shared) needs { std.sys.Fs } {
         if s.media.before is .Some(before) { let _ = keys.insert(w.key(before)) }
     }
     s.media.retain(keys)
+}
+
+priv fn App.let_pictures_go(mut s: App) {
+    let st = s.read_style()
+    let tabs: view Vec<Tab> = s.tabs
+    s.media.let_go { =>
+        let wanted: Vec<reader.Wanted> = []
+        for t in tabs {
+            for pane in t.panes { if pane.doc is .Some(d) { for b in d.doc.blocks { reader.wanted(b, st, mut wanted) } } }
+        }
+        let keys = Set.new<str>()
+        for w in wanted { let _ = keys.insert(w.key(0)) }
+        keys
+    }
 }
 
 priv fn App.update_watches(mut s: App) needs { std.sys.Fs } {

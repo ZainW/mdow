@@ -290,3 +290,30 @@ test "a pinch zooms the enlarged picture about the pointer, and does nothing to 
         assert r.state().zoomed == .None
     }
 }
+
+test "a photo has the pixels its column shows at the display's scale, and all of them opened large" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let made = image.png_encode(image.Image { w: 3200, h: 200, pixels: Vec.filled(3200 * 200 * 4, 90u8) })?
+        std.sys.Fs.write("${dir.path()}/photo.png", made)?
+        std.sys.write_text("${dir.path()}/photo.md", "![Photo](photo.png)\n")?
+        let r = settings_rig(false, 700.0, 600.0, .Scale1x, ["${dir.path()}/photo.md"])?
+        defer r.close()
+        let key = media.image_key(.File("${dir.path()}/photo.png"))
+        for _ in 0..6 { r.frame(1.0 / 60.0) }
+        // Its column is narrower than 800 points, and never wider than 720.
+        assert r.state().media.width_kept(key) == 800
+        r.update { mut _, mut s, mut _ => s.window_scale = 2.0 }
+        for _ in 0..3 { r.frame(1.0 / 60.0) }
+        assert r.state().media.width_kept(key) == 1600
+        r.enlarge(r.picture(0))
+        assert r.state().media.whole(key).is_some() && r.state().media.width_kept(key) == 1600
+        r.tap(.Escape)
+        assert r.state().media.whole(key).is_none()
+        // A wider window whose text goes all the way across.
+        r.update { mut _, mut s, mut _ => s.window_width = 1700.0; s.prefs.reading_width = .Full }
+        for _ in 0..3 { r.frame(1.0 / 60.0) }
+        assert r.state().media.width_kept(key) == 3200
+    }
+}

@@ -5,6 +5,7 @@ Package {
     entry: "media.sheet.main"
     test_caps: [.Env, .Fs, .Net, .Clock, .Stdio]
     deps: [
+        Dep { name: "color", source: .Blood }
         Dep { name: "rational", source: .Blood }
         Dep { name: "image", source: .Blood }
         Dep { name: "data", allow_ffi: true, caps: [.Clock, .Env, .Fs, .Net, .Process] }

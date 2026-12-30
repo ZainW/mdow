@@ -192,7 +192,7 @@ priv fn blink() -> Vec<u8> {
 
 test "a GIF that moves lands with every frame, and each is due in its turn" {
     provide { std.sys.Host } {
-        let landed = decode("k", blink(), .None)
+        let landed = decode("k", blink(), .None, WHOLE)
         let .Raster { w, h, rgba, size, motion, .. } = move landed else {
             assert false
             return
@@ -242,11 +242,11 @@ priv fn icon_file() -> Vec<u8> {
 
 test "an icon gives its picture of the most colours, cleared where its mask says" {
     provide { std.sys.Host } {
-        let landed = decode("k", icon_file(), .None)
+        let landed = decode("k", icon_file(), .None, WHOLE)
         assert landed is .Raster { w: 2, h: 1, rgba, size, motion: .None, .. } && rgba == [255u8, 0, 0, 255, 0, 255, 0, 0] && size == [2.0f32, 1.0]
         // One cut short is no picture.
         let file = icon_file()
-        assert decode("k", file[..file.len() - 9], .None) is .Failed(_, why) && why == "ICO: ICO entry payload out of bounds"
+        assert decode("k", file[..file.len() - 9], .None, WHOLE) is .Failed(_, why) && why == "ICO: ICO entry payload out of bounds"
     }
 }
 
@@ -254,13 +254,13 @@ test "a kind of picture the Rust app doesn't read is refused" {
     provide { std.sys.Host } {
         let ppm: Vec<u8> = []
         ppm.push_bytes(b"P6\n1 1\n255\n\xff\x00\x00")
-        assert decode("k", ppm, .None) is .Failed(_, why) && why == "unsupported image format"
-        assert decode("k", b"P5\n1 1\n255\n\x01", .None) is .Failed(_, "unsupported image format")
-        assert decode("k", b"P4\n1 1\n\x00", .None) is .Failed(_, "unsupported image format")
-        assert decode("k", b"qoif\x00\x00\x00\x01\x00\x00\x00\x01\x04\x00\xc0\x00\x00\x00\x00\x00\x00\x00\x01", .None) is .Failed(_, "unsupported image format")
-        assert decode("k", b"not a picture at all", .None) is .Failed(_, why) && why == "unsupported image format"
+        assert decode("k", ppm, .None, WHOLE) is .Failed(_, why) && why == "unsupported image format"
+        assert decode("k", b"P5\n1 1\n255\n\x01", .None, WHOLE) is .Failed(_, "unsupported image format")
+        assert decode("k", b"P4\n1 1\n\x00", .None, WHOLE) is .Failed(_, "unsupported image format")
+        assert decode("k", b"qoif\x00\x00\x00\x01\x00\x00\x00\x01\x04\x00\xc0\x00\x00\x00\x00\x00\x00\x00\x01", .None, WHOLE) is .Failed(_, "unsupported image format")
+        assert decode("k", b"not a picture at all", .None, WHOLE) is .Failed(_, why) && why == "unsupported image format"
         // And a PNG is read.
-        assert decode("k", two_dots(), .None) is .Raster { w: 2, h: 1, .. }
+        assert decode("k", two_dots(), .None, WHOLE) is .Raster { w: 2, h: 1, .. }
     }
 }
 
@@ -314,8 +314,8 @@ test "a drawing's words are drawn as the outlines of their letters" {
         let plain = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"2\" height=\"2\"><rect width=\"2\" height=\"2\"/></svg>"
         assert std.text.from_utf8_lossy(lettered(plain)) == plain
         // The words are white on the badge's grey: with them it has pixels lighter than without.
-        assert lightest(decode("k", badge(""), .None)) == 0x55
-        assert lightest(decode("k", badge("tides"), .None)) > 0xe0
+        assert lightest(decode("k", badge(""), .None, WHOLE)) == 0x55
+        assert lightest(decode("k", badge("tides"), .None, WHOLE)) > 0xe0
     }
 }
 
@@ -375,4 +375,207 @@ test "media revision moves when what rows draw from it changes" {
     assert r5 != r4
     m.retry(|p: str| p == "/later")
     assert m.rev != r5
+}
+
+/// A plain picture as a PNG file.
+priv fn grey(w: u32, h: u32) -> Vec<u8> {
+    let made = (try image.png_encode(image.Image { w, h, pixels: Vec.filled(w.to_u64() * h.to_u64() * 4, 200u8) }))
+    if made is .Ok(png) { png } else { [] }
+}
+
+/// The pixels held of `src`, once everything asked for has been made and the window has it.
+priv fn held(mut m: Media, mut sh: ui.Window, src: doc.ImageSrc) -> u64 needs { Works, ui.WindowHost } {
+    work(mut m)
+    let _ = m.upload(mut sh, 0)
+    (m.bytes.lookup_str(image_key(src)) ?? 0) / 4
+}
+
+test "a picture is halved while a pixel is left for each one drawn" {
+    let cases: [(u64, u64, f32, u32); 7] = [
+        (4000, 3000, 1440.0, 1),
+        (4000, 3000, 1000.0, 2),
+        (4000, 3000, 1000.5, 1),
+        (700, 500, 1440.0, 0),
+        (4000, 3000, WHOLE, 0),
+        // Both sides are rounded down, and either can be the one that's short.
+        (3998, 2667, 1999.0, 0),
+        (3999, 1, 10.0, 0),
+    ]
+    for (w, h, fit, by) in cases { assert halvings(w, h, fit) == by }
+}
+
+test "a halved picture is the average of its pixels' light, and what's clear adds no colour" {
+    // Two by two of red, blue, red and blue; of green and three clear blacks; and a column left over.
+    let from: Vec<u8> = [
+        255, 0, 0, 255, 0, 0, 255, 255, 0, 200, 0, 255, 0, 0, 0, 0, 9, 9, 9, 255,
+        255, 0, 0, 255, 0, 0, 255, 255, 0, 0, 0, 0, 0, 0, 0, 0, 9, 9, 9, 255,
+    ]
+    // Half the light is 188, where half of 255 would be darker than the picture was.
+    assert halved(from, 5, 2, 1) == [188u8, 0, 188, 255, 0, 200, 0, 64]
+}
+
+test "a picture has the pixels it's drawn with, more once it's drawn wider, and its own size in points" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let sh = ui.Window.open(100.0, 100.0, "", .Light, ui.SurfaceMode.Headless { scale: .Scale1x })
+        defer sh.close()
+        let path = "${dir.path()}/photo.png"
+        std.sys.Fs.write(path, grey(1600, 1200))?
+        let photo = doc.ImageSrc.File(path.clone())
+        let m = Media { fit: 300.0 }
+        m.request_image(photo)
+        assert held(mut m, mut sh, photo) == 400 * 300
+        assert m.get(image_key(photo)) is .Some(.Ready(_, size)) && size == [1600.0f32, 1200.0]
+        // Enough for a little wider, and for narrower.
+        for fit in [400.0f32, 200.0] {
+            m.fit = fit
+            m.request_image(photo)
+            assert m.jobs.is_empty()
+        }
+        // While the window's edge is dragged it's loaded once at a time, and what's here shows.
+        for fit in 401..=800 {
+            m.fit = fit.to_f32()
+            m.request_image(photo)
+            assert m.jobs.len() == 1 && m.get(image_key(photo)) is .Some(.Ready(_, _))
+        }
+        assert held(mut m, mut sh, photo) == 800 * 600
+        m.request_image(photo)
+        assert m.jobs.is_empty()
+        // The file is gone by the time more of it is needed: what's here stays, and it isn't tried for ever.
+        std.sys.Fs.remove(path)?
+        m.fit = 1600.0
+        m.request_image(photo)
+        assert m.jobs.len() == 1 && held(mut m, mut sh, photo) == 800 * 600
+        m.request_image(photo)
+        assert m.jobs.is_empty()
+        assert m.get(image_key(photo)) is .Some(.Ready(_, _))
+    }
+}
+
+test "a picture opened large is whole, and let go once it's closed" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let sh = ui.Window.open(100.0, 100.0, "", .Light, ui.SurfaceMode.Headless { scale: .Scale1x })
+        defer sh.close()
+        std.sys.Fs.write("${dir.path()}/photo.png", grey(1600, 1200))?
+        std.sys.Fs.write("${dir.path()}/small.png", grey(200, 100))?
+        let (photo, small) = (doc.ImageSrc.File("${dir.path()}/photo.png"), doc.ImageSrc.File("${dir.path()}/small.png"))
+        let m = Media { fit: 300.0 }
+        m.request_image(photo)
+        m.request_image(small)
+        let _ = held(mut m, mut sh, photo)
+        m.open(.Some(photo.clone()))
+        assert m.jobs.len() == 1 && m.whole(image_key(photo)).is_none()
+        m.open(.Some(photo.clone()))
+        assert m.jobs.len() == 1
+        assert held(mut m, mut sh, photo) == 400 * 300
+        assert m.whole(image_key(photo)).is_some()
+        // The page has all of a small one.
+        m.open(.Some(small.clone()))
+        assert m.jobs.is_empty() && m.whole(image_key(photo)).is_none() && m.whole(image_key(small)).is_none()
+        // Closed before it came, it isn't kept.
+        m.open(.Some(photo.clone()))
+        m.open(.None)
+        let _ = held(mut m, mut sh, photo)
+        assert m.whole(image_key(photo)).is_none() && m.assets.len() == 2 && m.coming.is_empty()
+    }
+}
+
+/// How many pictures are left when the first `here` of `photos` have come and documents show the
+/// first `shown`.
+priv fn left(mut m: Media, mut sh: ui.Window, photos: [doc.ImageSrc], here: u64, shown: u64) -> u64 needs { Works, ui.WindowHost } {
+    for i in 0..here { m.request_image(photos[i]) }
+    work(mut m)
+    let _ = m.upload(mut sh, 0)
+    m.let_go { =>
+        let keys = Set.new<str>()
+        for i in 0..shown { let _ = keys.insert(image_key(photos[i])) }
+        keys
+    }
+    m.assets.len()
+}
+
+test "pictures no document shows go once there are many" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let sh = ui.Window.open(100.0, 100.0, "", .Light, ui.SurfaceMode.Headless { scale: .Scale1x })
+        defer sh.close()
+        // 64 MB each.
+        std.sys.Fs.write("${dir.path()}/0.png", grey(4096, 4096))?
+        let m = Media { fit: WHOLE }
+        let photos: Vec<doc.ImageSrc> = []
+        for i in 0..6 {
+            if i > 0 { std.sys.Fs.write("${dir.path()}/$i.png", std.sys.Fs.read("${dir.path()}/0.png")?)? }
+            photos.push(.File("${dir.path()}/$i.png"))
+        }
+        // There's room for a few; an open document keeps all of its own.
+        assert left(mut m, mut sh, photos, 4, 0) == 4
+        assert left(mut m, mut sh, photos, 6, 6) == 6
+        assert left(mut m, mut sh, photos, 0, 2) == 2
+    }
+}
+
+/// Answers each request with `file`, `count` of them.
+priv fn hand_out(listener: std.os.Fd, file: [u8], count: u64) needs { std.sys.Net } {
+    for _ in 0..count {
+        let .Ok(conn) = (try std.sys.Net.accept(listener)) else { return }
+        let asked = std.bytes.Bytes.new()
+        while !std.text.from_utf8_lossy(asked.view_of()).contains("\r\n\r\n") {
+            let .Ok(n) = (try std.sys.Net.recv(conn, mut asked)) else { break }
+            if n == 0 { break }
+        }
+        let reply = std.bytes.Bytes.new()
+        reply.push_str("HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: ${file.len()}\r\nConnection: close\r\n\r\n")
+        reply.push_bytes(file)
+        let _ = (try std.sys.Net.send(conn, reply.view_of()))
+        std.sys.Net.close_quiet(move conn)
+    }
+}
+
+test "a remote picture's file counts as well, and goes with it" {
+    let m = Media {}
+    let photo = doc.ImageSrc.Remote("http://silent/photo.png")
+    m.assets.insert(image_key(photo), .Failed(""))
+    m.land(.File(image_key(photo), Vec.filled(PICTURES_LIMIT + 1, 0u8)))
+    m.let_go { =>
+        let shown = Set.new<str>()
+        let _ = shown.insert(image_key(photo))
+        shown
+    }
+    assert m.files.len() == 1
+    m.let_go { => Set.new<str>() }
+    assert m.files.is_empty()
+}
+
+test "a picture on the web is fetched once, however large it's drawn after" {
+    provide { std.sys.Host, ui.WindowHost, std.tasks.PoolTasks } {
+        let server = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move server)
+        let sh = ui.Window.open(100.0, 100.0, "", .Light, ui.SurfaceMode.Headless { scale: .Scale1x })
+        defer sh.close()
+        let photo = doc.ImageSrc.Remote("http://127.0.0.1:${std.sys.Net.local_port(server)?}/photo.png")
+        let file = grey(1600, 1200)
+        scope {
+            // It answers once: another fetch would fail.
+            let serving: std.tasks.Task<(), std.tasks.NoError> = fork { hand_out(server, file, 1) }
+            defer { let _ = std.tasks.Task.join<(), std.tasks.NoError>(move serving) }
+            let m = Media { fit: 300.0 }
+            m.request_image(photo)
+            assert held(mut m, mut sh, photo) == 400 * 300
+            m.open(.Some(photo.clone()))
+            let _ = held(mut m, mut sh, photo)
+            assert m.whole(image_key(photo)).is_some()
+            m.fit = 800.0
+            m.request_image(photo)
+            assert held(mut m, mut sh, photo) == 800 * 600
+            m.fit = 1600.0
+            m.request_image(photo)
+            assert held(mut m, mut sh, photo) == 1600 * 1200
+            // Nothing more can be made of its file.
+            assert m.files.is_empty()
+        }
+    }
 }

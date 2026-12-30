@@ -13,14 +13,15 @@ priv fn looks_svg(bytes: [u8]) -> bool {
     head[from..].starts_with("<?xml") && head.contains("svg")
 }
 
-priv fn decode(move key: str, bytes: [u8], dir: Option<str>) -> Landed needs { std.sys.Fs, std.sys.Env } {
-    if looks_svg(bytes) { raster(move key, bytes, dir) } else { photograph(move key, bytes) }
+priv fn decode(move key: str, bytes: [u8], dir: Option<str>, fit: f32) -> Landed needs { std.sys.Fs, std.sys.Env } {
+    if looks_svg(bytes) { raster(move key, bytes, dir) } else { photograph(move key, bytes, fit) }
 }
 
 /// A raster file's pixels, every frame of them when it moves. Pictures are drawn at their pixel
 /// size, as a browser draws them at 1×. The kinds are the ones the Rust app's Rune is built to
-/// read: PNG, JPEG, GIF, WebP, BMP and ICO.
-priv fn photograph(move key: str, bytes: [u8]) -> Landed {
+/// read: PNG, JPEG, GIF, WebP, BMP and ICO. One that's still is kept no larger than it's drawn at
+/// `fit` pixels wide needs.
+priv fn photograph(move key: str, bytes: [u8], fit: f32) -> Landed {
     if moving(bytes) is .Some(still) { return shown(move key, move still) }
     // A GIF is only ever read frame by frame: one that gave none is broken.
     if begins(bytes, 0, b"GIF8") { return .Failed(move key, "image decode failed") }
@@ -38,9 +39,59 @@ priv fn photograph(move key: str, bytes: [u8]) -> Landed {
     if header.format is .Qoi | .Ppm { return .Failed(move key, "unsupported image format") }
     if header.w.to_u64() > side || header.h.to_u64() > side { return .Failed(move key, "image exceeds pixel budget") }
     match (try image.decode(bytes, caps)) {
-        .Ok(i) => .Raster { key, w: i.w, h: i.h, size: [i.w.to_f32(), i.h.to_f32()], rgba: i.pixels, motion: .None }
+        .Ok(i) => {
+            let size: [f32; 2] = [i.w.to_f32(), i.h.to_f32()]
+            let by = halvings(i.w.to_u64(), i.h.to_u64(), fit)
+            let rgba = if by == 0 { i.pixels } else { halved(i.pixels, i.w.to_u64(), i.h.to_u64(), by) }
+            .Raster { key, w: i.w >> by, h: i.h >> by, size, rgba, motion: .None }
+        }
         .Err(_) => .Failed(move key, "image decode failed")
     }
+}
+
+/// A `fit` that keeps every pixel.
+priv const WHOLE: f32 = 1.0e9
+
+/// How many times a picture of `w` by `h` pixels can be halved and still have one for each it's
+/// drawn at, `fit` pixels wide.
+priv fn halvings(w: u64, h: u64, fit: f32) -> u32 {
+    let wide = std.num.max(fit, 1.0)
+    let high = std.num.max(fit * h.to_f32() / std.num.max(w, 1).to_f32(), 1.0)
+    let by: u32 = 0
+    while (w >> (by + 1)).to_f32() >= wide && (h >> (by + 1)).to_f32() >= high { by += 1 }
+    by
+}
+
+/// `from`, `w` by `h` pixels, halved `by` times. It's their light that's averaged, as the graphics
+/// card does, so thin lines get no darker. What's clear adds no colour.
+priv fn halved(from: [u8], w: u64, h: u64, by: u32) -> Vec<u8> {
+    let (side, wide, high) = (1u64 << by, w >> by, h >> by)
+    let all = (side * side).to_f32()
+    let out = Vec.filled(wide * high * 4, 0u8)
+    let to: u64 = 0
+    for y in 0..high {
+        for x in 0..wide {
+            let light: [f32; 3] = [0.0, 0.0, 0.0]
+            let cover: f32 = 0.0
+            for row in y * side..(y + 1) * side {
+                let at = (row * w + x * side) * 4
+                for _ in 0..side {
+                    let a = from[at + 3].to_f32()
+                    light[0] += color.from_srgb_u8(from[at]) * a
+                    light[1] += color.from_srgb_u8(from[at + 1]) * a
+                    light[2] += color.from_srgb_u8(from[at + 2]) * a
+                    cover += a
+                    at += 4
+                }
+            }
+            if cover > 0.0 {
+                for c in 0..3 { out[to + c] = color.to_srgb_u8(light[c] / cover) }
+                out[to + 3] = std.f32.round(cover / all).to_u8()
+            }
+            to += 4
+        }
+    }
+    out
 }
 
 priv fn shown(move key: str, move still: Still) -> Landed {
