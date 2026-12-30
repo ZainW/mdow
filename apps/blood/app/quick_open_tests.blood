@@ -233,13 +233,12 @@ test "the quick-open bar shows, follows and fades" {
         let .Some(id) = element(r.scene, "quick-open-list") else { assert false; return }
         assert std.f32.abs(b.offset - r.scene.scroll_of(id)) < 0.5
         let .Some(thumb) = r.presented("quick-open-list-frame/bar/visual/track/thumb") else { assert false; return }
-        // Over the strip but off the thumb reveals without widening; on the thumb it widens.
-        let y_off = if thumb.y > list.y + 40.0 { list.y + 10.0 } else { list.y + list.h - 10.0 }
-        r.pointer_move(list.x + list.w - 7.0, y_off)
+        // Near the edge reveals without widening; anywhere on the bar's strip it widens.
+        r.pointer_move(list.x + list.w - 17.0, thumb.y + thumb.h * 0.5)
         r.frame(0.3)
         let .Some(thin) = r.presented("quick-open-list-frame/bar/visual/track/thumb") else { assert false; return }
         assert std.f32.abs(thin.w - 6.0) < 0.2
-        r.pointer_move(thumb.x + thumb.w * 0.5, thumb.y + thumb.h * 0.5)
+        r.pointer_move(list.x + list.w - 7.0, if thumb.y > list.y + 40.0 { list.y + 10.0 } else { list.y + list.h - 10.0 })
         r.frame(0.3)
         let .Some(wide) = r.presented("quick-open-list-frame/bar/visual/track/thumb") else { assert false; return }
         assert std.f32.abs(wide.w - 10.0) < 0.2

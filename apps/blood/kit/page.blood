@@ -272,9 +272,9 @@ fn input<Msg>(mut v: ui.View<Msg>, l: kit.Rows, sel: kit.Selection, look: kit.Ro
                 if kit.bar_busy(l.bar) {
                     return ui.Reply.Send(send(.Rows(.Bar { y: e.y, press: false, now: e.time_ns })))
                 }
-                let (near, on_thumb) = kit.bar_reach(e.x, e.y, e.rect.w, e.rect.h, l.offset(), l.total())
-                if near != l.bar.over || on_thumb != l.bar.on_thumb {
-                    return ui.Reply.Send(send(.Rows(.BarOver { over: near, on_thumb, now: e.time_ns })))
+                let (near, on_strip) = kit.bar_reach(e.x, e.y, e.rect.w, e.rect.h, l.offset(), l.total())
+                if near != l.bar.over || on_strip != l.bar.on_strip {
+                    return ui.Reply.Send(send(.Rows(.BarOver { over: near, on_strip, now: e.time_ns })))
                 }
                 if sel.held && sel.pane == .Some(look.pane) {
                     let .Some((from, to)) = l.reach(e.x, e.y, sel.grain, .Some(sel.a0)) else { return ui.Reply.Take }
@@ -289,7 +289,7 @@ fn input<Msg>(mut v: ui.View<Msg>, l: kit.Rows, sel: kit.Selection, look: kit.Ro
             .Up { button: _ } => if kit.bar_busy(l.bar) { ui.Reply.Send(send(.Rows(.BarRelease { now: e.time_ns }))) } else { ui.Reply.Send(send(.Selection(.Release))) },
             .Cancel => if kit.bar_busy(l.bar) { ui.Reply.Send(send(.Rows(.BarRelease { now: e.time_ns }))) } else { ui.Reply.Send(send(.Selection(.Release))) },
             .Leave => {
-                if l.bar.over || l.bar.on_thumb { return ui.Reply.Send(send(.Rows(.BarOver { over: false, on_thumb: false, now: e.time_ns }))) }
+                if l.bar.over || l.bar.on_strip { return ui.Reply.Send(send(.Rows(.BarOver { over: false, on_strip: false, now: e.time_ns }))) }
                 // Onto a button in a row is still over the row.
                 let within = e.x >= 0.0 && e.y >= 0.0 && e.x < e.rect.w && e.y < e.rect.h
                 let row: Option<u32> = if look.rows_light && within { l.row_at(e.y) } else { .None }
@@ -375,8 +375,8 @@ fn bar<Msg>(mut v: ui.View<Msg>, l: kit.Rows, look: kit.RowsLook, send: |move ki
                 .Press { y, jump, now } => send(.Rows(.Bar { y, press: true, now, jump }))
                 .Drag { y, now } => send(.Rows(.Bar { y, press: false, now }))
                 .Release { now } => send(.Rows(.BarRelease { now }))
-                .Point { near, on_thumb, now } => send(.Rows(.BarOver { over: near, on_thumb, now }))
-                .Leave { now } => send(.Rows(.BarOver { over: false, on_thumb: false, now }))
+                .Point { near, on_strip, now } => send(.Rows(.BarOver { over: near, on_strip, now }))
+                .Leave { now } => send(.Rows(.BarOver { over: false, on_strip: false, now }))
                 // A rows bar has no plain scroll area of its own.
                 .Area(_) => send(.Rows(.BarRelease { now: 0u64 }))
             }

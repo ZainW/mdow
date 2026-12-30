@@ -21,7 +21,7 @@ fn look(a: App) -> kit.BarLook { kit.BarLook { always: a.always, jumps: a.jumps,
 fn act(mut a: App, move e: kit.BarAct) {
     match move e {
         .Area(id) => a.bar.area = id
-        .Point { near, on_thumb, now } => { let _ = a.bar.point(near, on_thumb, now) }
+        .Point { near, on_strip, now } => { let _ = a.bar.point(near, on_strip, now) }
         .Leave { now } => { let _ = a.bar.leave(now) }
         .Press { y, jump, now } => if a.bar.press(y, jump, now, a.always) is .Some(to) { a.to = .Some(to) }
         .Drag { y, now } => if a.bar.drag(y, now) is .Some(to) { a.to = .Some(to) }
@@ -280,4 +280,44 @@ test "a right press over a shown bar reaches the row under it" {
     r.send_button(.Up { x: 196.0, y: 10.0 }, .Right)
     let _ = r.frame(16)
     assert r.a.right == 1u64 && r.a.bar.offset == 0.0 && !kit.bar_busy(r.a.bar)
+}
+
+test "the thumb is wide with the pointer anywhere on the bar's strip, and still after a click there" {
+    let r = rig(20)
+    r.a.always = true
+    let _ = r.frame(16)
+    r.send(.Move { x: 183.0, y: 150.0 })
+    let _ = r.frame(16)
+    assert r.a.bar.over && !r.a.bar.wide()
+    r.send(.Move { x: 190.0, y: 150.0 })
+    let _ = r.frame(16)
+    assert r.a.bar.wide()
+    r.send(.Down { x: 190.0, y: 150.0 })
+    r.send(.Up { x: 190.0, y: 150.0 })
+    r.settle()
+    assert r.a.bar.offset > 100.0 && r.a.bar.wide()
+    r.send(.Move { x: 100.0, y: 80.0 })
+    let _ = r.frame(16)
+    assert !r.a.bar.wide()
+}
+
+test "a thumb let go of outside the area is narrow again, and an overlay bar fades" {
+    let r = rig(20)
+    r.send(.Wheel { x: 100.0, y: 80.0, dx: 0.0, dy: 40.0, precise: true })
+    let _ = r.frame(16)
+    let _ = r.frame(16)
+    r.send(.Move { x: 192.0, y: 30.0 })
+    let _ = r.frame(16)
+    r.send(.Down { x: 192.0, y: 30.0 })
+    r.send(.Move { x: 192.0, y: 60.0 })
+    r.send(.Move { x: -40.0, y: 60.0 })
+    let _ = r.frame(16)
+    assert r.a.bar.held
+    r.send(.Up { x: -40.0, y: 60.0 })
+    r.send(.Move { x: -41.0, y: 60.0 })
+    let _ = r.frame(16)
+    assert !r.a.bar.held && !r.a.bar.wide() && !r.a.bar.over
+    let _ = r.frame(800)
+    let _ = r.frame(16)
+    assert !r.a.bar.shown
 }

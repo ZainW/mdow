@@ -55,7 +55,7 @@ pub struct Bar {
     /// The pointer is within `BAR_REVEAL` of the right edge.
     pub over: bool = false
     /// The pointer is on the thumb, which widens.
-    pub on_thumb: bool = false
+    pub on_strip: bool = false
     /// The thumb is held, or the track is paging.
     pub held: bool = false
     paging: f32 = 0.0
@@ -91,24 +91,24 @@ pub struct BarTick {
 pub enum BarAct {
     /// The scroll view's node, on the first frame.
     Area(ui.Id)
-    Point { near: bool, on_thumb: bool, now: u64 }
+    Point { near: bool, on_strip: bool, now: u64 }
     Leave { now: u64 }
     Press { y: f32, jump: bool, now: u64 }
     Drag { y: f32, now: u64 }
     Release { now: u64 }
 }
 
-pub fn Bar.wide(b: Bar) -> bool { b.on_thumb || b.held || b.paging != 0.0 }
+pub fn Bar.wide(b: Bar) -> bool { b.on_strip || b.held || b.paging != 0.0 }
 pub fn bar_busy(b: Bar) -> bool { b.held || b.paging != 0.0 }
 
-/// The pointer came near the edge, onto the thumb, or left them. Whether the bar's look changed.
-pub fn Bar.point(mut b: Bar, near: bool, on_thumb: bool, now: u64) -> bool {
-    let changed = b.over != near || b.on_thumb != on_thumb
+/// The pointer came near the edge, onto the bar, or left them. Whether the bar's look changed.
+pub fn Bar.point(mut b: Bar, near: bool, on_strip: bool, now: u64) -> bool {
+    let changed = b.over != near || b.on_strip != on_strip
     let was_shown = b.shown
-    let was_over = b.over || b.on_thumb
+    let was_over = b.over || b.on_strip
     b.over = near
-    b.on_thumb = on_thumb
-    if near || on_thumb {
+    b.on_strip = on_strip
+    if near || on_strip {
         if !was_shown && !was_over {
             b.shown = true
             b.until = now + BAR_HOLD
@@ -139,13 +139,13 @@ pub fn bar_on_track(x: f32, y: f32, w: f32, view: f32, offset: f32, total: f32) 
     h > 0.0 && x >= w - BAR_STRIP && y >= BAR_EDGE && y <= view - BAR_EDGE
 }
 
-/// Whether the pointer is within `BAR_REVEAL` of the edge, and whether it is on the thumb.
+/// Whether the pointer is within `BAR_REVEAL` of the edge, and whether it is on the bar's strip,
+/// which widens the thumb wherever the thumb is.
 pub fn bar_reach(x: f32, y: f32, w: f32, view: f32, offset: f32, total: f32) -> (bool, bool) {
-    let (top, h) = bar_thumb(offset, total, view)
+    let (_, h) = bar_thumb(offset, total, view)
     if h <= 0.0 || y < BAR_EDGE || y > view - BAR_EDGE { return (false, false) }
     let near = x >= w - BAR_REVEAL
-    let on_thumb = x >= w - BAR_STRIP && y >= top && y <= top + h
-    (near, on_thumb)
+    (near, x >= w - BAR_STRIP)
 }
 
 /// Whether a track press jumps: the system's preference, with Option (Alt) inverting it.
@@ -225,7 +225,7 @@ pub fn Bar.release(mut b: Bar, now: u64) -> bool {
     b.held = false
     b.paging = 0.0
     if b.shown {
-        if !(b.over || b.on_thumb) { b.until = now + BAR_HOLD }
+        if !(b.over || b.on_strip) { b.until = now + BAR_HOLD }
         else { b.until = 0u64 }
     }
     was
@@ -243,7 +243,7 @@ pub fn Bar.advance(mut b: Bar, now: u64, always: bool) -> bool {
         b.paging = 0.0
         b.held = false
         b.over = false
-        b.on_thumb = false
+        b.on_strip = false
         b.gate = 0u8
         b.ready_at = 0u64
         return was || b.gate != was_gate
@@ -258,7 +258,7 @@ pub fn Bar.advance(mut b: Bar, now: u64, always: bool) -> bool {
         b.shown = true
         b.gate = 2u8
         b.ready_at = 0u64
-    } else if b.over || b.on_thumb || b.held || b.paging != 0.0 {
+    } else if b.over || b.on_strip || b.held || b.paging != 0.0 {
         b.shown = true
         if b.held || b.paging != 0.0 { b.gate = 2u8; b.ready_at = 0u64 }
     } else if now >= b.until {
@@ -273,7 +273,7 @@ pub fn Bar.advance(mut b: Bar, now: u64, always: bool) -> bool {
 
 /// When the bar fades out if nothing holds it up.
 pub fn Bar.due(b: Bar) -> Option<u64> {
-    if b.always || !b.shown || b.stirred || b.over || b.on_thumb || b.held || b.paging != 0.0 { return .None }
+    if b.always || !b.shown || b.stirred || b.over || b.on_strip || b.held || b.paging != 0.0 { return .None }
     .Some(b.until)
 }
 
@@ -360,8 +360,8 @@ pub fn bar_overlay<Msg>(mut v: ui.View<Msg>, b: Bar, look: BarLook, offset: f32,
                         .Cancel => if bar_busy(b) { ui.Reply.Send(send(.Release { now: e.time_ns })) } else { ui.Reply.Pass },
                         .Move => {
                             if bar_busy(b) { return ui.Reply.Send(send(.Drag { y, now: e.time_ns })) }
-                            let (near, on_thumb) = bar_reach(e.x, y, BAR_STRIP, b.view, b.offset, b.total)
-                            if near != b.over || on_thumb != b.on_thumb { ui.Reply.Send(send(.Point { near, on_thumb, now: e.time_ns })) } else { ui.Reply.Pass }
+                            let (near, on_strip) = bar_reach(e.x, y, BAR_STRIP, b.view, b.offset, b.total)
+                            if near != b.over || on_strip != b.on_strip { ui.Reply.Send(send(.Point { near, on_strip, now: e.time_ns })) } else { ui.Reply.Pass }
                         }
                         _ => ui.Reply.Pass
                     }
@@ -399,13 +399,13 @@ pub fn scrolled<Msg>(mut v: ui.View<Msg>, key: str, b: ui.Box, bar: kit.Bar, loo
                 if bar.held || bar.paging != 0.0 {
                     return ui.Reply.Send(send(.Drag { y: e.y, now: e.time_ns }))
                 }
-                let (near, on_thumb) = bar_reach(e.x, e.y, e.rect.w, e.rect.h, bar.offset, bar.total)
-                if near != bar.over || on_thumb != bar.on_thumb {
-                    ui.Reply.Send(send(.Point { near, on_thumb, now: e.time_ns }))
+                let (near, on_strip) = bar_reach(e.x, e.y, e.rect.w, e.rect.h, bar.offset, bar.total)
+                if near != bar.over || on_strip != bar.on_strip {
+                    ui.Reply.Send(send(.Point { near, on_strip, now: e.time_ns }))
                 } else { ui.Reply.Pass }
             }
             .Leave => {
-                if bar.over || bar.on_thumb { ui.Reply.Send(send(.Leave { now: e.time_ns })) } else { ui.Reply.Pass }
+                if bar.over || bar.on_strip { ui.Reply.Send(send(.Leave { now: e.time_ns })) } else { ui.Reply.Pass }
             }
             _ => ui.Reply.Pass
         }

@@ -108,7 +108,7 @@ pub fn bar_look(g: mdow.Shared, p: look.Palette) -> kit.BarLook {
 pub fn bar_act(mut b: kit.Bar, move act: kit.BarAct, key: str, g: mdow.Shared, mut tx: mdow.Tx) {
     match move act {
         .Area(id) => b.area = id
-        .Point { near, on_thumb, now } => { let _ = b.point(near, on_thumb, now) }
+        .Point { near, on_strip, now } => { let _ = b.point(near, on_strip, now) }
         .Leave { now } => { let _ = b.leave(now) }
         .Press { y, jump, now } => if b.press(y, jump, now, g.scroll_bars_always) is .Some(to) { tx.push(.ScrollTo(key.clone(), to)) }
         .Drag { y, now } => if b.drag(y, now) is .Some(to) { tx.push(.ScrollTo(key.clone(), to)) }

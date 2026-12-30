@@ -251,7 +251,7 @@ pub enum RowsAct {
     Drawn { epoch: u64, rows: Option<kit.Rows>, node: ui.Id, texts: Vec<kit.RowText>, across: Vec<kit.Across>, zones: Vec<kit.Zone>, grids: Vec<kit.Grid>, current: Option<(u32, u32, f32, f32)> }
     Pull { speed: f32, part: Option<(u32, u32)> }
     Bar { y: f32, press: bool, now: u64, jump: bool = false }
-    BarOver { over: bool, on_thumb: bool = false, now: u64 = 0 }
+    BarOver { over: bool, on_strip: bool = false, now: u64 = 0 }
     BarRelease { now: u64 = 0 }
     /// The system's scroll bar preferences, for the bar drawn from this list.
     BarMode { always: bool, jumps: bool }
@@ -679,7 +679,7 @@ priv fn Rows.carry_out(mut l: kit.Rows, move act: kit.RowsAct) {
             if speed == 0.0 { l.pulled = 0 }
         }
         .Bar { y, press, now, jump } => l.drag_bar(y, press, jump, now)
-        .BarOver { over, on_thumb, now } => { let _ = l.bar.point(over, on_thumb, now) }
+        .BarOver { over, on_strip, now } => { let _ = l.bar.point(over, on_strip, now) }
         .BarRelease { now } => { let _ = l.bar.release(now) }
         .BarMode { always, jumps } => { l.bar.always = always; l.bar.jumps = jumps }
         .Across { name, index, dx } => { let _ = l.move_across(name, index, dx) }
