@@ -1129,24 +1129,26 @@ impl App {
         changed
     }
 
-    /// Scans tab `ti`'s folder again, for every tab on it, keeping the Files trees' open folders,
-    /// and searches it again.
+    /// Scans tab `ti`'s folder again, for every tab on it, keeping the Files trees' open folders.
     fn rescan_tab(&mut self, ti: usize) {
         if let Some(folder) = self.tabs[ti].folder.clone() {
             self.share_scan(&folder, files::scan_folder(&folder));
         }
-        self.folder_search.rescan();
         // New folders in it need watching.
         self.watch_dirty = true;
     }
 
+    /// Shows a new `scan` of `folder` in every tab on it, and searches it again.
     fn share_scan(&mut self, folder: &Path, scan: Scan) {
+        // What was waiting is in it.
+        self.rescans.retain(|r| r.folder != folder);
         let scan = Arc::new(scan);
         for tab in self.tabs.iter_mut().filter(|t| t.folder.as_deref() == Some(folder)) {
             tab.scan = Some(scan.clone());
             tab.files_behind = true;
         }
         self.sync_files();
+        self.folder_search.rescan();
     }
 
     // MARK: Opening
