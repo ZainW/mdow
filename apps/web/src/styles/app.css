@@ -64,11 +64,9 @@
   font-display: block;
 }
 
-/* Only the five key symbols: Inter 4.001's InterVariable.woff2, cut to weights 400 to 700, through
-   pyftsubset --unicodes=U+21E5,U+21E7,U+2303,U+2318,U+2325 --flavor=woff2 */
 @font-face {
   font-family: 'Inter Key Symbols';
-  src: url('../assets/fonts/InterKeySymbols.woff2') format('woff2');
+  src: url('../assets/fonts/InterVariable.woff2') format('woff2');
   font-weight: 400 700;
   font-style: normal;
   font-display: block;

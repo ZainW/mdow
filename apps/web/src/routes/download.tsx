@@ -8,9 +8,12 @@ import { canonical, seo } from '~/lib/seo'
 import { GITHUB_URL, RELEASES_URL } from '~/lib/site'
 
 const loadDownloadData = createServerFn({ method: 'GET' }).handler(async () => {
-  const { release, maxAge } = await latestRelease()
+  const { release, confirmed } = await latestRelease()
 
-  setResponseHeader('Cache-Control', `public, max-age=${maxAge}`)
+  setResponseHeader(
+    'Cache-Control',
+    confirmed ? 'public, max-age=300, s-maxage=300' : 'public, max-age=30, s-maxage=30',
+  )
 
   return { release }
 })

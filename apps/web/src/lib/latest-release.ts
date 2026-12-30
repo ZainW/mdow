@@ -1,5 +1,5 @@
 import { waitUntil } from 'cloudflare:workers'
-import { getReleases, type ChangelogRelease } from './changelog'
+import { getReleases } from './changelog'
 import { SITE_URL } from './seo'
 import { GITHUB_URL } from './site'
 
@@ -8,6 +8,12 @@ export interface ReleaseInfo {
   version: string
   /** ISO date string, when the changelog knows it. */
   date: string | null
+}
+
+interface Latest {
+  release: ReleaseInfo
+  /** Whether GitHub said so. */
+  confirmed: boolean
 }
 
 /** Asks github.com, not api.github.com, whose hourly limit is shared by every site on Cloudflare. */
@@ -24,96 +30,47 @@ async function publishedVersion(): Promise<string | null> {
   }
 }
 
-/** What GitHub last said, if it has. */
-interface Known {
-  version: string | null
-  /** When it was asked. */
-  at: number
-  askAgainAt: number
+const keptAt = (newest: string) => `${SITE_URL}/latest-release/${newest}`
+
+/** What an earlier page found, unless Cloudflare's cache has nothing, fails or takes long. */
+async function recall(newest: string): Promise<Latest | undefined> {
+  const read = async () => (await (await caches.open('release')).match(keptAt(newest)))?.json()
+  const late = new Promise<undefined>((resolve) => setTimeout(resolve, 100))
+  return Promise.race([read().catch(() => undefined), late])
 }
 
-const MINUTE = 60 * 1000
-/** How long a release can take to show, counting the time a browser keeps the page. */
-const SHOWS_WITHIN = 10 * MINUTE
-const ASK_EVERY = 5 * MINUTE
-/** After GitHub didn't answer. */
-const RETRY_EVERY = MINUTE
-/** The longest a page waits for GitHub. */
-const WAIT_MS = 500
-
-const KEY = `${SITE_URL}/latest-release`
-
-const NOTHING: Known = { version: null, at: 0, askAgainAt: 0 }
-
-/** Cloudflare keeps this in each data center, so it outlives the Worker's memory. */
-async function recall(): Promise<Known> {
-  try {
-    const kept = await (await caches.open('release')).match(KEY)
-    return kept ? await kept.json() : NOTHING
-  } catch {
-    return NOTHING
-  }
-}
-
-async function remember(known: Known) {
-  // A slow answer can come in after one that was asked for later.
-  if ((await recall()).at > known.at) return
-  const headers = { 'Cache-Control': 'max-age=604800' }
-  await (await caches.open('release')).put(KEY, new Response(JSON.stringify(known), { headers }))
-}
-
-async function ask(before: Known): Promise<Known> {
-  const at = Date.now()
-  const version = await publishedVersion()
-  return version
-    ? { version, at, askAgainAt: at + ASK_EVERY }
-    : { ...before, askAgainAt: Date.now() + RETRY_EVERY }
+async function keep(newest: string, latest: Latest) {
+  const headers = { 'Cache-Control': `max-age=${latest.confirmed ? 300 : 30}` }
+  const cache = await caches.open('release')
+  await cache.put(keptAt(newest), new Response(JSON.stringify(latest), { headers }))
 }
 
 /** A release's files are up within the hour after it's written in the changelog. */
-const BUILD_MS = 3 * 60 * MINUTE
-
-function builtAt(release: ChangelogRelease): number {
-  return release.date ? Date.parse(release.date) + BUILD_MS : Infinity
-}
-
-function isOlder(version: string, than: string): boolean {
-  return version.localeCompare(than, 'en', { numeric: true }) < 0
-}
-
-function isFresh(known: Known): boolean {
-  return known.version !== null && Date.now() - known.at < SHOWS_WITHIN
-}
+const BUILD_MS = 3 * 60 * 60 * 1000
 
 /**
- * The release to offer, and for how many seconds a browser may keep it: the one GitHub has
- * published or, when GitHub hasn't said, the changelog's newest that has had time to build.
+ * The release to offer: the one GitHub has published or, when GitHub doesn't answer, the
+ * changelog's newest that has had time to build.
  */
-export async function latestRelease(): Promise<{ release: ReleaseInfo; maxAge: number }> {
+export async function latestRelease(): Promise<Latest> {
   const releases = getReleases()
-  let known = await recall()
+  const newest = releases[0].version
+  const kept = await recall(newest)
+  if (kept) return kept
 
-  if (Date.now() >= known.askAgainAt) {
-    const asking = ask(known)
-    waitUntil(asking.then(remember))
-    // A release is in the changelog before it's built, so nothing newer than its newest is out.
-    const isNewest = `v${known.version}` === releases[0].version
-    if (!isFresh(known) && !isNewest) {
-      const waited = new Promise<Known>((resolve) => setTimeout(resolve, WAIT_MS, known))
-      known = await Promise.race([asking, waited])
+  const published = await publishedVersion()
+  const built = releases.find((r) => r.date && Date.now() - Date.parse(r.date) > BUILD_MS)
+  const version = published ?? (built ?? releases[0]).version.replace(/^v/, '')
+  const date = releases.find((r) => r.version === `v${version}`)?.date ?? null
+  const latest = { release: { version, date }, confirmed: published !== null }
+
+  // While an older one is offered, the newest can come out any minute.
+  if (`v${version}` === newest) {
+    try {
+      waitUntil(keep(newest, latest).catch(() => {}))
+    } catch {
+      // The next page asks GitHub again.
     }
   }
-
-  const built = releases.find((r) => Date.now() > builtAt(r)) ?? releases[0]
-  let version = built.version.replace(/^v/, '')
-  // What GitHub said stands until a newer release has had time to build.
-  if (
-    known.version &&
-    (isFresh(known) || known.at > builtAt(built) || !isOlder(known.version, version))
-  ) {
-    version = known.version
-  }
-  const date = releases.find((r) => r.version === `v${version}`)?.date ?? null
-  const maxAge = isFresh(known) ? Math.ceil((known.at + SHOWS_WITHIN - Date.now()) / 1000) : 30
-  return { release: { version, date }, maxAge }
+  return latest
 }
