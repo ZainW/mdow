@@ -1684,11 +1684,15 @@ fn a_save_in_two_steps_keeps_the_document_and_its_place() {
         rt.frame(0.02);
         assert_eq!(blocks(&rt).1, None);
         assert!(blocks(&rt).0 >= 300, "the half-saved document isn't shown");
+        for part in [100, 200, 290] {
+            std::fs::write(&path, paragraphs(part)).unwrap();
+            change(&mut rt);
+            rt.frame(0.08);
+            assert!(blocks(&rt).0 >= 300, "{part} paragraphs aren't shown");
+        }
         std::fs::write(&path, paragraphs(n)).unwrap();
         change(&mut rt);
-        rt.frame(0.05);
-        assert_ne!(blocks(&rt).0, n, "it waits for the save to settle");
-        rt.frame(0.06);
+        rt.frame(0.04);
         rt.frame(0.02);
         assert_eq!(blocks(&rt), (n, None));
         assert_eq!(scrolled(&rt), 900.0);
@@ -1703,6 +1707,227 @@ fn a_save_in_two_steps_keeps_the_document_and_its_place() {
     rt.frame(0.12);
     rt.frame(0.32);
     assert_eq!(blocks(&rt).1, Some(crate::files::ErrorKind::NotFound));
+}
+
+#[test]
+fn a_document_written_again_and_again_shows_as_it_comes() {
+    let dir = fixture();
+    let (path, mut rt) = long_runtime(&dir, 300);
+    scroll_to(&mut rt, 900.0);
+    let blocks = |rt: &Runtime<App>| rt.state.tab().pane().doc.as_ref().unwrap().doc.blocks.len();
+    let write = |rt: &mut Runtime<App>, n: usize| {
+        std::fs::write(&path, paragraphs(n)).unwrap();
+        rt.update(|s, tx| {
+            // However long this machine took over the last one.
+            s.tab_mut().panes[0].doc.as_mut().unwrap().rest = 0.0;
+            s.handle_changes(std::slice::from_ref(&path), tx);
+        });
+    };
+    for n in 301..340 {
+        write(&mut rt, n);
+        rt.frame(0.04);
+        assert_eq!(blocks(&rt), n, "each write shows before the next");
+        rt.frame(0.01);
+        assert_eq!(scrolled(&rt), 900.0);
+    }
+    // Too close together for each to be waited out.
+    let mut shown = HashSet::new();
+    for n in 340..440 {
+        write(&mut rt, n);
+        rt.frame(0.01);
+        shown.insert(blocks(&rt));
+    }
+    assert!((8..=12).contains(&shown.len()), "ten times a second: {}", shown.len());
+    // Shorter, and left so: it was meant.
+    write(&mut rt, 200);
+    rt.frame(0.09);
+    assert!(blocks(&rt) > 300, "it may be half-written");
+    rt.frame(0.02);
+    assert_eq!(blocks(&rt), 200);
+}
+
+#[test]
+fn quick_reloads_leave_what_the_reader_has_open_and_selected() {
+    let dir = fixture();
+    let (path, mut rt) = long_runtime(&dir, 1);
+    let text = |n| {
+        let details = "<details><summary>More</summary>\n\nInside.\n\n</details>\n\n";
+        format!("{details}{}", paragraphs(n))
+    };
+    let write = |rt: &mut Runtime<App>, n: usize| {
+        std::fs::write(&path, text(n)).unwrap();
+        rt.update(|s, tx| {
+            s.tab_mut().panes[0].doc.as_mut().unwrap().rest = 0.0;
+            s.handle_changes(std::slice::from_ref(&path), tx);
+        });
+        rt.frame(0.04);
+        rt.frame(0.01);
+    };
+    write(&mut rt, 100);
+    let pane = rt.state.tab().pane().id;
+    rt.update(|s, tx| {
+        s.toggle_details(pane, 1);
+        s.run(Cmd::Find, tx);
+        s.find.as_mut().unwrap().query.replace_text("Paragraph");
+        s.find_changed(tx);
+        s.find_step(true, tx);
+        s.find_step(true, tx);
+    });
+    rt.frame(0.02);
+    let all = rt.elements();
+    let row = all.iter().find(|e| e.text.as_deref() == Some("Paragraph 5.")).unwrap();
+    let [x, y, w, h] = row.rect;
+    rt.pointer_down(x + 1.0, y + h / 2.0);
+    rt.pointer_move(x + w - 5.0, y + h / 2.0);
+    rt.pointer_up(x + w - 5.0, y + h / 2.0);
+    rt.frame(0.02);
+    for n in 101..140 {
+        write(&mut rt, n);
+        let find = rt.state.find.as_ref().unwrap();
+        assert_eq!((find.matches.len(), find.current), (n, Some(2)));
+        assert_eq!(rt.state.tab().pane().doc.as_ref().unwrap().toggled, [1].into());
+        assert_eq!(selection(&mut rt), "Paragraph 5.");
+    }
+}
+
+#[test]
+fn a_selection_across_paragraphs_lasts_as_long_as_it_did() {
+    let dir = fixture();
+    let (path, mut rt) = long_runtime(&dir, 100);
+    rt.frame(0.02);
+    let at = |rt: &Runtime<App>, name: &str| {
+        let all = rt.elements();
+        all.iter().find(|e| e.text.as_deref() == Some(name)).unwrap().rect
+    };
+    let (from, to) = (at(&rt, "Paragraph 3."), at(&rt, "Paragraph 5."));
+    rt.pointer_down(from[0] + 1.0, from[1] + from[3] / 2.0);
+    rt.pointer_move(to[0] + to[2] - 5.0, to[1] + to[3] / 2.0);
+    rt.frame(0.02);
+    for n in 101..118 {
+        std::fs::write(&path, paragraphs(n)).unwrap();
+        rt.update(|s, tx| {
+            s.handle_changes(std::slice::from_ref(&path), tx);
+        });
+        rt.frame(0.05);
+        let text = selection(&mut rt);
+        assert!(text.starts_with("Paragraph 3.") && text.ends_with("Paragraph 5."), "{n}: {text}");
+    }
+    rt.frame(0.15);
+    let shown = rt.state.tab().pane().doc.as_ref().unwrap().doc.blocks.len();
+    assert_eq!(shown, 117, "it doesn't keep the document from showing");
+}
+
+#[test]
+fn a_write_in_the_same_tick_of_the_disks_clock_still_shows() {
+    let dir = fixture();
+    let (path, mut rt) = long_runtime(&dir, 1);
+    let mut write = |text: &str, at: std::time::SystemTime| {
+        std::fs::write(&path, text).unwrap();
+        std::fs::File::options().write(true).open(&path).unwrap().set_modified(at).unwrap();
+        rt.update(|s, tx| {
+            s.tab_mut().panes[0].doc.as_mut().unwrap().rest = 0.0;
+            s.handle_changes(std::slice::from_ref(&path), tx);
+        });
+        rt.frame(0.04);
+        let doc = rt.state.tab().pane().doc.as_ref().unwrap();
+        (crate::reader::plain_text(&doc.doc), doc.version)
+    };
+    let now = std::time::SystemTime::now();
+    assert_eq!(write("# One of two texts\n", now).0, "One of two texts");
+    assert_eq!(
+        write("# Two of two texts\n", now).0,
+        "Two of two texts",
+        "as long, and written at the same time"
+    );
+    let old = now - std::time::Duration::from_secs(3600);
+    let shown = write("# Two of two texts\n", old);
+    assert_eq!(
+        write("# Two of two texts\n", old),
+        shown,
+        "one left alone since isn't loaded again"
+    );
+}
+
+#[test]
+fn a_build_beside_a_document_loads_it_no_more_than_it_did() {
+    let dir = fixture();
+    let (path, mut rt) = long_runtime(&dir, 100);
+    let folder = path.parent().unwrap().to_path_buf();
+    let version = |rt: &Runtime<App>| rt.state.tab().pane().doc.as_ref().unwrap().version;
+    // The loads in three seconds of changes to the document's folder.
+    let build = |rt: &mut Runtime<App>| {
+        let (mut loads, mut last) = (0, version(rt));
+        for _ in 0..60 {
+            rt.update(|s, tx| {
+                s.handle_changes(std::slice::from_ref(&folder), tx);
+            });
+            rt.frame(0.05);
+            loads += usize::from(version(rt) != last);
+            last = version(rt);
+        }
+        loads
+    };
+    std::fs::write(&path, paragraphs(101)).unwrap();
+    rt.update(|s, tx| {
+        s.handle_changes(std::slice::from_ref(&path), tx);
+    });
+    rt.frame(0.12);
+    assert_eq!(rt.state.tab().pane().doc.as_ref().unwrap().doc.blocks.len(), 101);
+    assert_eq!(build(&mut rt), 0, "it was only just saved, and hasn't changed since");
+    std::fs::remove_file(&path).unwrap();
+    rt.update(|s, tx| {
+        s.handle_changes(std::slice::from_ref(&path), tx);
+    });
+    for dt in [0.12, 0.4, 0.02] {
+        rt.frame(dt);
+    }
+    assert!(rt.state.tab().pane().doc.as_ref().unwrap().error.is_some());
+    let loads = build(&mut rt);
+    assert!(loads <= 3, "nor is one that's gone looked for more often: {loads}");
+}
+
+#[test]
+fn an_html_page_written_again_and_again_is_not_started_over_faster() {
+    let dir = fixture();
+    let page = crate::files::normalize(&dir.join("page.html"));
+    std::fs::write(&page, "<p>Row</p>").unwrap();
+    let mut rt = runtime(vec![page.clone()]);
+    rt.state.tab_mut().panes[0].doc.as_mut().unwrap().html = true;
+    let _ = crate::webview::take_reloaded();
+    for n in 2..20 {
+        std::fs::write(&page, "<p>Row</p>".repeat(n)).unwrap();
+        rt.update(|s, tx| {
+            s.handle_changes(std::slice::from_ref(&page), tx);
+        });
+        rt.frame(0.05);
+        assert!(crate::webview::take_reloaded().is_empty(), "{n}");
+    }
+    rt.frame(0.12);
+    assert_eq!(crate::webview::take_reloaded().len(), 1);
+}
+
+#[test]
+fn a_document_slow_to_reload_is_reloaded_less_often() {
+    let dir = fixture();
+    let (path, mut rt) = long_runtime(&dir, 300);
+    let blocks = |rt: &Runtime<App>| rt.state.tab().pane().doc.as_ref().unwrap().doc.blocks.len();
+    let now = rt.state.clock;
+    rt.state.tab_mut().panes[0].doc.as_mut().unwrap().rest = now + 0.5;
+    for n in 301..310 {
+        std::fs::write(&path, paragraphs(n)).unwrap();
+        rt.update(|s, tx| {
+            s.handle_changes(std::slice::from_ref(&path), tx);
+        });
+        rt.frame(0.05);
+        assert_eq!(blocks(&rt), 300, "it rests");
+    }
+    rt.frame(0.06);
+    assert_eq!(blocks(&rt), 309);
+    let doc = rt.state.tab().pane().doc.as_ref().unwrap();
+    assert!(doc.rest > rt.state.clock, "and rests again");
+    let share = |took: f64| took / (took + crate::app::reload_rest(took));
+    assert!(share(0.0003) < 0.04 && share(0.03) < 0.04);
+    assert_eq!(crate::app::reload_rest(3.0), 1.0, "never put off for longer than that");
 }
 
 #[test]
@@ -2313,6 +2538,33 @@ fn a_document_changed_while_it_was_being_read_is_read_again() {
     rt.frame(1.0 / 60.0);
     assert!(shows(&rt, "Document not found"), "as one open when it's deleted does");
     assert_eq!(rt.state.session(), paths);
+}
+
+#[test]
+fn a_document_changed_while_it_was_being_read_shows_at_once() {
+    let dir = fixture();
+    let paths = session_docs(&dir, 3);
+    let mut rt = restored(&paths);
+    // The first is in front too by now, and has just reloaded there.
+    rt.update(|s, tx| s.open_in_front(&paths[0], false, tx));
+    let rests = rt.state.clock + 0.5;
+    rt.state.tab_mut().pane_mut().doc.as_mut().unwrap().rest = rests;
+    assert_eq!(unread(&rt), 2);
+    read_behind(&rt);
+    // One is shorter now, and one is as long and written at the same time.
+    let at = std::fs::metadata(&paths[1]).unwrap().modified().unwrap();
+    std::fs::write(&paths[0], "Now.\n").unwrap();
+    std::fs::write(&paths[1], "---\ntitle: Doc 1\n---\n\nIt is now.\n").unwrap();
+    std::fs::File::options().write(true).open(&paths[1]).unwrap().set_modified(at).unwrap();
+    rt.update(|s, tx| {
+        s.handle_changes(&paths[..2], tx);
+    });
+    rt.frame(1.0 / 60.0);
+    let text = |i: usize| {
+        let doc = rt.state.tabs[i].pane().doc.as_ref().unwrap();
+        crate::reader::plain_text(&doc.doc)
+    };
+    assert_eq!((text(0), text(1)), ("Now.".into(), "It is now.".into()));
 }
 
 #[test]
