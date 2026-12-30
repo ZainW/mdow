@@ -116,7 +116,8 @@ priv layer LongPage: Transport {
 
 test "markdown fills up to twenty omissions and keeps unreadable placeholders" {
     provide { std.sys.Host, notion.ntn.Program.Live, LongPage } {
-        let text = Api.new().markdown(.Token("fake"), "root")?
+        let (text, left_out) = Api.new().markdown(.Token("fake"), "root")?
+        let text = Api.new().complete(.Token("fake"), text, left_out)
         assert text == "x<unknown url=\"abc1\"/>${"x".repeat(18)}<unknown url=\"abc20\"/>"
     }
 }
