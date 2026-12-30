@@ -586,9 +586,9 @@ test "a link opens on a click, once, and not after a drag" {
     r.send(.Move { x: 90.0, y: 10.0 })
     assert r.a.sides[0].list.cursor() == ui.PointerCursor.Text
     // Beside its words too, where a drag starts a selection.
-    r.send(.Move { x: 400.0, y: 10.0 })
+    r.send(.Move { x: 190.0, y: 10.0 })
     assert r.a.sides[0].list.cursor() == ui.PointerCursor.Text
-    r.send(.Move { x: 400.0, y: 500.0 })
+    r.send(.Move { x: 300.0, y: 10.0 })
     assert r.a.sides[0].list.cursor() == ui.PointerCursor.Default
 }
 
@@ -729,4 +729,18 @@ test "a sideways wheel tells only when its part can move, by notches too" {
     l.across[0].x = 40.0
     assert l.across_moves(3u32, 0u32, -30.0) && !l.across_moves(3u32, 0u32, 30.0)
     assert !l.across_moves(4u32, 0u32, 30.0)
+}
+
+test "a drag over words goes on over the bar's edge, and doesn't follow the link it began on" {
+    let r = rig([numbered(60)], 300.0)
+    r.a.sides[0].blocks[0].link = "guide.md"
+    r.a.sides[0].version += 1
+    let _ = r.settle()
+    r.send(.Move { x: 5.0, y: 10.0 })
+    r.send(.Down { x: 5.0, y: 10.0 })
+    r.send(.Move { x: 390.0, y: 70.0 })
+    r.send(.Up { x: 390.0, y: 70.0 })
+    let _ = r.settle()
+    assert r.a.sel.text().contains("Paragraph 1.")
+    assert r.a.followed == ""
 }

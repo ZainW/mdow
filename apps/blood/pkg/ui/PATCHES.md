@@ -319,6 +319,8 @@ Blood:
   a `View.scope` goes through its `wrap` like the scope's other messages.
 - `View.input_pointer_only` (`view.blood`, `routing/routes.blood`): a node with an `on_input` that the pointer
   alone uses, left out of the Tab order. A tip on plain words made them a stop.
+- `View.input_keeps_focus` (`view.blood`, `accept_input_down` in `step.blood`): a press the node takes leaves the
+  keyboard where it was, for a scroll bar beside a search field.
 - `Drift.Breathe.behind_ns` and `Drift.Radar` (`canvas.blood`): strokes that breathe one after another,
   and the dots of rune-kit's spinner, which step 30 times a second.
 - `View.spring_from(name, from, …)` (`view.blood`, `motion/book.blood`): a number for something that comes into an

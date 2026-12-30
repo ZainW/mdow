@@ -249,3 +249,32 @@ test "the quick-open bar shows, follows and fades" {
         assert !r.state().bars.quick_open.shown
     }
 }
+
+test "dragging the quick-open bar and paging with it leave the field its keys" {
+    provide { std.sys.Host, ui.WindowHost, SidebarWork } {
+        let r = sidebar_rig([])?
+        defer r.close()
+        r.side_msg(.Run(.QuickOpen))
+        for _ in 0..3 { r.frame(1.0 / 60.0) }
+        let list = r.side_rect("quick-open-list")
+        r.wheel(list.x + list.w * 0.5, list.y + list.h * 0.5, 0.0, 40.0)
+        r.frame(1.0 / 60.0)
+        let had = r.scene.focused()
+        assert !had.is_none()
+        let x = list.x + list.w - 7.0
+        let .Some(thumb) = r.presented("quick-open-list-frame/bar/visual/track/thumb") else { assert false; return }
+        r.pointer_down(x, thumb.y + 4.0)
+        assert r.state().bars.quick_open.held
+        r.pointer_move(x, thumb.y + 30.0)
+        r.pointer_up(x, thumb.y + 30.0)
+        r.frame(1.0 / 60.0)
+        assert r.state().bars.quick_open.offset > 40.0 && r.scene.focused() == had
+        r.pointer_down(x, list.y + list.h - 6.0)
+        r.pointer_up(x, list.y + list.h - 6.0)
+        r.frame(1.0 / 60.0)
+        assert r.scene.focused() == had
+        r.key(.Escape, ui.Mods {})
+        r.frame(1.0 / 60.0)
+        assert r.state().quick_open.is_none()
+    }
+}

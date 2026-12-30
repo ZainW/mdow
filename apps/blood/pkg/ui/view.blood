@@ -2461,6 +2461,14 @@ pub fn View.input_pointer_only<Msg>(mut v: ui.View<Msg>) {
     for m in mut v.decl.marks { if m.node == node && m.input_mask != 0u16 { m.pointer_only = true } }
 }
 
+/// A press the node closed last takes with its `on_input` leaves the keyboard where it was: a scroll
+/// bar beside a search field, say.
+pub fn View.input_keeps_focus<Msg>(mut v: ui.View<Msg>) {
+    let node = v.last_closed
+    if node == ui.NO_NODE { return }
+    for m in mut v.decl.marks { if m.node == node && m.input_mask != 0u16 { m.keeps_focus = true } }
+}
+
 /// One unhandled key press in the window. `repeat` distinguishes OS auto-repeat.
 @derive(Copy, Eq)
 pub struct KeyPress {
@@ -2655,6 +2663,13 @@ fn is_pointer_only(d: ui.engine.Decl, node: u64) -> bool {
         if d.marks[lo].pointer_only { return true }
         lo += 1
     }
+    false
+}
+
+/// Returns `true` if `View.input_keeps_focus` marks the node `id`.
+@budget(max_heap_allocs: 0)
+fn keeps_focus(d: ui.engine.Decl, id: ui.Id) -> bool {
+    for m in d.marks { if m.keeps_focus && d.id[m.node.to_u64()] == id { return true } }
     false
 }
 
@@ -3887,6 +3902,8 @@ pub struct Mark {
     decorative: bool = false
     /// `View.pointer_only`: Tab passes the node by.
     pointer_only: bool = false
+    /// `View.input_keeps_focus`: a press here doesn't move the keyboard's focus.
+    keeps_focus: bool = false
     /// `View.keys_only`: the pointer goes to what is under the node.
     keys_only: bool = false
     draggable: bool = false

@@ -321,3 +321,25 @@ test "a thumb let go of outside the area is narrow again, and an overlay bar fad
     let _ = r.frame(16)
     assert !r.a.bar.shown
 }
+
+test "a bar follows its area again when it can't go where it was asked" {
+    let r = rig(40)
+    r.a.always = true
+    let _ = r.frame(16)
+    // The rows go before the scroll is done.
+    r.send(.Down { x: 192.0, y: 80.0 })
+    r.send(.Move { x: 192.0, y: 158.0 })
+    r.a.bar.want = .Some(900.0)
+    r.a.rows = 10
+    r.send(.Up { x: 192.0, y: 158.0 })
+    r.w.invalidate()
+    r.settle()
+    let .Some(id) = element(r.w, "root/list") else { assert false; return }
+    assert std.f32.abs(r.a.bar.offset - r.w.scroll_of(id)) < 0.01
+    // And after something else scrolled it instead.
+    r.a.bar.want = .Some(60.0)
+    r.send(.Wheel { x: 100.0, y: 80.0, dx: 0.0, dy: -30.0, precise: true })
+    let _ = r.frame(16)
+    let _ = r.frame(16)
+    assert r.w.scroll_of(id) < 60.0 && std.f32.abs(r.a.bar.offset - r.w.scroll_of(id)) < 0.01
+}

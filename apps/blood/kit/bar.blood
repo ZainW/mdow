@@ -69,6 +69,8 @@ pub struct Bar {
     pub view: f32 = 0.0
     /// The offset a handler asked the viewport to go to, until a frame follows it there.
     want: Option<f32> = .None
+    /// Where the viewport was a frame ago.
+    seen: f32 = 0.0
     /// 0 takes no presses, 1 waits until `ready_at`, 2 takes them: a hover reveal waits;
     /// a scroll, a press or always-shown arms it at once.
     gate: u8 = 0u8
@@ -306,7 +308,8 @@ pub fn Bar.follow<M>(mut b: Bar, w: ui.Scene<M>, always: bool) -> bool {
     let actual = w.scroll_of(b.area)
     let changed = false
     if b.want is .Some(target) {
-        if std.f32.abs(actual - target) < 0.05 {
+        // It went there, as near as it could, or somewhere else since: it's right where it is.
+        if std.f32.abs(actual - std.num.min<f32>(target, range.most)) < 0.05 || std.f32.abs(actual - b.seen) > 0.001 {
             b.want = .None
             if b.offset != actual { b.offset = actual; changed = true }
         } else if b.offset != target {
@@ -318,6 +321,7 @@ pub fn Bar.follow<M>(mut b: Bar, w: ui.Scene<M>, always: bool) -> bool {
         b.stirred = true
         changed = true
     }
+    b.seen = actual
     b.view = range.height
     b.total = range.height + range.most
     let shows = bar_thumb(b.offset, b.total, b.view).1 > 0.0
@@ -367,6 +371,7 @@ pub fn bar_overlay<Msg>(mut v: ui.View<Msg>, b: Bar, look: BarLook, offset: f32,
                     }
                 }
                 v.input_pointer_only()
+                v.input_keeps_focus()
             }
         }
     }
@@ -411,5 +416,6 @@ pub fn scrolled<Msg>(mut v: ui.View<Msg>, key: str, b: ui.Box, bar: kit.Bar, loo
         }
     }
     v.input_pointer_only()
+    v.input_keeps_focus()
     if moved_area { v.tell(send(.Area(area))) }
 }

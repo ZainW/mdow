@@ -272,13 +272,13 @@ fn input<Msg>(mut v: ui.View<Msg>, l: kit.Rows, sel: kit.Selection, look: kit.Ro
                 if kit.bar_busy(l.bar) {
                     return ui.Reply.Send(send(.Rows(.Bar { y: e.y, press: false, now: e.time_ns })))
                 }
-                let (near, on_strip) = kit.bar_reach(e.x, e.y, e.rect.w, e.rect.h, l.offset(), l.total())
-                if near != l.bar.over || on_strip != l.bar.on_strip {
-                    return ui.Reply.Send(send(.Rows(.BarOver { over: near, on_strip, now: e.time_ns })))
-                }
                 if sel.held && sel.pane == .Some(look.pane) {
                     let .Some((from, to)) = l.reach(e.x, e.y, sel.grain, .Some(sel.a0)) else { return ui.Reply.Take }
                     return ui.Reply.Send(send(.Selection(.Drag { from, to, x: e.x, y: e.y })))
+                }
+                let (near, on_strip) = kit.bar_reach(e.x, e.y, e.rect.w, e.rect.h, l.offset(), l.total())
+                if near != l.bar.over || on_strip != l.bar.on_strip {
+                    return ui.Reply.Send(send(.Rows(.BarOver { over: near, on_strip, now: e.time_ns })))
                 }
                 let what = l.what_is_at(e.x, e.y)
                 let row: Option<u32> = if look.rows_light { l.row_at(e.y) } else { .None }
