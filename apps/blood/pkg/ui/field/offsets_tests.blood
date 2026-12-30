@@ -326,12 +326,7 @@ test "field_offsets: the C header is gone, Linux defers to Blood, and Windows ca
         let .Some(ios_fn) = c_fn_body(ios_src, sig) else { assert false; return }
         assert ios_fn.contains("\n    return 0;\n}")
         assert !ios_fn.contains("ui_text_field_offsets(")
-        let android_src: str = std.sys.Fs.read_text("pkg/ui/android/host/native_activity.c")?
-        assert !android_src.contains("field_offsets.h")
-        let android_sig = "BLOOD_ANDROID_EXPORT uint64_t blood_ui_field_offsets("
-        let .Some(android_fn) = c_fn_body(android_src, android_sig) else { assert false; return }
-        assert android_fn.contains("\n    return 0uLL;\n}")
-        assert !android_fn.contains("ui_text_field_offsets(")
+        // The Android host is not part of this vendored copy.
     }
 }
 
