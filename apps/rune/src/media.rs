@@ -19,6 +19,8 @@ const MAX_PIXELS: f32 = 8192.0;
 const CACHE_LIMIT: usize = 600;
 /// Once pictures take more bytes than this, those of closed documents go.
 const PICTURES_LIMIT: usize = if cfg!(test) { 40 } else { 300 } * 1024 * 1024;
+/// The same for remote pictures' files, kept as they came.
+const FILES_LIMIT: usize = if cfg!(test) { 300 } else { 100 * 1024 } * 1024;
 /// The most bytes read for one picture, from disk or the web.
 const MAX_IMAGE_BYTES: u64 = 32 * 1024 * 1024;
 /// How long a remote picture may take, so a server that never answers doesn't leave it loading.
@@ -290,17 +292,26 @@ impl Media {
         self.fetched.lock().unwrap().retain(|k, _| assets.contains_key(k));
     }
 
-    /// Once pictures take more than `PICTURES_LIMIT`, forgets those that aren't `shown` in an open
-    /// document and have finished loading.
+    /// Once pictures take more than `PICTURES_LIMIT`, or their files more than `FILES_LIMIT`,
+    /// forgets those that aren't `shown` in an open document and have finished loading.
     pub fn let_go(&mut self, shown: impl FnOnce() -> HashSet<String>) {
         let bytes = |asset: &Asset| match asset {
             Asset::Ready(image, _) => image.decoded_bytes(),
             _ => 0,
         };
-        if self.assets.values().map(bytes).sum::<usize>() > PICTURES_LIMIT {
-            let shown = shown();
+        let mut fetched = self.fetched.lock().unwrap();
+        let pictures = self.assets.values().map(bytes).sum::<usize>() > PICTURES_LIMIT;
+        let files = fetched.values().map(|file| file.len()).sum::<usize>() > FILES_LIMIT;
+        if !pictures && !files {
+            return;
+        }
+        let shown = shown();
+        if pictures {
             self.assets
                 .retain(|k, a| !is_picture(k) || shown.contains(k) || matches!(a, Asset::Pending));
+        }
+        if files {
+            fetched.retain(|k, _| shown.contains(k));
         }
     }
 
@@ -509,6 +520,7 @@ impl Media {
     /// Notes that `key` couldn't be loaded, unless there's a smaller one of it.
     fn fail(&mut self, key: String, err: String) {
         self.coming.remove(&key);
+        self.fetched.lock().unwrap().remove(&key);
         if let Some(asset @ Asset::Pending) = self.assets.get_mut(&key) {
             *asset = Asset::Failed(err);
         }
@@ -824,24 +836,40 @@ mod tests {
         assert_eq!(left(&[], &photos[..5]), 5);
     }
 
-    #[test]
-    fn a_remote_picture_is_fetched_once() {
+    /// A server answering each path with the file `answer` gives, if any: its address, and how
+    /// often it was asked.
+    fn serve(
+        answer: impl Fn(&str) -> Option<Vec<u8>> + Send + 'static,
+    ) -> (String, Arc<std::sync::atomic::AtomicUsize>) {
         use std::io::{Read, Write};
         let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = server.local_addr().unwrap();
-        // It answers once for each picture, then it's gone.
-        let serving = std::thread::spawn(move || {
-            for n in 0..8 {
-                let (mut stream, _) = server.accept().unwrap();
-                let _ = stream.read(&mut [0; 4096]);
-                let body = jpeg(3200, 2400, 1, n);
+        let address = format!("http://{}", server.local_addr().unwrap());
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = asked.clone();
+        std::thread::spawn(move || {
+            for mut stream in server.incoming().flatten() {
+                let mut head = [0; 4096];
+                let n = stream.read(&mut head).unwrap_or(0);
+                let head = String::from_utf8_lossy(&head[..n]);
+                count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let Some(body) = answer(head.split(' ').nth(1).unwrap_or("")) else { continue };
                 let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n", body.len());
-                stream.write_all(format!("{head}Connection: close\r\n\r\n").as_bytes()).unwrap();
-                stream.write_all(&body).unwrap();
+                let _ = stream.write_all(format!("{head}Connection: close\r\n\r\n").as_bytes());
+                let _ = stream.write_all(&body);
             }
         });
-        let photos: Vec<ImageSrc> =
-            (0..8).map(|n| ImageSrc::Remote(format!("http://{address}/{n}.jpg"))).collect();
+        (address, asked)
+    }
+
+    /// Photo `n` of 3200 by 2400 pixels for the path `/n`, about 30 KB.
+    fn numbered(path: &str) -> Option<Vec<u8>> {
+        Some(jpeg(3200, 2400, 1, path[1..].parse().ok()?))
+    }
+
+    #[test]
+    fn a_remote_picture_is_fetched_once() {
+        let (address, asked) = serve(numbered);
+        let photos: Vec<_> = (0..8).map(|n| ImageSrc::Remote(format!("{address}/{n}"))).collect();
         let mut media = Media { fit: 1440.0, ..Media::default() };
         media.setup(Arc::new(|| {}));
         let all = |media: &mut Media, pixels: [u32; 2]| {
@@ -859,7 +887,6 @@ mod tests {
         photos.iter().for_each(|src| media.request_image(src));
         media.fit = 1440.0;
         all(&mut media, [1600, 1200]);
-        serving.join().unwrap();
         media.let_go(HashSet::new);
         assert!(photos.iter().all(|src| held(&media, src).is_none()), "they're let go");
         all(&mut media, [1600, 1200]);
@@ -869,6 +896,41 @@ mod tests {
         assert_eq!(whole.and_then(|i| i.size()), Some([3200, 2400]));
         media.fit = 2000.0;
         all(&mut media, [3200, 2400]);
+        assert_eq!(asked.load(std::sync::atomic::Ordering::Relaxed), 8);
+    }
+
+    #[test]
+    fn remote_files_of_closed_documents_are_kept_up_to_a_limit() {
+        let (address, asked) = serve(|path| match path {
+            "/portal" => Some(b"<html>Sign in to the Wi-Fi</html>".to_vec()),
+            _ => numbered(path),
+        });
+        let asked = || asked.load(std::sync::atomic::Ordering::Relaxed);
+        let mut media = Media { fit: 1440.0, ..Media::default() };
+        media.setup(Arc::new(|| {}));
+        // Opens document `d`, which has 4 photos, in the place of the one before.
+        let mut read = |d: usize| {
+            let shown: Vec<_> =
+                (d * 4..d * 4 + 4).map(|n| ImageSrc::Remote(format!("{address}/{n}"))).collect();
+            media.let_go(|| shown.iter().map(image_key).collect());
+            let kept = media.fetched.lock().unwrap().values().map(|f| f.len()).sum::<usize>();
+            assert!(kept <= FILES_LIMIT, "{kept}");
+            shown.iter().for_each(|src| media.request_image(src));
+            land(&mut media);
+            assert!(shown.iter().all(|src| held(&media, src).is_some()));
+        };
+        (0..12).for_each(&mut read);
+        assert_eq!(asked(), 48);
+        read(10);
+        assert_eq!(asked(), 48, "the last few are still here");
+        read(0);
+        assert_eq!(asked(), 52);
+
+        let portal = ImageSrc::Remote(format!("{address}/portal"));
+        media.request_image(&portal);
+        land(&mut media);
+        assert!(matches!(media.get(&image_key(&portal)), Some(Asset::Failed(_))));
+        assert!(!media.fetched.lock().unwrap().contains_key(&image_key(&portal)));
     }
 
     /// Goes on as the app does, at random: documents open and close, the window and its display
@@ -879,15 +941,24 @@ mod tests {
         use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
         static ON_CARD: AtomicU32 = AtomicU32::new(0);
         const FILES: usize = 8;
+        // The last two files are remote.
+        const LOCAL: usize = 6;
+        let folder = Arc::new(Mutex::new(std::path::PathBuf::new()));
+        let served = folder.clone();
+        let (address, _) =
+            serve(move |path| std::fs::read(served.lock().unwrap().join(&path[1..])).ok());
         let cases = std::env::var("CASES").map_or(40, |n| n.parse().unwrap());
         for seed in 0..cases {
             let mut rng = WyRand::new(seed);
             let mut any = |n: usize| (rng.next_u64() % n as u64) as usize;
             let dir = TempDir::new("random");
-            let src: Vec<_> =
-                (0..FILES).map(|i| ImageSrc::File(dir.join(format!("{i}.jpg")))).collect();
-            // Each file's size, unless it's missing or broken.
-            let mut files: [Option<[u32; 2]>; FILES] = [None; FILES];
+            *folder.lock().unwrap() = dir.to_path_buf();
+            let src: Vec<_> = (0..FILES)
+                .map(|i| match i {
+                    0..LOCAL => ImageSrc::File(dir.join(format!("{i}.jpg"))),
+                    _ => ImageSrc::Remote(format!("{address}/{i}.jpg")),
+                })
+                .collect();
             let mut changed = [false; FILES];
             let write = |i: usize, how: usize, version: u8| {
                 let path = dir.join(format!("{i}.jpg"));
@@ -899,9 +970,8 @@ mod tests {
                 }
                 (how < 8).then_some([w as u32, h as u32])
             };
-            for i in 0..FILES {
-                files[i] = write(i, any(10), 0);
-            }
+            // Each file's size, unless it's missing or broken.
+            let mut files: [_; FILES] = std::array::from_fn(|i| write(i, any(10), 0));
             let mut media = Media { fit: 300.0, ..Media::default() };
             media.resident = |image| {
                 let on = ON_CARD.load(Relaxed);
@@ -960,6 +1030,11 @@ mod tests {
                         if let Some(file) = files[i]
                             && media.working > before
                         {
+                            // A remote one is loaded from what was fetched.
+                            let file = match held(&media, &src[i]) {
+                                Some((_, points)) => points.map(|n| n as u32),
+                                None => file,
+                            };
                             let needs = halved(file, media.fit)[0];
                             let last = std::mem::replace(&mut asked[i], needs);
                             assert!(needs > last, "{seed}: {i} is loaded again for {needs}");
@@ -982,6 +1057,10 @@ mod tests {
                 assert!(!media.assets.values().any(|a| matches!(a, Asset::Pending)), "{seed}");
                 for &i in &shown {
                     let Some(file) = files[i] else { continue };
+                    // A remote one that failed isn't fetched again.
+                    if i >= LOCAL && changed[i] && held(&media, &src[i]).is_none() {
+                        continue;
+                    }
                     let (pixels, points) = held(&media, &src[i]).unwrap_or_else(|| {
                         let why = match media.get(&image_key(&src[i])) {
                             Some(Asset::Failed(why)) => why,
@@ -1004,7 +1083,12 @@ mod tests {
         let threads = || std::fs::read_dir("/proc/self/task").map_or(0, |d| d.count());
         let before = threads();
         let mut media = Media::default();
-        media.setup(Arc::new(|| {}));
+        // Threads that have done something stay until they're counted.
+        let (counted, gate) = channel::<()>();
+        let gate = Mutex::new(gate);
+        media.setup(Arc::new(move || {
+            let _ = gate.lock().unwrap().recv_timeout(std::time::Duration::from_secs(10));
+        }));
         let p = Palette::get(false);
         let files: Vec<ImageSrc> = (0..1500)
             .map(|i| ImageSrc::File(std::path::PathBuf::from(format!("/nonexistent/{i}.png"))))
@@ -1015,6 +1099,7 @@ mod tests {
         if cfg!(target_os = "linux") {
             assert!(threads() < before + 200, "{before} threads, then {}", threads());
         }
+        drop(counted);
         let began = std::time::Instant::now();
         while media.loading() {
             assert!(began.elapsed().as_secs() < 60, "everything lands");
