@@ -94,7 +94,7 @@ priv fn edit_line<Msg>(mut v: ui.View<Msg>, p: Pal, key: str, f: Field, e: TextE
         v.row("f", ui.Box { w: .Fill, h: .Fixed(f.height), pad: ui.Insets { left: pad.left, right: if has_clear { 0.0 } else { pad.right } }, gap: 6.0, align: .Center }) { mut v =>
             let lh = f.ty.line_height()
             let y = (f.height - lh) / 2.0
-            v.edit_cursor(ui.Rect.new(lead + caret_x - scroll, y, 1.5, std.f32.round(lh)), !sel.is_empty())
+            v.edit_cursor(ui.Rect.new(lead + caret_x - scroll, y, 1.5, std.f32.round(lh)), !sel.is_empty() && !e.secret)
             v.name(f.label)
             if !e.secret { v.describe(0u8, e.text) }
             tell_field(mut v, f.placeholder, e, (if e.secret { ui.SECRET } else { 0u16 }) | (if f.invalid { ui.INVALID } else { 0u16 }))

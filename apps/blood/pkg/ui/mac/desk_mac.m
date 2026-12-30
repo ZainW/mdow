@@ -271,8 +271,9 @@ static struct {
 // as well, and would open it again.
 static struct { __weak NSView *view; NSRect at; NSTimeInterval when; } g_closed;
 
-// The field under the pointer: none, one without the keyboard, with it, or with words selected too.
-static struct { uint64_t host, how; } g_field;
+// The field under the pointer, and where: none, one without the keyboard, with it, or with words selected
+// that may be copied.
+static struct { uint64_t host, how; NSRect at; } g_field;
 
 // A menu opens a frame or two after it's asked for: under it the window only goes on with what's moving,
 // so the app draws first what the press did.
@@ -323,14 +324,18 @@ void blood_mac_popup(uint64_t host, uint64_t window, const uint8_t *items, uint6
     }
 }
 
-void blood_mac_over_field(uint64_t host, uint64_t how) {
+void blood_mac_over_field(uint64_t host, uint64_t how, float x, float y, float w, float h) {
+    NSView *view = (__bridge NSView *)ui_shell_view(host);
     g_field.host = host;
-    g_field.how = how;
+    g_field.how = view ? how : 0u;
+    g_field.at = view ? in_view(view, x, y, w, h) : NSZeroRect;
 }
 
 void ui_mac_right_click(void *view_, uint64_t host, NSEvent *e) {
     if (!g_started || g_field.host != host || g_field.how == 0u) return;
     NSView *view = (__bridge NSView *)view_;
+    // The pointer may have left it since the app last drew.
+    if (!NSPointInRect([view convertPoint:e.locationInWindow fromView:nil], g_field.at)) return;
     // One with the keyboard puts its caret there itself (`right_press` in `kit`).
     if (g_field.how == 1u) ui_shell_click(host, e);
     g_popup.menu = [[NSMenu alloc] init];

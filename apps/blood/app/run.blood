@@ -89,7 +89,7 @@ priv fn tend(mut d: Desk, mut r: ui.app.Runner<u64, Event>, now: u64)
         if r.find_slot(key) is .Some(ix) && r.take_slot(ix) is .Some(slot) {
             slot.session.scene.set_focus_ring(d.windows[i].palette(d.shared).accent, 2.0, 4.0)
             cursor = mdow.frame.cursor(slot.session.scene, d.windows[i])
-            let field = if data.platform.MAC { mdow.frame.over_field(slot.session.scene) } else { mdow.mac.OverField.Not }
+            let field = if data.platform.MAC { mdow.frame.over_field(slot.session.scene) } else { mdow.mac.UnderPointer {} }
             if field != d.windows[i].over_field {
                 d.windows[i].over_field = field
                 tx.push(.Mac(.OverField(field)))
@@ -411,7 +411,7 @@ priv fn drive(mut d: Desk, mut r: ui.app.Runner<u64, Event>, jobs: std.sync.Chan
             Wake.trim()
             d.trim_at = .None
         }
-        if mdow.mac.attend(mut d) { r.invalidate_all() }
+        if mdow.mac.attend(mut d, now.to_f64() / 1.0e9) { r.invalidate_all() }
         r.set_heard(d.speech.heard || d.listener)
         grant(mut d, mut r)
         if script.next < script.steps.len() && now >= script.at {
@@ -485,7 +485,7 @@ fn run(move g: Shared, move perf: mdow.perf.Perf, opt: Options, fonts: Fonts, mo
     if std.os.target() is .MacOs {
         mdow.mac.Host.start()
         // It says how it looks at once, before there's a window to draw.
-        let _ = mdow.mac.attend(mut d)
+        let _ = mdow.mac.attend(mut d, 0.0)
         d.told = true
         d.shared.menu_bar = true
         d.size = mdow.mac.saved_size() ?? WINDOW
