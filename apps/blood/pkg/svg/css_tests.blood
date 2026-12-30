@@ -9,8 +9,6 @@ priv fn styled(css: str, body: str) -> u32 fails { Error } {
 }
 
 priv const GREEN: u32 = 0xFF00_FF00
-priv const RED: u32 = 0xFF00_00FF
-priv const BLACK: u32 = 0xFF00_0000
 
 test "css selectors match what usvg matches" {
     let box = "<g id=\"outer\" class=\"a b\"><rect id=\"r\" class=\"one two\" data-k=\"en-GB\" width=\"4\" height=\"4\"/></g>"
