@@ -71,6 +71,8 @@ jobs:
         env:
           # The Linux machine draws in software.
           MDOW_NO_CARD: ${{ runner.os == 'Linux' && '1' || '' }}
+          # The keyring's tests start buses of their own, and want one named so that they never reach yours.
+          DBUS_SESSION_BUS_ADDRESS: unix:path=/nonexistent
         run: |
           [ -n "$MDOW_NO_CARD" ] || unset MDOW_NO_CARD
           failed=''

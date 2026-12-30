@@ -4112,7 +4112,7 @@ int main(void) {
     assert(ui_text_measure(t, 1.0f, fi, 7u, 16.0f, 0u, NULL, 0u) > 0.0f);
     assert_matches_face(face_is_fixed(face_path(0u)));
     MeasureFaceFile nff = { 0 };
-    if (ui_measure_resolve_spec((const char *)nimbus, strlen((const char *)nimbus), 14u, &nff)) {
+    if (ui_measure_resolve_spec((const char *)nimbus, strlen((const char *)nimbus), 0u, &nff)) {
         float w_fi = ui_text_measure(t, 1.0f, fi, 7u, 16.0f, 0u, nimbus, 14u);
         assert(w_fi > 0.0f);
         assert_matches_face(face_is_fixed(nff.path));
