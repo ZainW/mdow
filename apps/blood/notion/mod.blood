@@ -185,6 +185,9 @@ pub struct Job {
     priv owner: str
 }
 
+/// Whether all it does is read a file, with no server or keychain to wait for.
+pub fn Job.reads_disk(j: Job) -> bool { j.work is .Load(_) }
+
 priv enum Answer {
     Loaded(Option<library.Library>)
     Resumed(Option<api.Way>, bool)
