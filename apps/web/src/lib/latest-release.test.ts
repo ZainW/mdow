@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { getReleases } from './changelog'
-import { latestRelease } from './latest-release'
+import { latestVersion } from './latest-release'
 
 const [newest, previous] = getReleases()
 
@@ -39,18 +39,10 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-describe('latestRelease', () => {
+describe('latestVersion', () => {
   it('offers the version GitHub has published, while a newer one is still building', async () => {
     githubAnswers(302, `https://github.com/ZainW/mdow/releases/tag/${previous.version}`)
-    expect(await latestRelease()).toEqual({
-      release: { version: previous.version.slice(1), date: previous.date },
-      confirmed: true,
-    })
-  })
-
-  it('has no date for a version the changelog doesn’t list', async () => {
-    githubAnswers(302, 'https://github.com/ZainW/mdow/releases/tag/v99.0.0')
-    expect((await latestRelease()).release).toEqual({ version: '99.0.0', date: null })
+    expect(await latestVersion()).toBe(previous.version.slice(1))
   })
 
   it.each([
@@ -66,35 +58,26 @@ describe('latestRelease', () => {
   ])('still offers the changelog’s newest version when GitHub %s', async (_, github) => {
     hoursAfterNewest(24)
     github()
-    expect(await latestRelease()).toEqual({
-      release: { version: newest.version.slice(1), date: newest.date },
-      confirmed: false,
-    })
+    expect(await latestVersion()).toBe(newest.version.slice(1))
   })
   it('offers the version before when GitHub doesn’t answer and the newest may still be building', async () => {
     hoursAfterNewest(0.25)
     githubAnswers(429)
-    expect((await latestRelease()).release.version).toBe(previous.version.slice(1))
+    expect(await latestVersion()).toBe(previous.version.slice(1))
   })
 
   it('goes by what a slow GitHub says', async () => {
     githubTakes(900, previous.version)
-    const found = latestRelease()
+    const found = latestVersion()
     await vi.advanceTimersByTimeAsync(900)
-    expect(await found).toMatchObject({
-      release: { version: previous.version.slice(1) },
-      confirmed: true,
-    })
+    expect(await found).toBe(previous.version.slice(1))
   })
 
   it('waits a second at most for a GitHub that doesn’t answer', async () => {
     githubTakes(HOUR, previous.version)
-    const page = vi.fn()
-    void latestRelease().then(page)
+    const found = vi.fn()
+    void latestVersion().then(found)
     await vi.advanceTimersByTimeAsync(1000)
-    expect(page).toHaveBeenCalledWith({
-      release: { version: newest.version.slice(1), date: newest.date },
-      confirmed: false,
-    })
+    expect(found).toHaveBeenCalledWith(newest.version.slice(1))
   })
 })

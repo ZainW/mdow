@@ -3,10 +3,10 @@ export function versionAnchor(version: string): string {
   return version.replace(/\./g, '-')
 }
 
-export function formatReleaseDate(iso: string, month: 'short' | 'long' = 'short'): string {
+export function formatReleaseDate(iso: string): string {
   return new Date(iso).toLocaleDateString('en-US', {
     year: 'numeric',
-    month,
+    month: 'short',
     day: 'numeric',
     timeZone: 'UTC',
   })
