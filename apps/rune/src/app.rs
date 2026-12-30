@@ -835,8 +835,11 @@ impl App {
             }
             paths
         };
-        // By the settings alone: a wider window shows the sidebar with no poll to follow.
-        if !(self.prefs.sidebar_open && self.prefs.sidebar_mode == SidebarMode::Search) {
+        // The theme picker takes the sidebar's place.
+        if !self.sidebar_shown()
+            || self.themes.is_some()
+            || self.prefs.sidebar_mode != SidebarMode::Search
+        {
             self.folder_search.poll_hidden(tab.folder.as_deref());
         } else if self.folder_search.poll(tab.folder.as_deref(), paths, self.waker.clone()) {
             changed = true;

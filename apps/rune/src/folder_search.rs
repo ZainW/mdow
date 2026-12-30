@@ -15,7 +15,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 /// Results stop here: past it, a query is too common to read through.
 pub const MAX_MATCHES: usize = 2000;
@@ -193,6 +193,8 @@ pub struct FolderSearch {
     pub query: TextEdit,
     /// Bumped by each search; a worker whose number is behind stops.
     generation: Arc<AtomicU64>,
+    /// When the search running has waited out its pause.
+    starts: Option<Instant>,
     /// A finished search's results, by generation, waiting for `poll`.
     done: Arc<Mutex<Option<(u64, Results)>>>,
     cache: Cache,
@@ -263,6 +265,7 @@ impl FolderSearch {
             self.revision += 1;
             return true;
         }
+        self.starts = Some(Instant::now() + PAUSE);
         self.running = true;
         let (counter, done, cache) =
             (self.generation.clone(), self.done.clone(), self.cache.clone());
@@ -307,15 +310,19 @@ impl FolderSearch {
         self.generation.fetch_add(1, Ordering::Relaxed);
     }
 
-    /// In place of `poll` while the panel is hidden. A search under way ends as it would, and what
-    /// changes is searched once the panel is shown.
+    /// In place of `poll` while the panel is hidden. A search under way ends as it would. One that
+    /// waits, and what changes, is searched once the panel is shown.
     pub fn poll_hidden(&mut self, folder: Option<&Path>) {
-        if self.asked.as_ref().is_some_and(|(asked, _)| Some(asked.as_path()) != folder) {
-            // Its edits aren't heard of from here on, so coming back to it searches it again.
+        // Another folder's edits aren't heard of from here on, so coming back to it searches it
+        // again.
+        let left = self.asked.as_ref().is_some_and(|(asked, _)| Some(asked.as_path()) != folder);
+        let waits = self.running && self.starts.is_some_and(|at| Instant::now() < at);
+        if left || waits {
             self.rescan();
         }
         if self.asked.is_none() {
             self.cache.lock().unwrap().clear();
+            self.running = false;
         }
     }
 
@@ -421,6 +428,8 @@ pub fn view(s: &App, p: &Palette, k: &rune_kit::Kit) -> El {
         .on_unmount(crate::sidebar::keys_to_document(|s: &mut App| &mut s.folder_search.query));
     let mut c = col()
         .key("search-panel")
+        // A window made wider brings it back after the poll, and no other need follow.
+        .on_mount(|_: &mut App, tx: &mut Tx| tx.request_poll())
         .w_full()
         .grow(1.0)
         .min_h(0.0)
@@ -845,6 +854,11 @@ mod tests {
                     assert!(fs.asked.is_some() || fs.cache.lock().unwrap().is_empty());
                     continue;
                 }
+                if pick(4) == 0 {
+                    // The next step finds it waiting.
+                    fs.poll(Some(&**dir), || paths.clone(), None);
+                    continue;
+                }
                 while fs.poll(Some(&**dir), || paths.clone(), None) || fs.running {
                     std::thread::sleep(Duration::from_millis(2));
                 }
@@ -854,6 +868,31 @@ mod tests {
             }
         };
         std::thread::scope(|s| (1..=16).for_each(|seed| _ = s.spawn(move || run(seed))));
+    }
+
+    #[test]
+    fn a_search_that_waits_as_the_panel_hides_starts_once_its_shown() {
+        let (dir, paths) = folder(&[("a.md", "one needle")]);
+        let mut fs = FolderSearch::default();
+        fs.query.replace_text("needle");
+        fs.rescan();
+        let at = Instant::now();
+        fs.poll(Some(&dir), || paths.clone(), None);
+        fs.poll_hidden(Some(&dir));
+        // A machine held up for that long had it start.
+        if at.elapsed() < PAUSE {
+            assert!(!fs.running);
+            std::thread::sleep(PAUSE * 3);
+            assert!(fs.done.lock().unwrap().is_none(), "it started");
+        }
+        fs.poll(Some(&dir), || paths.clone(), None);
+        while fs.done.lock().unwrap().is_none() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // One that did start is kept.
+        fs.poll_hidden(Some(&dir));
+        assert!(fs.poll(Some(&dir), || panic!("searched again"), None) && !fs.running);
+        assert_eq!(fs.results.unwrap().total, 1);
     }
 
     #[test]

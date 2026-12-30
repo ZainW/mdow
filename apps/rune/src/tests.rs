@@ -613,6 +613,49 @@ fn a_hidden_folder_search_waits_until_its_shown() {
     assert!(!rt.state.folder_search.running, "nothing changed while it was hidden");
 }
 
+/// The companion takes the sidebar's room in a narrow window, and the theme picker its place.
+#[test]
+fn a_folder_search_waits_while_something_has_the_sidebars_place() {
+    let dir = fixture();
+    let notes = crate::files::normalize(&dir.join("notes.md"));
+    let mut text = "One needle.\n".to_string();
+    std::fs::write(&notes, &text).unwrap();
+    let mut rt = runtime(Vec::new());
+    rt.update(|s, tx| {
+        s.set_folder(&dir);
+        s.run(Cmd::FindInFolder, tx);
+        s.folder_search.query.replace_text("needle");
+        s.companion.open = true;
+    });
+    finish_search(&mut rt);
+    type Step = fn(&mut Runtime<App>);
+    let narrow: Step = |rt| rt.set_viewport((640.0, 800.0), 2.0);
+    let wide: Step = |rt| rt.set_viewport((1100.0, 800.0), 2.0);
+    let themes: Step = |rt| rt.update(|s, tx| s.run(Cmd::Themes, tx));
+    let ways = [[narrow, wide], [themes, themes]];
+    for (i, [hide, show]) in ways.into_iter().enumerate() {
+        hide(&mut rt);
+        rt.frame(1.0 / 60.0);
+        text.push_str("\nAnother needle.\n");
+        std::fs::write(&notes, &text).unwrap();
+        rt.update(|s, tx| {
+            s.handle_changes(std::slice::from_ref(&notes), tx);
+        });
+        rt.frame(1.0 / 60.0);
+        assert!(!rt.state.folder_search.running, "nobody would see it");
+        show(&mut rt);
+        rt.frame(1.0 / 60.0);
+        if !rt.state.folder_search.running {
+            // The app draws no other frame unless this one asked for it.
+            assert_eq!(rt.next_wake(), Some(std::time::Duration::ZERO), "it's back, and rests");
+            rt.frame(1.0 / 60.0);
+        }
+        assert!(rt.state.folder_search.running, "it's back, and nothing was searched");
+        finish_search(&mut rt);
+        assert_eq!(rt.state.folder_search.results.as_ref().unwrap().total, i + 2);
+    }
+}
+
 #[test]
 fn the_files_tree_opens_documents_and_keeps_the_current_one_selected() {
     let dir = fixture();
