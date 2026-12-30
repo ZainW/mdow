@@ -2414,3 +2414,106 @@ fn a_document_read_behind_the_window_is_known_to_be_there() {
     assert_eq!(kinds, [Kind::File, Kind::Folder, Kind::File]);
     assert_eq!((&rt.state.prefs.recents, &crate::prefs::get().recents), (&recents, &recents));
 }
+
+#[test]
+fn split_view_and_reload_wait_for_a_document_being_read() {
+    let dir = fixture();
+    let paths = session_docs(&dir, 2);
+    let mut rt = restored(&paths);
+    rt.state.tabs[0].pane_mut().doc =
+        crate::app::Shown::Unread { path: paths[0].clone(), asked: true };
+    rt.update(|s, tx| s.run(Cmd::SelectTab(0), tx));
+    read_behind(&rt);
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    std::fs::write(&paths[0], "As it is now.\n").unwrap();
+    rt.update(|s, tx| {
+        s.run(Cmd::ToggleSplit, tx);
+        s.run(Cmd::Reload, tx);
+        let panes = &s.tab().panes;
+        let waits = |p: &crate::app::Pane| p.doc.as_ref().is_none() && p.path().is_some();
+        assert_eq!(panes.iter().map(waits).collect::<Vec<_>>(), [true, true]);
+    });
+
+    // One read is for both, and Reload was asked for after it.
+    rt.frame(1.0 / 60.0);
+    let panes = &rt.state.tab().panes;
+    let texts = panes.iter().map(|p| crate::reader::plain_text(&p.doc.as_ref().unwrap().doc));
+    let texts: Vec<String> = texts.collect();
+    assert!(texts.len() == 2 && texts.iter().all(|t| t.contains("As it is now.")), "{texts:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_change_behind_a_link_while_it_was_being_read_shows() {
+    use std::os::unix::fs::symlink;
+    let dir = fixture();
+    let docs = session_docs(&dir, 2);
+    let far = dir.join("guide/intro.md");
+    let links = ["near.md", "far.md", "folder"].map(|n| dir.join(n));
+    symlink(&docs[0], &links[0]).unwrap();
+    symlink(&far, &links[1]).unwrap();
+    symlink(dir.join("guide"), &links[2]).unwrap();
+    let through = links[2].join("intro.md");
+    let paths = [links[0].clone(), links[1].clone(), through, docs[1].clone()];
+    // By the document's own name, then by its folder's, swapped for another.
+    for swapped in [false, true] {
+        let mut rt = restored(&paths);
+        read_behind(&rt);
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        let text = format!("Swapped: {swapped}.");
+        std::fs::write(&docs[0], &text).unwrap();
+        if swapped {
+            std::fs::rename(dir.join("guide"), dir.join("old")).unwrap();
+            std::fs::create_dir(dir.join("guide")).unwrap();
+        }
+        std::fs::write(&far, &text).unwrap();
+        let told = if swapped { dir.join("guide") } else { far.clone() };
+        rt.update(|s, tx| {
+            s.handle_changes(&[docs[0].clone(), told], tx);
+        });
+        for (i, path) in paths[..3].iter().enumerate() {
+            rt.update(|s, tx| s.run(Cmd::SelectTab(i), tx));
+            rt.frame(1.0 / 60.0);
+            assert!(shows(&rt, &text), "{path:?}");
+        }
+    }
+
+    // The link itself, to another document.
+    let mut rt = restored(&paths);
+    read_behind(&rt);
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    let other = dir.join("other.md");
+    std::fs::write(&other, "Another one.").unwrap();
+    std::fs::remove_file(&links[0]).unwrap();
+    symlink(&other, &links[0]).unwrap();
+    rt.update(|s, tx| {
+        s.handle_changes(&links[..1], tx);
+    });
+    rt.update(|s, tx| s.run(Cmd::SelectTab(0), tx));
+    rt.frame(1.0 / 60.0);
+    assert!(shows(&rt, "Another one."));
+}
+
+#[test]
+fn a_document_behind_the_window_is_in_before_the_next_is_read() {
+    let dir = fixture();
+    let paths = session_docs(&dir, 3);
+    let mut rt = restored(&paths);
+    let (woken, wakes) = std::sync::mpsc::channel();
+    let (go, held) = std::sync::mpsc::channel::<()>();
+    let ends = std::sync::Mutex::new((woken, held));
+    // Holds the thread up after its first document, as a share that stops answering would.
+    rt.state.read_behind(std::sync::Arc::new(move || {
+        let (woken, held) = &*ends.lock().unwrap();
+        let _ = woken.send(());
+        let _ = held.recv();
+    }));
+    wakes.recv().unwrap();
+    rt.frame(1.0 / 60.0);
+    let read = |rt: &Runtime<App>, i: usize| rt.state.tabs[i].pane().doc.as_ref().is_some();
+    assert_eq!([read(&rt, 0), read(&rt, 1)], [true, false]);
+    drop(go);
+    while wakes.recv().is_ok() {}
+    rt.frame(1.0 / 60.0);
+    assert_eq!(unread(&rt), 0);
+}

@@ -16,6 +16,7 @@ use rune_kit::CopyButtonState;
 use rune_kit::headless::{ToastEffect, ToastEvent, ToastPage, ToastStack};
 use rune_kit::shell::TabDragState;
 use std::collections::HashSet;
+use std::ffi::OsString;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -133,6 +134,7 @@ pub struct Location {
     pub offset: f64,
 }
 
+#[derive(Clone)]
 pub struct LoadedDoc {
     pub path: PathBuf,
     pub doc: Arc<Doc>,
@@ -237,10 +239,18 @@ impl Shown {
     }
 }
 
-/// What the threads reading the last session's documents say, by pane.
+/// What the threads reading the last session's documents say.
 enum Answer {
+    /// The panes whose documents aren't there.
     Gone(Vec<u64>),
-    Doc(u64, LoadedDoc),
+    /// A document, and where it is with links followed.
+    Doc(LoadedDoc, PathBuf),
+}
+
+impl Answer {
+    fn read(path: &Path) -> Answer {
+        Answer::Doc(LoadedDoc::load(path, 0), files::real(path))
+    }
 }
 
 /// How long a tab coming forward waits for its document. One that takes longer (a share that
@@ -507,6 +517,9 @@ pub struct App {
     recents_revision: u64,
     saved_session: Vec<PathBuf>,
     answers: (mpsc::Sender<Answer>, mpsc::Receiver<Answer>),
+    /// The names of what changed while documents were still to be read: one that comes may be
+    /// from before that.
+    changed_unread: HashSet<OsString>,
 }
 
 thread_local! {
@@ -579,6 +592,7 @@ impl App {
             recents_revision: 0,
             saved_session: Vec::new(),
             answers: mpsc::channel(),
+            changed_unread: HashSet::new(),
         };
         app.add_tab();
         for path in paths {
@@ -634,12 +648,13 @@ impl App {
                 let _ = answers.send(Answer::Gone(gone.into_iter().map(|(id, _)| id).collect()));
                 waker();
             }
-            for (id, path) in there {
-                if answers.send(Answer::Doc(id, LoadedDoc::load(&path, 0))).is_err() {
+            for (_, path) in there {
+                if answers.send(Answer::read(&path)).is_err() {
                     return;
                 }
+                // Each as it's in: the next may never be.
+                waker();
             }
-            waker();
         });
     }
 
@@ -655,13 +670,13 @@ impl App {
         let path = path.clone();
         let Some(waker) = self.waker.clone() else {
             // There's no window to hold up yet.
-            self.take_answer(Answer::Doc(id, LoadedDoc::load(&path, 0)));
+            self.take_answer(Answer::read(&path));
             return;
         };
         let answers = self.answers.0.clone();
         let (doc_path, until) = (path.clone(), Instant::now() + FORWARD_WAIT);
         std::thread::spawn(move || {
-            let _ = answers.send(Answer::Doc(id, LoadedDoc::load(&doc_path, 0)));
+            let _ = answers.send(Answer::read(&doc_path));
             waker();
         });
         while self.pane(id).is_some_and(|p| p.doc.is_unread(&path))
@@ -695,20 +710,37 @@ impl App {
                 self.watch_dirty = true;
                 self.tabs.len() != tabs
             }
-            Answer::Doc(id, mut doc) => {
-                doc.version = self.id();
+            Answer::Doc(doc, real) => {
+                let panes = self.tabs.iter().flat_map(|t| &t.panes);
+                let unread: Vec<u64> =
+                    panes.filter(|p| p.doc.is_unread(&doc.path)).map(|p| p.id).collect();
                 // It may have been closed, left or read already.
-                let Some(pane) = self.pane_mut(id).filter(|p| p.doc.is_unread(&doc.path)) else {
+                if unread.is_empty() {
                     return false;
-                };
+                }
                 if doc.error.is_none() {
                     recents::opened(&doc.path);
                 }
-                pane.doc = Shown::Read(doc);
+                let names = doc.path.ancestors().chain(real.ancestors());
+                if names.filter_map(Path::file_name).any(|n| self.changed_unread.contains(n)) {
+                    let (path, now) = (doc.path.clone(), self.clock);
+                    self.reloads.push(Reload { path, due: now, since: now, doubted: false });
+                }
+                for id in &unread {
+                    let version = self.id();
+                    if let Some(pane) = self.pane_mut(*id) {
+                        pane.doc = Shown::Read(LoadedDoc { version, ..doc.clone() });
+                    }
+                }
                 self.assets_dirty = true;
-                self.tab().panes.iter().any(|p| p.id == id)
+                self.tab().panes.iter().any(|p| unread.contains(&p.id))
             }
         }
+    }
+
+    fn any_unread(&self) -> bool {
+        let mut panes = self.tabs.iter().flat_map(|t| &t.panes);
+        panes.any(|p| matches!(p.doc, Shown::Unread { .. }))
     }
 
     /// The tab that has document `path` in a pane.
@@ -824,6 +856,9 @@ impl App {
             self.refresh_find();
             tx.set_title(self.window_title());
             changed = true;
+        }
+        if !self.changed_unread.is_empty() && !self.any_unread() {
+            self.changed_unread = HashSet::new();
         }
         for cmd in windows::take(&self.key) {
             self.run(cmd, tx);
@@ -1172,6 +1207,7 @@ impl App {
         let reload = self.prefs.reload_on_change;
         // FSEvents reports resolved paths (/private/tmp, not /tmp), so compare those.
         let real = files::real;
+        let told = changes;
         let changes: Vec<PathBuf> = changes.iter().map(|c| real(c)).collect();
         let mut rescans = Vec::new();
         let front = self.front();
@@ -1200,22 +1236,20 @@ impl App {
         if !reload {
             return changed;
         }
+        // One that hasn't been read is on a disk that may not answer, so it isn't looked for here.
+        if self.any_unread() {
+            let names = told.iter().chain(&changes).filter_map(|c| c.file_name());
+            self.changed_unread.extend(names.map(OsString::from));
+        }
         let open: HashSet<PathBuf> = self
             .tabs
             .iter()
             .flat_map(|t| t.panes.iter())
             .filter_map(|p| {
-                let path = p.path()?;
-                let names =
-                    |c: &PathBuf| path.ancestors().any(|at| at.file_name() == c.file_name());
-                let changed = match &p.doc {
-                    // Its disk may not answer, so not looked at here: a name in its path will do,
-                    // as one that turns out the same isn't loaded again.
-                    Shown::Unread { .. } => changes.iter().any(names),
-                    // A folder that changed may have been swapped for one without the document.
-                    _ => real(path).ancestors().any(|at| changes.iter().any(|c| c == at)),
-                };
-                changed.then(|| path.to_path_buf())
+                let path = &p.doc.as_ref()?.path;
+                // A folder that changed may have been swapped for one without the document.
+                let changed = real(path).ancestors().any(|at| changes.iter().any(|c| c == at));
+                changed.then(|| path.clone())
             })
             .collect();
         for path in open {
@@ -1242,11 +1276,6 @@ impl App {
         for mut r in std::mem::take(&mut self.reloads) {
             if now < r.due {
                 tx.wake_at(r.due);
-                self.reloads.push(r);
-                continue;
-            }
-            // Being read: what comes may be from before the change.
-            if self.tabs.iter().flat_map(|t| &t.panes).any(|p| p.doc.is_unread(&r.path)) {
                 self.reloads.push(r);
                 continue;
             }
@@ -1781,6 +1810,11 @@ impl App {
             self.notion_told = None;
             notion::read(&page, true);
         }
+        if self.pane(id).is_some_and(|p| p.doc.is_unread(&path)) {
+            // It's being read, maybe from before now: it's looked at again once it's in.
+            self.changed_unread.extend(path.file_name().map(OsString::from));
+            return;
+        }
         self.hold_place(id, tx);
         let version = self.id();
         let Some(pane) = self.pane_mut(id) else { return };
@@ -2238,9 +2272,14 @@ impl App {
                     tab.focus = 0;
                 } else {
                     let mut pane = Pane::new(id);
-                    if let Some(path) = tab.pane().path().map(Path::to_path_buf) {
-                        pane.doc = Shown::Read(LoadedDoc::load(&path, id));
-                    }
+                    pane.doc = match &tab.pane().doc {
+                        Shown::Nothing => Shown::Nothing,
+                        // The read under way is for both.
+                        Shown::Unread { path, .. } => {
+                            Shown::Unread { path: path.clone(), asked: true }
+                        }
+                        Shown::Read(doc) => Shown::Read(LoadedDoc::load(&doc.path, id)),
+                    };
                     tab.panes.push(pane);
                     tab.focus = 1;
                 }
