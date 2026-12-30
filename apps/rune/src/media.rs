@@ -134,8 +134,8 @@ pub struct Media {
     working: usize,
     /// The most pixels a picture in a page is drawn across.
     pub fit: f32,
-    /// The `fit` each picture was last loaded for.
-    asked: HashMap<String, f32>,
+    /// The pictures being loaded, none of which is loaded twice at once.
+    coming: HashSet<String>,
     /// A picture came with too few pixels, `fit` having grown: request them again.
     pub short: bool,
     /// The picture opened large, while it's loaded whole beside the page's smaller one.
@@ -171,7 +171,7 @@ impl Default for Media {
             decoding: Vec::new(),
             working: 0,
             fit: f32::INFINITY,
-            asked: HashMap::new(),
+            coming: HashSet::new(),
             short: false,
             opened: None,
             fetched: Default::default(),
@@ -288,20 +288,16 @@ impl Media {
             self.assets.retain(|k, a| !spare(k) || matches!(a, Asset::Pending));
             let assets = &self.assets;
             self.depths.retain(|k, _| assets.contains_key(k));
-            self.asked.retain(|k, _| assets.contains_key(k));
         }
         let pictures = self.assets.iter_mut().filter_map(|(key, asset)| match asset {
-            Asset::Ready(image, _) if is_picture(key) && spare(key) => Some((key, image)),
+            Asset::Ready(image, _) if is_picture(key) && spare(key) => Some(image),
             _ => None,
         });
         let pictures: Vec<_> = pictures.collect();
-        if pictures.iter().map(|(_, image)| image.decoded_bytes()).sum::<usize>() > SPARE_BYTES
+        if pictures.iter().map(|image| image.decoded_bytes()).sum::<usize>() > SPARE_BYTES
             && let Some(blank) = &self.blank
         {
-            for (key, image) in pictures {
-                *image = blank.clone();
-                self.asked.remove(key);
-            }
+            pictures.into_iter().for_each(|image| *image = blank.clone());
         }
         let mut fetched = self.fetched.lock().unwrap();
         let unwanted = fetched.iter().filter(|(key, _)| spare(key));
@@ -368,23 +364,23 @@ impl Media {
 
     pub fn request_image(&mut self, src: &ImageSrc) {
         let key = image_key(src);
-        let asked = self.asked.get(&key).is_some_and(|asked| *asked >= self.fit);
         match self.assets.get(&key) {
             None => _ = self.assets.insert(key.clone(), Asset::Pending),
             // Let go of, or drawn wider than it was. What's here shows until the next has come.
-            Some(Asset::Ready(image, _))
-                if !asked && (self.is_blank(image) || !enough(image, self.fit)) => {}
+            Some(Asset::Ready(image, _)) if self.is_blank(image) || !enough(image, self.fit) => {}
             Some(_) => return,
         }
-        self.asked.insert(key.clone(), self.fit);
         self.load(src, key, self.fit);
     }
 
-    /// Loads `src` as `key`, to be drawn up to `fit` pixels wide.
+    /// Loads `src` as `key`, to be drawn up to `fit` pixels wide, unless it's on its way.
     fn load(&mut self, src: &ImageSrc, key: String, fit: f32) {
+        if !self.coming.insert(key.clone()) {
+            return;
+        }
         match src.clone() {
             ImageSrc::Missing => {
-                self.assets.insert(key, Asset::Failed("No image".into()));
+                self.fail(key, "No image".into());
             }
             ImageSrc::File(path) => {
                 let dir = path.parent().map(|p| p.to_path_buf());
@@ -467,6 +463,7 @@ impl Media {
             // A request made before setup couldn't submit to Rune on its worker.
             match done.submit(self.cache.as_deref()) {
                 Done::Image(key, image, size) => {
+                    self.coming.remove(&key);
                     self.assets.insert(key, Asset::Ready(image, size));
                 }
                 Done::Decoding(key, image) => self.decoding.push((key, image)),
@@ -490,14 +487,11 @@ impl Media {
                 continue;
             };
             if !self.assets.contains_key(&key) {
+                self.coming.remove(&key);
                 continue;
             }
             let page = key.strip_prefix("large:").unwrap_or(&key);
             if let Some(Asset::Ready(now, _)) = self.assets.get(page) {
-                // One asked for before the one here, and slower to come.
-                if now.size() > image.size() {
-                    continue;
-                }
                 // Until it's on the graphics card nothing would show where the one here does.
                 if now.is_resident() && !self.is_blank(now) && !image.is_resident() {
                     image.warm();
@@ -505,6 +499,7 @@ impl Media {
                     continue;
                 }
             }
+            self.coming.remove(&key);
             self.short |= page == key && !enough(&image, self.fit);
             self.assets.insert(key, Asset::Ready(image, size));
             changed = true;
@@ -515,6 +510,7 @@ impl Media {
 
     /// Notes that `key` couldn't be loaded, unless there's a smaller one of it.
     fn fail(&mut self, key: String, err: String) {
+        self.coming.remove(&key);
         match self.assets.get(&key) {
             None => {}
             Some(Asset::Ready(image, _)) if !self.is_blank(image) => {}
@@ -714,6 +710,35 @@ mod tests {
         media.request_image(&photo);
         land(&mut media);
         assert_eq!(held(&media, &photo), Some(([800, 600], [1600.0, 1200.0])));
+    }
+
+    #[test]
+    fn a_photo_is_loaded_once_at_a_time_while_the_window_is_dragged_wider() {
+        let dir = TempDir::new("drag");
+        let photo = ImageSrc::File(dir.join("photo.jpg"));
+        std::fs::write(dir.join("photo.jpg"), jpeg(3200, 2400, 1, 0)).unwrap();
+        for let_go in [false, true] {
+            let mut media = Media { fit: 800.0, ..Media::default() };
+            media.setup(Arc::new(|| {}));
+            media.request_image(&photo);
+            land(&mut media);
+            if let (true, Some(blank)) = (let_go, media.blank.clone()) {
+                media.assets.insert(image_key(&photo), Asset::Ready(blank, [3200.0, 2400.0]));
+            }
+            for fit in 801..=2000 {
+                media.fit = fit as f32;
+                media.request_image(&photo);
+                assert_eq!(media.working, 1);
+            }
+            land(&mut media);
+            // That was for where the drag began.
+            assert!(std::mem::take(&mut media.short));
+            media.request_image(&photo);
+            assert_eq!(media.working, 1);
+            land(&mut media);
+            assert!(!media.short);
+            assert_eq!(held(&media, &photo), Some(([3200, 2400], [3200.0, 2400.0])));
+        }
     }
 
     #[test]
