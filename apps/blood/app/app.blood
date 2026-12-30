@@ -222,7 +222,8 @@ pub struct Shared {
     pub fonts: str = ""
     /// The Mac's voice is reading.
     pub speaking: bool = false
-    /// The system has a menu bar with the app's shortcuts in it.
+    /// The system is a Mac with a screen: it has a menu bar with the app's shortcuts in it, and opens
+    /// the app's menus and tooltips as its own.
     pub menu_bar: bool = false
 }
 
@@ -342,6 +343,10 @@ pub struct App {
     pub tip_due: Option<f64> = .None
     /// When a tip last went: another shows at once for a moment after.
     tip_gone: Option<f64> = .None
+    /// What the tooltip the system was last given is for.
+    tip_told: u64 = 0
+    /// How the system was last told a field lies under the pointer.
+    pub over_field: mdow.mac.OverField = .Not
     /// The Notion token, as it's typed in Settings.
     pub notion_token: kit.SecretInput = kit.SecretInput.empty()
     notion_revision: u64 = 0
@@ -567,6 +572,7 @@ pub fn App.poll(mut s: App, mut g: Shared, now: f64, mut tx: Tx) -> bool needs {
         if popup.menu.due() is .Some(due) { tx.wake_at(due.to_f64() / 1.0e9) }
         s.popup = .Some(move popup)
     }
+    if g.menu_bar { s.tell_mac(mut tx) }
     // A message waits for the window to be looked at.
     s.watched = s.focused || g.headless
     s.toasts.apply(.Page { visible: s.watched, now: nanoseconds(now) })
@@ -968,6 +974,19 @@ pub fn App.save_session(mut s: App, mut g: Shared) needs { std.sys.Fs } {
 fn App.forget_memos(mut s: App) {
     ui.scope_memo_drop<mdow.Msg>(std.mem.replace(mut s.window_memo, 0u64))
     ui.scope_memo_drop<reader.Msg>(std.mem.replace(mut s.doc_memo, 0u64))
+}
+
+/// Has the Mac open the menu a handler left, and show or hide a tooltip.
+priv fn App.tell_mac(mut s: App, mut tx: Tx) {
+    if s.popup.take() is .Some(popup) {
+        if !popup.asked { popup.asked = true; tx.push(.Mac(.Popup)) }
+        s.popup = .Some(move popup)
+    }
+    let tip = if s.tips.pending() { s.tips.target } else { 0 }
+    if tip != s.tip_told {
+        s.tip_told = tip
+        tx.push(.Mac(.Tip(if tip != 0 { s.tips.words() } else { "" })))
+    }
 }
 
 /// Back to one empty tab, as a closed window comes back.

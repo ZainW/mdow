@@ -173,6 +173,11 @@ pub fn Desk.hear_mac(mut d: Desk, move h: mdow.mac.Heard) needs { std.sys.Fs } {
                 if i.id() == id && i.cmd is .Some(cmd) { d.command(cmd.clone()); break }
             }
         }
+        .Chose(id, picked) => if d.find(id) is .Some(i) {
+            let tx = Tx { now: d.windows[i].clock }
+            d.on(Event { window: id, msg: .Chose(move picked) }, mut tx)
+            d.keep(id, move tx)
+        }
         .Files(paths) => {
             let target = d.open_from_outside(move paths)
             d.show(target)

@@ -47,7 +47,8 @@ change these numbers. They're from Linux.
 At 2, on an Apple silicon Mac against the Rust app's own Mac build, with `--rust` and `--binary` naming the two apps'
 executables: half the pictures are under 0.05% off, and the mean is 0.11%. What differs beyond the list above:
 
-- Menus and tooltips, 0.1% to 4%. A Mac's Rust app opens the system's own, which a picture of its window leaves out.
+- Menus and tooltips, 0.1% to 4%. Both apps open the system's own there, and these pictures are of what each draws
+  without a window.
 - Chinese, 1.9%, and Hebrew and Arabic, 1.5%: the Mac's own fallback fonts here, Rune's choice there.
 - Emoji, 0.7%, by their edges, and the arrow and ⌘ in a shortcut.
 - Formulas, whose strokes are slightly thinner.

@@ -56,7 +56,7 @@ fn update(mut d: Desk, move e: Event, now: u64, mods: ui.Mods, focus_visible: bo
 }
 
 /// Keeps what a handler asked for until the loop can do it.
-priv fn Desk.keep(mut d: Desk, window: u64, move tx: Tx) {
+fn Desk.keep(mut d: Desk, window: u64, move tx: Tx) {
     for e in move tx.effects {
         match move e {
             .WakeAt(at) => {
@@ -89,6 +89,11 @@ priv fn tend(mut d: Desk, mut r: ui.app.Runner<u64, Event>, now: u64)
         if r.find_slot(key) is .Some(ix) && r.take_slot(ix) is .Some(slot) {
             slot.session.scene.set_focus_ring(d.windows[i].palette(d.shared).accent, 2.0, 4.0)
             cursor = mdow.frame.cursor(slot.session.scene, d.windows[i])
+            let field = if data.platform.MAC { mdow.frame.over_field(slot.session.scene) } else { mdow.mac.OverField.Not }
+            if field != d.windows[i].over_field {
+                d.windows[i].over_field = field
+                tx.push(.Mac(.OverField(field)))
+            }
             if mdow.frame.blink(mut d.windows[i], mut slot.session.scene, d.shared.reduced_motion, tx.now) is .Some(at) {
                 let due = (at * 1.0e9).to_u64()
                 d.blink = .Some(std.num.min(d.blink ?? due, due))

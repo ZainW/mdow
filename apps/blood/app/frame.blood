@@ -141,6 +141,15 @@ pub fn blink<M>(mut s: mdow.App, mut w: ui.Scene<M>, still: bool, now: f64) -> O
     next
 }
 
+/// Whether the pointer is on a field, and one that's typed in.
+fn over_field(w: ui.Scene<mdow.Event>) -> mdow.mac.OverField {
+    let at = w.hovered()
+    let d = w.slab.v.decl
+    let .Some(i) = d.id.find_index({ id => id == at }) else { return .Not }
+    if !d.marks.any({ m => m.node.to_u64() == i && m.edit_rect.is_some() }) { return .Not }
+    if w.focused() == at { .Typing } else { .Resting }
+}
+
 /// The cursor the pointer has where it is in the window `s`, drawn as `w`.
 pub fn cursor(w: ui.Scene<mdow.Event>, s: mdow.App) -> ui.PointerCursor {
     if s.edge_drag.is_dragging() || s.split_drag.is_dragging() || s.companion_panel.drag.is_dragging() { return .ResizeEW }
@@ -195,14 +204,23 @@ pub fn view(g: mdow.Shared, s: mdow.App, mut v: ui.View<mdow.Msg>) {
             mdow.zoom.view(g, s, p, mut v)
         }
         mdow.companion_view.overlay(s, p, mut v)
-        if s.popup is .Some(popup) {
+        if s.popup is .Some(popup) && !g.menu_bar {
             kit.popup_menu(mut v, pal, "popup", "Context menu", popup.menu, 0.0) { act => mdow.Msg.Popup(act) }
         }
-        if s.tip_due.is_none() {
-            kit.help_tip(mut v, kit.HelpLook { fill: p.elevated, ink: p.text, ring: p.float_line(), radius: p.r(5.0), shadow: p.shadow }, s.tips)
-        }
+        if s.tip_due.is_none() && !g.menu_bar { kit.help_tip(mut v, tip_look(p), s.tips) }
     }
     v.on_window_key { k => Option.Some(mdow.Msg.Key(k.key, k.mods, k.repeat)) }
+}
+
+priv fn grey(v: f32, a: f32) -> ui.Color { ui.Color { r: v, g: v, b: v, a } }
+
+/// On a Mac it's as Rune pictures the system's, for a capture: a window has the system's own.
+priv fn tip_look(p: look.Palette) -> kit.HelpLook {
+    if data.platform.MAC {
+        let (fill, ink, ring) = if p.dark { (grey(0.17, 1.0), grey(0.93, 1.0), grey(1.0, 0.14)) } else { (grey(0.98, 1.0), grey(0.11, 1.0), grey(0.0, 0.16)) }
+        return kit.HelpLook { fill, ink, ring, radius: 5.0, shadow: ui.Color.clear() }
+    }
+    kit.HelpLook { fill: p.elevated, ink: p.text, ring: p.float_line(), radius: p.r(5.0), shadow: p.shadow }
 }
 
 pub struct Button {

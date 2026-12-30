@@ -108,3 +108,39 @@ test "a theme named on the command line stays when the Mac goes dark" {
         assert d.shared.system_dark
     }
 }
+
+test "a Mac is asked once to open a menu, and what's picked in it is done" {
+    provide { std.sys.Host } {
+        let d = Desk { shared: Shared.open(true, false) }
+        d.shared.menu_bar = true
+        d.open(mdow.windows.MAIN, [])
+        mdow.popups.more(d.shared, mut d.windows[0], ui.Rect.new(10.0, 10.0, 28.0, 28.0))
+        let tx = Tx {}
+        let _ = d.windows[0].poll(mut d.shared, 1.0, mut tx)
+        assert tx.effects.any({ e => e is .Mac(.Popup) })
+        let tx = Tx {}
+        let _ = d.windows[0].poll(mut d.shared, 1.1, mut tx)
+        assert !tx.effects.any({ e => e is .Mac(.Popup) }) && d.windows[0].popup.is_some()
+        d.hear_mac(.Chose(mdow.windows.MAIN, .Some("split")))
+        assert d.windows[0].popup.is_none() && d.windows[0].tab().panes.len() == 2
+        mdow.popups.more(d.shared, mut d.windows[0], ui.Rect.new(10.0, 10.0, 28.0, 28.0))
+        d.hear_mac(.Chose(mdow.windows.MAIN, .None))
+        assert d.windows[0].popup.is_none() && d.windows[0].tab().panes.len() == 2
+    }
+}
+
+test "a Mac hears of a tooltip as the pointer comes to its control, and as it goes" {
+    provide { std.sys.Host } {
+        let d = Desk { shared: Shared.open(true, false) }
+        d.shared.menu_bar = true
+        d.open(mdow.windows.MAIN, [])
+        d.windows[0].tips.apply(.Show { id: 7, anchor: ui.Rect.zero(), text: "Settings", keys: ["⌘,"], at_ns: 1, focus: false })
+        let tx = Tx {}
+        let _ = d.windows[0].poll(mut d.shared, 1.0, mut tx)
+        assert tx.effects.any({ e => e is .Mac(.Tip(t)) && t == "Settings  ⌘," })
+        d.windows[0].tips.dismiss()
+        let tx = Tx {}
+        let _ = d.windows[0].poll(mut d.shared, 1.1, mut tx)
+        assert tx.effects.any({ e => e is .Mac(.Tip(t)) && t == "" })
+    }
+}

@@ -85,6 +85,7 @@ priv fn open(mut s: mdow.App, menu: Menu, at: ui.Rect, mut tx: mdow.Tx) {
             return
         }
     }
+    list.covers = menu == .Body || menu == .Code
     s.popup = .Some(mdow.popups.Popup { menu: move list, about: .Settings(menu) })
 }
 
