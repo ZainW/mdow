@@ -1650,7 +1650,17 @@ priv fn render_subtree(
                 if st.switching == 1 { ctx.state_stack[above].switching = 2 }
                 else if st.switching == 2 { st.in_defs = true }
                 st.switching = if kind is .Switch { 1 } else { 0 }
-                if !st.in_defs { apply_element(data, ev_idx, attrs, mut st, mut ctx, tag) }
+                if !st.in_defs {
+                    apply_element(data, ev_idx, attrs, mut st, mut ctx, tag)
+                } else if attrs.len() > 0 {
+                    if !charge_path_commands(mut ctx.path_commands, attrs.len()) { break }
+                    let attr_bytes: u64 = 0
+                    for a in attrs {
+                        attr_bytes = attr_bytes.saturating_add(a.name.len()).saturating_add(a.val.len())
+                    }
+                    let attr_cost = attr_bytes_cost(attr_bytes)
+                    if attr_cost > 0 && !charge_path_commands(mut ctx.path_commands, attr_cost) { break }
+                }
                 if ctx.path_commands > MAX_TOTAL_PATH_COMMANDS { break }
                 let elem_op = st.group_opacity
                 if elem_op <= 1e-6 { st.display_none = true }

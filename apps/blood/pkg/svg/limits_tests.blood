@@ -118,8 +118,8 @@ test "points parsing reserves a close and rasterization closes a cut contour" {
         else { p.cubic_to(-100.0, 0.0, -100.0, 0.0, 1.0, 0.75) }
         p.line_to(0.0, 0.25)
         build_edges(p, tf_identity(), 1, 1, mut sc)
-        let extra: u64 = if kind == "line" { 1 } else { 2 }
-        assert sc.edges.len() == cap + extra
+        // Both the closing line and the budget-truncated cubic end with one chord.
+        assert sc.edges.len() == cap + 1
         assert sc.edges.len() <= MAX_RASTER_EDGES
         let sum: f64 = 0.0
         for e in sc.edges { sum += e.dir.to_f64() * (e.y1 - e.y0).to_f64() }
@@ -241,10 +241,19 @@ test "layer budgets distinguish live memory from cumulative allocation" {
     pop_composite_layer(mut canvas, mut ctx)
     assert push_composite_layer(0.5, mut canvas, mut ctx)
     pop_composite_layer(mut canvas, mut ctx)
-    assert ctx.layer_alloc_bytes == MAX_RENDER_LAYER_ALLOC_BYTES
+    // Reusing a pooled layer spends live memory but not cumulative allocation.
+    assert ctx.layer_alloc_bytes == MAX_RENDER_LAYER_ALLOC_BYTES - 4
     assert ctx.layer_bytes == MAX_TOTAL_LAYER_BYTES - 4
-    assert !push_composite_layer(0.5, mut canvas, mut ctx)
+    assert push_composite_layer(0.5, mut canvas, mut ctx)
+    pop_composite_layer(mut canvas, mut ctx)
     assert ctx.layers.is_empty()
+    // With no pooled canvas left, the cumulative allocation cap stops a second live layer.
+    let ctx2 = svg_context_new()
+    let canvas2 = canvas_try_new(1, 1)?
+    ctx2.layer_alloc_bytes = MAX_RENDER_LAYER_ALLOC_BYTES - 4
+    assert push_composite_layer(0.5, mut canvas2, mut ctx2)
+    assert !push_composite_layer(0.5, mut canvas2, mut ctx2)
+    pop_composite_layer(mut canvas2, mut ctx2)
 }
 
 /// Enters the normal subtree loop with the supplied remaining per-render work.

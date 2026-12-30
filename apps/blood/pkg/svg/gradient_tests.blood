@@ -278,7 +278,7 @@ test "gradient chains inherit each missing attribute while local stops replace t
     }
 }
 
-test "empty linear gradients paint none while unresolved paint servers use fallback" {
+test "empty and unresolved paint servers use fallback while cross-type href inherits stops" {
     let pair = "<linearGradient id='a' href='#b'/><linearGradient id='b' href='#a'/>"
     let unresolved = "<linearGradient id='c' href='#c'/><linearGradient id='d' href='#missing'/>"
     let radial = "<radialGradient id='r' fx='200%'><stop stop-color='red'/></radialGradient>"
@@ -292,8 +292,8 @@ test "empty linear gradients paint none while unresolved paint servers use fallb
         body.push("<rect x='${x}' width='1' height='1' fill='url(#${id}) red'/>")
     }
     let image = scene(body, 7, 1)?
-    for x in 0..5 { assert pixel(image, x, 0) == 0 }
-    assert pixel(image, 5, 0) == RED
+    for x in 0..5 { assert pixel(image, x, 0) == RED }
+    assert pixel(image, 5, 0) == BLUE
     assert pixel(image, 6, 0) == BLUE
 }
 
@@ -525,7 +525,7 @@ test "unresolved local paint servers apply fallback paint across fill, stroke an
         ("url(#missing) none", 0),
         ("url(#missing) currentColor", BLUE),
         ("url(#notgrad) red", RED),
-        ("url(#empty) red", 0),
+        ("url(#empty) red", RED),
         ("url(#later) red", BLUE),
     ]
     let later = "<linearGradient id='later'><stop stop-color='blue'/></linearGradient>"

@@ -88,7 +88,8 @@ test "analytic coverage matches half pixels, quarter pixels and a diagonal trian
     let triangle = scene("<path d='M0 0H4L0 4'/>", 4, 4)?
     for y in 0..4 {
         for x in 0..4 {
-            let a: u32 = if x + y < 3 { 255 } else if x + y == 3 { 128 } else { 0 }
+            // Tiny-skia's four-line quarter-pixel sampling covers 10/16 of a diagonal boundary pixel.
+            let a: u32 = if x + y < 3 { 255 } else if x + y == 3 { 159 } else { 0 }
             assert pixel(triangle, x, y) == a << 24
         }
     }
@@ -272,8 +273,9 @@ test "integer rectangles clip exactly and preserve premultiplied bounds" (seed: 
 
 test "wide diagonal edges conserve covered area when clipped on both sides" {
     let image = scene("<path d='M-8 0H24L-8 1Z'/>", 16, 1)?
+    // The four-line sampler quantizes the clipped slope to whole quarters of a pixel.
     for x in 0..16 {
-        let expected = ((47 - 2 * x) * 255 + 32) / 64
+        let expected: u64 = if x < 4 { 191 } else if x < 12 { 128 } else { 64 }
         assert (pixel(image, x, 0) >> 24).to_u64() == expected
     }
 }
@@ -285,7 +287,7 @@ test "draining a truncated cubic balances the strip before the right margin" {
     raster_fill_solid(mut canvas, p, tf_identity(), .NonZero, BLUE, mut sc)
     assert sc.curve_steps == 4096
     // The pending midpoint chord reaches (1.125, 0.5); a direct shortcut misses column one.
-    assert canvas_pixel(canvas, 1, 0) >> 24 > 200
+    assert canvas_pixel(canvas, 1, 0) >> 24 == 191
     for y in 0..4 {
         assert canvas_pixel(canvas, 0, y) == 0
         assert canvas_pixel(canvas, 2, y) == BLUE

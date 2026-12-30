@@ -70,7 +70,7 @@ test "named color lookup stays inside the supplied span" {
 
 test "malformed colors and extra alpha tokens are rejected" {
     for text in [
-        "", "unknown", "#12", "#xxx", "#12345", "#fffabcz9", "rgb(1,2)", "hsl(0,0,0)",
+        "", "unknown", "#12", "#xxx", "#12345", "#fffabcz9", "rgb(1,2)",
         "rgb(1, 2 3)", "rgb(1 2 3 / inf)", "rgba(1,2,3,nan)", "rgb(1e400,2,3)",
         "rgb(1,2,3)x", "rgba(1,2,3,1)x", "rgb(1,2,3,)", "rgba(1,2,3,x)", "rgb(1,2,3,1x)",
         "rgb(1,2,3,1%x)", "rgba(1,2,3,1%%)", "rgb(1,2,3,1 0)", "rgba(1,2,3,1,0)",
@@ -78,6 +78,8 @@ test "malformed colors and extra alpha tokens are rejected" {
     ] {
         assert parse_color(text, whole(text)) is .None
     }
+    // The fork supports CSS Color 4 hsl() as well as rgb().
+    assert parse_color("hsl(0,0,0)", whole("hsl(0,0,0)")) == .Some(rgba(0, 0, 0, 255))
 }
 
 test "paint distinguishes no paint from transparent color and unresolved currentColor" {
@@ -226,10 +228,12 @@ test "inline CSS outranks presentation attributes and ignores invalid overrides"
     }
 }
 
-test "presentation names are case sensitive and stylesheets do not select elements" {
+test "presentation names are case sensitive and stylesheets select elements" {
     let body = "<style>rect {fill:green}</style><rect FILL='blue' width='1' height='1'/>"
     let image = scene(body, 1, 1)?
-    assert pixel(image, 0, 0) == BLACK
+    assert pixel(image, 0, 0) == 0xFF00_8000
+    let plain = scene("<rect FILL='blue' width='1' height='1'/>", 1, 1)?
+    assert pixel(plain, 0, 0) == BLACK
 }
 
 test "important inherit restores the parent paint over later declarations" {
