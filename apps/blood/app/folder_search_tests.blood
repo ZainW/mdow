@@ -247,6 +247,38 @@ test "a_hidden_folder_search_waits_until_its_shown" {
     }
 }
 
+test "a_search_waits_while_the_companion_or_the_themes_have_the_sidebars_place" {
+    provide { std.sys.Host, ui.WindowHost, SidebarWork } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        sidebar_fixture(temp.path())?
+        let notes = temp.join("notes.md")?
+        let text = "One needle.\n"
+        std.sys.write_text(notes, text)?
+        let r = sidebar_rig([])?
+        defer r.close()
+        r.needles(temp.path())
+        let wide = ui.WindowInfo { w: 1100.0, h: 800.0, scale: 2.0, focused: true }
+        r.side_msg(.Run(.ToggleCompanion))
+        let ways: Vec<(Msg, Msg)> = [(.Changed(ui.WindowInfo { w: 640.0, ..wide }), .Changed(wide)), (.Run(.Themes), .Run(.Themes))]
+        for (hide, show) in move ways {
+            let before = if r.state().folder_search.results is .Some(found) { found.total } else { 0 }
+            r.side_msg(move hide)
+            r.frame(1.0 / 60.0)
+            text.push("\nAnother needle.\n")
+            std.sys.write_text(notes, text)?
+            r.update { mut _, mut s, mut tx => let _ = s.handle_changes([notes.clone()], mut tx) }
+            for _ in 0..30 { r.frame(1.0 / 60.0) }
+            assert r.state().prefs.sidebar_open && r.state().prefs.sidebar_mode == .Search
+            assert r.state().folder_search.results is .Some(found) && found.total == before
+            // It's back, and nobody asks for anything more.
+            r.side_msg(move show)
+            r.finish_search()
+            assert r.state().folder_search.results is .Some(found) && found.total == before + 1
+        }
+    }
+}
+
 test "find_next_after_a_folder_result_goes_to_the_one_after" {
     provide { std.sys.Host, ui.WindowHost, SidebarWork } {
         let temp = std.r#test.TempDir.new()?

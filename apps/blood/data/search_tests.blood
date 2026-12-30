@@ -246,6 +246,29 @@ test "a key is searched at once, and a change after a pause" {
     }
 }
 
+test "a search that waits when the panel is hidden starts once it's shown" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("mdow-search")?
+        let root = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let paths = folder(root, [("a.md", "word")])?
+        let f = FolderSearch {}
+        assert f.poll(.Some(root.clone()), "word", false, { => paths.clone() })
+        settle(mut f)
+        std.sys.write_text(paths[0], "word word")?
+        f.rescan()
+        assert f.poll(.Some(root.clone()), "word", false, { => paths.clone() })
+        let pauses = taken(mut f)
+        f.poll_hidden(.Some(root.clone()))
+        for j in move pauses { finish_job(mut f, move j) }
+        assert f.jobs.is_empty() && !f.running
+        assert f.results is .Some(r) && r.total == 1
+        assert f.poll(.Some(root.clone()), "word", false, { => paths.clone() })
+        settle(mut f)
+        assert !f.running && f.results is .Some(r) && r.total == 2
+    }
+}
+
 test "of the searches waiting for their turn only the last runs" {
     provide { std.sys.Host } {
         let dir = std.r#test.TempDir.with_prefix("mdow-search")?
