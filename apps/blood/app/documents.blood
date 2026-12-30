@@ -9,7 +9,6 @@ pub fn App.add_tab(mut s: App) -> u64 {
     if s.active < s.tabs.len() {
         tab.folder = s.tabs[s.active].folder.clone()
         tab.scan = s.tabs[s.active].scan.clone()
-        if tab.scan is .Some(scan) { tab.files = mdow.sidebar.FilesTree.new(scan.tree) }
     }
     s.tabs.push(move tab)
     s.active = s.tabs.len() - 1
@@ -81,8 +80,8 @@ pub fn App.set_folder(mut s: App, mut g: Shared, folder: str) needs { std.sys.Fs
     let first = first_document(scan.tree, folder)
     let front = s.front()
     s.tabs[front].folder = .Some(folder.clone())
-    s.tabs[front].files = mdow.sidebar.FilesTree.new(scan.tree)
-    s.tabs[front].scan = .Some(move scan)
+    s.tabs[front].files = mdow.sidebar.FilesTree.empty()
+    s.share_scan(folder, move scan)
     s.prefs = g.prefs.update { mut p =>
         p.note_recent(folder)
         p.sidebar_open = true

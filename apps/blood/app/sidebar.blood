@@ -214,6 +214,8 @@ priv fn move_focus(mut s: mdow.App, i: u64, key: ui.KeyIn, mut tx: mdow.Tx) {
 }
 
 pub fn on(mut g: mdow.Shared, mut s: mdow.App, move m: Msg, mut tx: mdow.Tx) needs { std.sys.Fs } {
+    // Another tab may have come forward since the last frame.
+    let _ = s.sync_files()
     match move m {
         .Tab(i, keyboard) => {
             let mode = data.prefs.SIDEBAR_MODES[i]
@@ -373,26 +375,30 @@ pub struct FilesTree {
     priv filter: str = ""
     priv query: str = ""
     priv doc: Option<str> = .None
+    /// Whether `model` is of the tab's scan. It's empty until then: a new scan takes the old tree
+    /// away, so a tab in the background never has an old one.
+    priv made: bool = false
+    /// The folders that were open in the one before.
+    priv open: Vec<str> = []
 }
 
 pub fn FilesTree.empty() -> FilesTree { FilesTree {} }
+pub fn FilesTree.made(t: FilesTree) -> bool { t.made }
 
-pub fn FilesTree.new(nodes: [data.files.TreeNode]) -> FilesTree {
-    let model = TreeModel {}
-    model.add(nodes, .None, 0)
-    model.rebuild()
-    FilesTree { model: move model }
+/// Takes the tree away, for one of a new scan of the same folder. Folders open in it stay open.
+pub fn FilesTree.forget(mut t: FilesTree) {
+    let open = std.mem.take(mut t.open)
+    // A filter has its own disclosures. Keep only the ones set without it.
+    if t.made { open = [node.entry.path.clone() for node in t.model.nodes if node.open] }
+    t = FilesTree { open: move open }
 }
 
-/// A new scan of the same folder; folders open before stay open.
-pub fn FilesTree.rescan(mut t: FilesTree, nodes: [data.files.TreeNode]) {
-    let next = FilesTree.new(nodes)
-    // A filter has its own disclosures. Keep only the ones set without it.
-    for node in t.model.nodes {
-        if node.open && next.model.index.lookup(node.entry.path) is .Some(i) { next.model.nodes[i].open = true }
-    }
-    next.model.rebuild()
-    t = move next
+pub fn FilesTree.make(mut t: FilesTree, nodes: [data.files.TreeNode]) {
+    let model = TreeModel {}
+    model.add(nodes, .None, 0)
+    for path in t.open { if model.index.lookup(path) is .Some(i) { model.nodes[i].open = true } }
+    model.rebuild()
+    t = FilesTree { model: move model, made: true }
 }
 
 /// Applies the filter, and selects `doc` when it changes. Whether anything changed.
