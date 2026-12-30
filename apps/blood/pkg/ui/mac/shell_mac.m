@@ -2683,13 +2683,7 @@ static bool menu_bar_perform_key(NSEvent *e, bool skip_close_key) {
     for (NSMenuItem *top in bar.itemArray) {
         NSMenu *sub = top.submenu;
         if (!sub || sub == skip_menu) continue;
-        // Cut, Copy and the like are for the field with the keyboard; what the menus inside Edit
-        // hold, such as Find, isn't.
-        if (sub == g_edit_menu) {
-            if (match_blood_edit_key(e, NULL, NULL)) return false;
-            for (NSMenuItem *item in sub.itemArray) if (item.submenu && [item.submenu performKeyEquivalent:e]) return true;
-            continue;
-        }
+        if (sub == g_edit_menu && match_blood_edit_key(e, NULL, NULL)) return false;
         if ([sub performKeyEquivalent:e]) return true;
     }
     return false;
@@ -3141,11 +3135,8 @@ uint64_t blood_ui_set_theme(uint64_t host, uint64_t light) {
     if (ui_mac_desk_running()) {
         NSApp.appearance = [NSAppearance appearanceNamed:light != 0uLL ? NSAppearanceNameAqua : NSAppearanceNameDarkAqua];
     }
-    bool glass_active = clamp01(s->glass.glass_opacity) > 0.002 || clamp01(s->glass.frost_opacity) > 0.002;
-    if (!glass_active) {
-        @autoreleasepool {
-            if (apply_appearance(s, s->theme_light)) [s->window invalidateShadow];
-        }
+    @autoreleasepool {
+        if (apply_appearance(s, s->theme_light)) [s->window invalidateShadow];
     }
     return 1;
 }
@@ -3168,9 +3159,6 @@ static uint32_t translate_mods(NSEventModifierFlags flags) {
     if (flags & NSEventModifierFlagControl) m |= 8u;
     return m;
 }
-
-// A press's button in bits 16 and 17: 0 left, 1 right, 2 middle. The toolkit knows no others.
-static uint32_t other_button(NSInteger number) { return number == 2 ? 2u : UINT32_MAX; }
 
 static uint32_t encode_scroll_phase(NSEventPhase phase) {
     if (phase == NSEventPhaseNone)      return UI_WHEEL_PHASE_NONE;

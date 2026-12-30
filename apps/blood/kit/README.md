@@ -187,8 +187,8 @@ The rules:
 
 A wheel, Page Up and Down, Space, the arrows, Home and End, the scroll bar, double, triple and
 shift clicks, dragging past an edge and links are all the list's; the app gets no word of them but
-the acts above. `kit.PageInk` holds the colours of what it draws over the texts. Blood blends in
-linear light and Rune in sRGB: take translucent colours from `look.Palette`, which allows for it.
+the acts above. `kit.PageInk` holds the colours of what it draws over the texts. Rune blends in
+sRGB, and Blood on Windows in linear light: take translucent colours from `look.Palette`, which allows for it.
 
 ## Pictures
 

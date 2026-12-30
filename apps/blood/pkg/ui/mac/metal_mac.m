@@ -1052,15 +1052,73 @@ static CTFontRef copy_key_font(CTFontRef like) {
     return out;
 }
 
-// `str` in `attrs`, with the keys' symbols in the system's font.
+#define EMOJI_FACE "AppleColorEmoji"
+
+// Beside the system's font CoreText takes emoji from a copy with a name of its own, ".AppleColorEmojiUI".
+static bool is_emoji_face(CTFontRef font) {
+    NSString *name = CFBridgingRelease(CTFontCopyPostScriptName(font));
+    return [name containsString:@EMOJI_FACE];
+}
+
+// The emoji's font with an emoji as wide as `pt`, as Rune draws them. CoreText makes one up to a quarter
+// wider when text is small, by less and less as it grows, so the size to ask for is closed in on.
+static CTFontRef copy_emoji_font(double pt) {
+    double ask = pt;
+    for (int i = 0; ; i++) {
+        CTFontRef font = CTFontCreateWithName(CFSTR(EMOJI_FACE), ask, NULL);
+        UniChar smile[2] = { 0xD83D, 0xDE00 };
+        CGGlyph glyphs[2] = { 0, 0 };
+        if (!font || !CTFontGetGlyphsForCharacters(font, smile, glyphs, 2)) return font;
+        double wide = CTFontGetAdvancesForGlyphs(font, kCTFontOrientationHorizontal, glyphs, NULL, 1);
+        if (i == 6 || !(wide > 0.0) || fabs(wide - pt) < 0.01) return font;
+        ask *= pt / wide;
+        CFRelease(font);
+    }
+}
+
+static bool may_be_emoji(UniChar c) {
+    return (c >= 0x2100u && c < 0x2C00u) || (c >= 0xD83Cu && c <= 0xD83Eu) || c == 0x20E3u || c == 0xFE0Fu
+        || c == 0x3030u || c == 0x303Du || c == 0x3297u || c == 0x3299u;
+}
+
+// Sets what CoreText takes from the emoji's font in `text` at Rune's size for it.
+static CFAttributedStringRef with_emoji(CFAttributedStringRef text, CTFontRef font) {
+    CTLineRef line = CTLineCreateWithAttributedString(text);
+    CFArrayRef runs = line ? CTLineGetGlyphRuns(line) : NULL;
+    CFMutableAttributedStringRef out = NULL;
+    CTFontRef emoji = NULL;
+    for (CFIndex i = 0, n = runs ? CFArrayGetCount(runs) : 0; i < n; i++) {
+        CTRunRef run = (CTRunRef)CFArrayGetValueAtIndex(runs, i);
+        CTFontRef used = (CTFontRef)CFDictionaryGetValue(CTRunGetAttributes(run), kCTFontAttributeName);
+        if (!used || !is_emoji_face(used)) continue;
+        if (!emoji) emoji = copy_emoji_font(CTFontGetSize(font));
+        if (!out) out = CFAttributedStringCreateMutableCopy(NULL, 0, text);
+        if (!emoji || !out) break;
+        CFAttributedStringSetAttribute(out, CTRunGetStringRange(run), kCTFontAttributeName, emoji);
+    }
+    if (emoji) CFRelease(emoji);
+    if (line) CFRelease(line);
+    if (!out) return text;
+    CFRelease(text);
+    return out;
+}
+
+// `str` in `attrs`, with the keys' symbols in the system's font and emoji at their size.
 static CFAttributedStringRef copy_styled(CFStringRef str, CFDictionaryRef attrs) {
-    CFIndex n = CFStringGetLength(str), at = 0;
+    CFIndex n = CFStringGetLength(str), at = n;
     CFStringInlineBuffer chars;
     CFStringInitInlineBuffer(str, &chars, CFRangeMake(0, n));
-    while (at < n && !key_symbol(CFStringGetCharacterFromInlineBuffer(&chars, at))) at++;
+    bool emoji = false;
+    for (CFIndex i = 0; i < n; i++) {
+        UniChar c = CFStringGetCharacterFromInlineBuffer(&chars, i);
+        if (at == n && key_symbol(c)) at = i;
+        emoji = emoji || may_be_emoji(c);
+    }
     CFAttributedStringRef plain = CFAttributedStringCreate(NULL, str, attrs);
     CTFontRef font = (CTFontRef)CFDictionaryGetValue(attrs, kCTFontAttributeName);
-    if (at == n || !plain || !font) return plain;
+    if (!plain || !font) return plain;
+    if (emoji) plain = with_emoji(plain, font);
+    if (at == n) return plain;
     CTFontRef keys = copy_key_font(font);
     CFMutableAttributedStringRef out = keys ? CFAttributedStringCreateMutableCopy(NULL, 0, plain) : NULL;
     for (; out && at < n; at++) {
@@ -1251,9 +1309,15 @@ static CTFontDescriptorRef family_desc(CFStringRef name, uint8_t w) {
     // The machine's own: CoreText has no family by these names, or keeps it out of its lists.
     bool mono = CFEqual(name, CFSTR("monospace")), serif = CFEqual(name, CFSTR("New York"));
     if (mono || serif || CFEqual(name, CFSTR("system-ui"))) {
+#if TARGET_OS_IOS
+        UIFont *own = mono ? [UIFont monospacedSystemFontOfSize:12.0 weight:weight_trait(w)] : [UIFont systemFontOfSize:12.0 weight:weight_trait(w)];
+        UIFontDescriptor *desc = own.fontDescriptor;
+        if (serif) desc = [desc fontDescriptorWithDesign:UIFontDescriptorSystemDesignSerif];
+#else
         NSFont *own = mono ? [NSFont monospacedSystemFontOfSize:12.0 weight:weight_trait(w)] : [NSFont systemFontOfSize:12.0 weight:weight_trait(w)];
         NSFontDescriptor *desc = own.fontDescriptor;
         if (serif) desc = [desc fontDescriptorWithDesign:NSFontDescriptorSystemDesignSerif];
+#endif
         return desc ? (CTFontDescriptorRef)CFBridgingRetain(desc) : NULL;
     }
     CTFontDescriptorRef found = NULL;
@@ -1684,6 +1748,36 @@ static bool ui_ct_line_base_rtl(const uint8_t *text, uint64_t len, NSString *str
     return true;
 }
 
+// Populate one leading-edge caret offset per UTF-16 code unit in a single
+// CTLineEnumerateCaretOffsets pass (avoiding CoreText's per-call O(N) scan inside
+// CTLineGetOffsetForStringIndex). Callers must pass a zero-initialized `has_lead`
+// bitset of at least (utf16_len + 7) / 8 bytes. CoreText keeps the first leading edge
+// emitted for an index, and resolves mid-cluster units (low surrogates, combining marks,
+// ZWJ clusters, invisible format scalars) to the next following leading edge, or 0.0 if
+// none follows.
+static void ui_ct_fill_caret_table(CTLineRef line, CFIndex utf16_len,
+                                   float *caret, uint8_t *has_lead) {
+    if (utf16_len <= 0) return;
+    CTLineEnumerateCaretOffsets(line, ^(double offset, CFIndex charIndex,
+                                        bool leadingEdge, bool *stop) {
+        (void)stop;
+        if (!leadingEdge || charIndex < 0 || charIndex >= utf16_len) return;
+        size_t idx = (size_t)charIndex;
+        uint8_t mask = (uint8_t)(1u << (idx & 7u));
+        if ((has_lead[idx >> 3u] & mask) != 0u) return;
+        has_lead[idx >> 3u] |= mask;
+        caret[idx] = (float)offset;
+    });
+    float next_lead = 0.0f;
+    for (size_t j = (size_t)utf16_len; j-- > 0u; ) {
+        if ((has_lead[j >> 3u] & (uint8_t)(1u << (j & 7u))) != 0u) {
+            next_lead = caret[j];
+        } else {
+            caret[j] = next_lead;
+        }
+    }
+}
+
 /// One shaped line for hit testing, caret placement, selection and reveal. Each
 /// offset names a UTF-8 grapheme boundary, including the end of the line.
 /// On mixed-direction lines, line ends and run boundaries use the lower-level
@@ -1705,12 +1799,27 @@ uint64_t ui_metal_field_offsets(UiMetal *m, const uint8_t *text, uint64_t len, f
     CTLineRef line = attr ? CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)attr) : NULL;
     if (!line) { CFRelease(font); return 0; }
 
+    // Queries with at most UI_CARET_DIRECT_MAX stops skip the caret table and call
+    // CoreText directly to avoid allocating and filling a per-code-unit buffer for a
+    // single caret or selection pair.
+    enum {
+        UI_CARET_STACK = 512,
+        UI_CARET_DIRECT_MAX = 4,
+    };
     UiCtRun stack_runs[32];
     size_t stack_vis[32];
+    float stack_caret[UI_CARET_STACK];
+    uint8_t stack_has[UI_CARET_STACK / 8];
+    _Static_assert(sizeof(stack_has) * 8u == UI_CARET_STACK, "stack_has must cover stack_caret");
     UiCtRun *heap_runs = NULL;
     size_t *heap_vis = NULL;
+    float *heap_caret = NULL;
+    uint8_t *heap_has = NULL;
     UiCtRun *runs = stack_runs;
     size_t *vis_log = stack_vis;
+    float *caret = stack_caret;
+    uint8_t *has_lead = stack_has;
+    bool caret_ready = false;
     size_t nruns = 0;
     double line_x0 = 0.0;
     double line_x1 = 0.0;
@@ -1793,12 +1902,18 @@ uint64_t ui_metal_field_offsets(UiMetal *m, const uint8_t *text, uint64_t len, f
     size_t run_cur = 1;
     uint64_t pos = 0;
     CFIndex units = 0;
+    CFIndex prev_units = -1;
     for (uint64_t i = 0; i < count; ++i) {
         if (bytes[i] < pos || bytes[i] > len) goto cleanup;
         while (pos < bytes[i]) {
             uint8_t b = text[pos++];
             if ((b & 0xC0u) != 0x80u) units += b >= 0xF0u ? 2 : 1;
         }
+        if (i > 0 && units == prev_units) {
+            out[i] = out[i - 1];
+            continue;
+        }
+        prev_units = units;
         if (mixed && (units == 0 || units == utf16_len)) {
             if (!have_base) {
                 if (!ui_ct_line_base_rtl(text, len, string, font, &base_rtl)) goto cleanup;
@@ -1807,6 +1922,7 @@ uint64_t ui_metal_field_offsets(UiMetal *m, const uint8_t *text, uint64_t len, f
             out[i] = (float)((units == 0) == base_rtl ? line_x1 : line_x0);
             continue;
         }
+        bool at_run_boundary = false;
         if (mixed) {
             while (run_cur < nruns && runs[run_cur].lo < units) run_cur++;
             if (run_cur < nruns && runs[run_cur].lo == units && runs[run_cur - 1].hi == units) {
@@ -1836,13 +1952,39 @@ uint64_t ui_metal_field_offsets(UiMetal *m, const uint8_t *text, uint64_t len, f
                     out[i] = (float)(right_edge ? (enc->x + enc->w) : enc->x);
                     continue;
                 }
+                // Rare same-parity visually adjacent swapped run boundary: keep CoreText's
+                // exact primary caret choice.
+                at_run_boundary = true;
             }
         }
-        out[i] = (float)CTLineGetOffsetForStringIndex(line, units, NULL);
+        // End-of-line (at most once after deduplication) and tiny stop queries skip the table.
+        if (at_run_boundary || units >= utf16_len || count <= UI_CARET_DIRECT_MAX) {
+            out[i] = (float)CTLineGetOffsetForStringIndex(line, units, NULL);
+            continue;
+        }
+        if (!caret_ready) {
+            size_t utf16_n = (size_t)utf16_len;
+            size_t has_bytes = (utf16_n + 7u) / 8u;
+            if (utf16_n > UI_CARET_STACK) {
+                if (utf16_n > SIZE_MAX / sizeof(float)) goto cleanup;
+                heap_caret = malloc(utf16_n * sizeof(float));
+                heap_has = calloc(has_bytes, 1u);
+                if (!heap_caret || !heap_has) goto cleanup;
+                caret = heap_caret;
+                has_lead = heap_has;
+            } else {
+                memset(stack_has, 0, has_bytes);
+            }
+            ui_ct_fill_caret_table(line, utf16_len, caret, has_lead);
+            caret_ready = true;
+        }
+        out[i] = caret[units];
     }
     done = count;
 
 cleanup:
+    free(heap_caret);
+    free(heap_has);
     free(heap_runs);
     free(heap_vis);
     CFRelease(line);
@@ -1929,7 +2071,6 @@ static float strike_of(CTFontRef font, bool thickness) {
     return units * (float)CTFontGetSize(font) / (float)CTFontGetUnitsPerEm(font);
 }
 
-#define EMOJI_FACE "AppleColorEmoji"
 #define MATHS_FACE "STIXTwoMath-Regular"
 
 // Which of `text`'s characters CoreText takes from the emoji face (1) and from the one for formulas (2).
@@ -1943,9 +2084,8 @@ static float font_routes(CTFontRef font, const uint8_t *text, uint64_t len) {
     for (id run in (__bridge NSArray *)CTLineGetGlyphRuns(line)) {
         CTFontRef used = CFDictionaryGetValue(CTRunGetAttributes((__bridge CTRunRef)run), kCTFontAttributeName);
         if (!used) continue;
-        NSString *name = CFBridgingRelease(CTFontCopyPostScriptName(used));
-        if ([name isEqualToString:@EMOJI_FACE]) found |= 1u;
-        else if ([name isEqualToString:@MATHS_FACE]) found |= 2u;
+        if (is_emoji_face(used)) found |= 1u;
+        else if ([CFBridgingRelease(CTFontCopyPostScriptName(used)) isEqualToString:@MATHS_FACE]) found |= 2u;
     }
     CFRelease(line);
     return (float)found;
@@ -1961,8 +2101,8 @@ bool ui_metal_measure_box(UiMetal *m, const uint8_t *text, uint64_t len, float s
     uint16_t sm = txb_size_milli(size);
     if (!sm) return true;
     bool emoji = what == 'A' || what == 'D', maths = what == 'B' || what == 'E';
-    CTFontRef font = emoji || maths
-        ? CTFontCreateWithName(emoji ? CFSTR(EMOJI_FACE) : CFSTR(MATHS_FACE), size, NULL)
+    CTFontRef font = emoji ? copy_emoji_font(size)
+        : maths ? CTFontCreateWithName(CFSTR(MATHS_FACE), size, NULL)
         : copy_font(m, sm, face < FACE_SLOTS ? (uint8_t)face : 0u);
     if (!font) return true;
     float sc = m->scale > 0.0f ? m->scale : 1.0f;
@@ -2942,6 +3082,15 @@ static uint8_t glyph_steps(const UiMetal *m, CTFontRef font) {
     return (uint8_t)fmin(1.0 + floor(100.0 / 3.0 / ppem), 5.0);
 }
 
+// A font of private characters alone is one of icons, which are shapes and not letters.
+static bool draws_icons(CTFontRef font) {
+    CFDataRef os2 = CTFontCopyTable(font, kCTFontTableOS2, kCTFontTableOptionNoOptions);
+    const UInt8 *at = os2 && CFDataGetLength(os2) >= 66 ? CFDataGetBytePtr(os2) : NULL;
+    bool icons = at && ((at[64] << 8) | at[65]) >= 0xE000;
+    if (os2) CFRelease(os2);
+    return icons;
+}
+
 static const AtlasEntry *atlas_lookup_or_raster(
     UiMetal *m, CTFontRef font, uint32_t font_id, CGGlyph glyph, uint8_t steps, uint8_t step, uint8_t light
 ) {
@@ -3042,8 +3191,9 @@ miss:;
     CGContextSaveGState(ctx);
     CGContextSetAllowsAntialiasing(ctx, true);
     CGContextSetShouldAntialias(ctx, true);
-    CGContextSetAllowsFontSmoothing(ctx, m->smooth);
-    CGContextSetShouldSmoothFonts(ctx, m->smooth);
+    bool smooth = m->smooth && !draws_icons(font);
+    CGContextSetAllowsFontSmoothing(ctx, smooth);
+    CGContextSetShouldSmoothFonts(ctx, smooth);
     CGContextSetShouldSubpixelPositionFonts(ctx, true);
     CGContextSetAllowsFontSubpixelPositioning(ctx, true);
     // The pen is already on one of CoreGraphics' own places: rounding it again could take the one before.
@@ -3206,7 +3356,7 @@ static bool emit_glyph_inst(
 
     // At rest a glyph is the raster of its place in the pixel on a whole pixel, and its
     // baseline is on a whole pixel: that rounding is what keeps resting text sharp.
-    float snap_y = roundf(gy_px);
+    float snap_y = floorf(roundf(gy_px * 64.0f) / 64.0f + 0.5f);
     if (*out_count == out_glyphs->capacity && !grow_glyphs(m, out_glyphs)) return false;
     glyph_textures(out_glyphs)[*out_count] = e->texture;
     GlyphInst *gi = &((GlyphInst *)out_glyphs->items)[(*out_count)++];
@@ -3475,7 +3625,7 @@ static inline void single_line_origin(
     float above = roundf(asc * sc), below = roundf(desc * sc);
     float by = (trim_cap && cap > 0.0f)
         ? (tr->rect[1] + (tr->rect[3] + cap) * 0.5f)
-        : (tr->rect[1] + (above + floorf((tr->rect[3] * sc - above - below) * 0.5f)) / sc);
+        : (tr->rect[1] + (tr->rect[3] + (above - below) / sc) * 0.5f);
     *out_ox = ox;
     *out_by = by;
 }
@@ -5332,9 +5482,15 @@ static id<MTLLibrary> source_library(id<MTLDevice> dev, const char *msl_src, siz
     }
     NSError *err = nil;
     MTLCompileOptions *opts = [[MTLCompileOptions alloc] init];
+    // Older SDKs do not declare mathMode or MTLMathModeSafe, even when the deployment target
+    // and running OS support them.
+#if (TARGET_OS_IOS && defined(__IPHONE_OS_VERSION_MAX_ALLOWED) && __IPHONE_OS_VERSION_MAX_ALLOWED >= 180000) \
+    || (TARGET_OS_OSX && defined(__MAC_OS_X_VERSION_MAX_ALLOWED) && __MAC_OS_X_VERSION_MAX_ALLOWED >= 150000)
     if (@available(macOS 15.0, iOS 18.0, *)) {
         opts.mathMode = MTLMathModeSafe;
-    } else {
+    } else
+#endif
+    {
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
         opts.fastMathEnabled = NO;
@@ -5847,6 +6003,8 @@ UiMetal *ui_metal_create(void *ca_metal_layer_or_null, uint32_t width_pt, uint32
     m->scale = (isfinite(scale) && scale > 0.0f) ? scale : 2.0f;
     m->headless = headless;
     m->smooth = font_smoothing(headless);
+    m->blend_srgb = true;
+    m->pipelines.format = target_format(m);
     m->shelf_x = 1; m->shelf_y = 1; m->shelf_h = 0;
     m->icon_shelf_x = 2; m->icon_shelf_y = 2; m->icon_shelf_h = 0;
     atomic_init(&m->offscreen_fresh, false);

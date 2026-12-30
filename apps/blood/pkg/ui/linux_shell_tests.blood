@@ -4942,6 +4942,7 @@ int main(void) {
 }
 
 test "X11 and Linux key repeat classification helpers match UI_MOD_REPEAT contract" {
+    if std.os.target_os() != 0u8 { return }
     provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
         let x11: str = std.sys.Fs.read_text("pkg/ui/linux/x11_linux.c")?
         let c: str = std.sys.Fs.read_text("pkg/ui/linux/shell_linux.c")?
@@ -8934,6 +8935,7 @@ int main(void) {
 }
 
 test "X11 core keyboard mapping lookup and _XKB_RULES_NAMES parsing handle remapped non-ASCII keysyms" {
+    if std.os.target_os() != 0u8 { return }
     provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
         let x11: str = std.sys.Fs.read_text("pkg/ui/linux/x11_linux.c")?
         let sh_h: str = std.sys.Fs.read_text("pkg/ui/linux/shell_linux.h")?
