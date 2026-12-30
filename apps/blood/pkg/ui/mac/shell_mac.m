@@ -2532,7 +2532,7 @@ static void notify_fullscreen_transition_failed(uint64_t handle, NSWindow *windo
 }
 @end
 
-// AppKit doesn't always give the keyboard to the next window when the one that has it goes away here,
+// AppKit doesn't always give the keyboard to the next window when the one that has it is hidden here,
 // where the events that would tell it to are the toolkit's to pass on.
 static void pass_keyboard_on(void) {
     if (!NSApp.active || NSApp.keyWindow) return;
@@ -2600,7 +2600,6 @@ static void detach_appkit(MacShell *s) {
             }
         }
         if (resync) sync_close_menu_for_key_window(closing);
-        pass_keyboard_on();
     }
     s->display_link = nil;
     s->delegate = nil;
