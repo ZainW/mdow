@@ -1,7 +1,7 @@
 //! Notion's own CLI, `ntn`: where it's installed, Mdow asks Notion through it, with its login.
 //! The login stays with `ntn`, and Mdow never sees it.
 
-use super::api::{Error, MAX_BYTES, Reply, VERSION};
+use super::api::{Error, MAX_BYTES, Reply, VERSION, too_long};
 use crate::companion::process;
 use serde_json::Value;
 use std::process::{Command, Stdio};
@@ -80,6 +80,10 @@ impl Ntn {
         // By stdin: a command line is there for every other program to read.
         let input = body.map(|b| b.to_string().into_bytes());
         let done = self.run(&args, input, || Instant::now() < until)?;
+        // No more than this is read, and `ntn` fails when nobody reads the rest.
+        if done.stdout.len() as u64 >= MAX_BYTES {
+            return Err(too_long());
+        }
         if done.success {
             let json = serde_json::from_slice(&done.stdout)
                 .map_err(|_| Error::Other("Mdow couldn’t read what ntn answered.".into()))?;

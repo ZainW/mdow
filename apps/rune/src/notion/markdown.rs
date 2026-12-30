@@ -18,17 +18,27 @@ pub struct Context<'a> {
 /// Mdow is quit before it does.
 pub const AWAITED: &str = "*This part hasn’t arrived yet.*";
 
+/// How many parts a saved page's `text` says are awaited. A page may have the sentence of its own,
+/// but hardly with the link Mdow writes after it.
+pub fn awaited_in(text: &str) -> usize {
+    text.matches(&format!("{AWAITED} [See ")).count()
+}
+
 #[derive(Debug, Default, PartialEq)]
 pub struct Converted {
     pub text: String,
     /// Pictures whose links expire: each one's address, and the file name the text knows it by.
     pub images: Vec<(String, String)>,
+    /// How many times the text says that a part is awaited, not counting what the page itself says.
+    pub awaited: usize,
 }
 
 pub fn convert(source: &str, cx: &Context) -> Converted {
-    let mut c = Converter { cx, images: Vec::new(), spans: Vec::new() };
+    let mut c = Converter { cx, images: Vec::new(), spans: Vec::new(), awaited: 0 };
     let text = c.blocks(&source.replace("\r\n", "\n"));
-    Converted { text: text.trim_matches('\n').to_string() + "\n", images: c.images }
+    // A folded title is HTML, where the saved page's aren't found either.
+    let awaited = c.awaited.min(awaited_in(&text));
+    Converted { text: text.trim_matches('\n').to_string() + "\n", images: c.images, awaited }
 }
 
 /// `text` with the characters Markdown reads as formatting escaped.
@@ -364,6 +374,7 @@ struct Converter<'a> {
     images: Vec<(String, String)>,
     /// What closes each `<span>` that's open.
     spans: Vec<&'static str>,
+    awaited: usize,
 }
 
 impl Converter<'_> {
@@ -528,7 +539,11 @@ impl Converter<'_> {
                 let of = |id: &String| {
                     tag.attrs.iter().any(|(_, value)| plain_id(value).contains(&plain_id(id)))
                 };
-                if self.cx.awaited.iter().any(of) { format!("{AWAITED} {see}") } else { see }
+                if !self.cx.awaited.iter().any(of) {
+                    return see;
+                }
+                self.awaited += 1;
+                format!("{AWAITED} {see}")
             }
             _ => self.blocks(inner),
         }

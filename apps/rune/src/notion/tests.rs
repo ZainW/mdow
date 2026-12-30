@@ -33,7 +33,8 @@ pub struct Server {
     asking: Mutex<(usize, usize)>,
 }
 
-/// What it answers to the `n`th request for a part: `None` drops the connection.
+/// What it answers to the `n`th request for a part: `None` drops the connection, and a string is
+/// sent as it is, which isn't JSON.
 type Part = dyn Fn(&str, usize) -> Option<(u16, Value)> + Send + Sync;
 
 fn page(id: &str, title: &str, parent: Value, edited: &str) -> Value {
@@ -155,7 +156,10 @@ impl Server {
             None => Some(self.answer(&request, &String::from_utf8_lossy(&bytes[head..]))),
         };
         let Some((status, answer)) = answer else { return };
-        let answer = answer.to_string();
+        let answer = match answer {
+            Value::String(raw) => raw,
+            json => json.to_string(),
+        };
         let _ = write!(
             stream,
             "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nRetry-After: 0\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
@@ -791,6 +795,92 @@ fn a_whole_copy_is_not_replaced_by_one_with_parts_missing() {
 }
 
 #[test]
+fn a_page_that_has_the_sentence_for_a_missing_part_is_kept_current() {
+    let dir = crate::tests::TempDir::new("notion-parts-sentence");
+    let server = serve(&dir);
+    connect_and_list();
+    let sentence = markdown::AWAITED;
+    // As if it were copied from a page in Mdow, link and all.
+    let copied = format!("{sentence} [See paragraph in Notion](https://www.notion.so/{TEAM})");
+    let fails =
+        |id: &str, _| if id == part_id(2) { Some((500, json!({}))) } else { found_part(id) };
+    read_now(PROPOSAL);
+    let picture = page_path(PROPOSAL).with_file_name("image-old.png");
+    std::fs::write(&picture, "saved").unwrap();
+
+    for own in [sentence, &copied] {
+        *server.text.lock().unwrap() = format!("{own}\n\nWith {}.\n", own.len());
+        read_now(PROPOSAL);
+        assert!(saved_text().contains(&format!("With {}.", own.len())), "{}", saved_text());
+        assert!(!picture.is_file(), "a picture it no longer has goes");
+    }
+
+    // With parts on their way too, a whole copy that has the sentence is still a whole one.
+    server.leave_out(2, &format!("{sentence}\n\nFirst.\n"));
+    read_now(PROPOSAL);
+    let whole = saved_text();
+    assert!(whole.contains("Part 2.") && whole.contains("First."), "{whole}");
+    server.leave_out(2, &format!("{sentence}\n\nSecond.\n"));
+    server.parts(fails);
+    read_now(PROPOSAL);
+    assert_eq!(saved_text(), whole);
+
+    // And one that lacks a part gives way to one that lacks no more, whatever the page says.
+    std::fs::remove_file(page_path(PROPOSAL)).unwrap();
+    read_now(PROPOSAL);
+    assert!(saved_text().contains("Second.") && saved_text().contains("Part 1."));
+    server.leave_out(2, &format!("{sentence}\n\n{copied}\n\nThird.\n"));
+    read_now(PROPOSAL);
+    assert!(saved_text().contains("Third.") && saved_text().contains("Part 1."));
+    server.parts(|id, _| found_part(id));
+    read_now(PROPOSAL);
+    assert_eq!(reading(PROPOSAL), Reading::Done);
+    assert!(saved_text().contains("Part 2.") && saved_text().contains("Third."));
+}
+
+#[test]
+fn a_part_is_given_up_only_if_asking_again_would_not_help() {
+    let dir = crate::tests::TempDir::new("notion-parts-refused");
+    let server = serve(&dir);
+    connect_and_list();
+    server.leave_out(9, "The end.\n");
+    let long = "x".repeat(api::MAX_BYTES as usize + 1);
+    // What Notion says of the part itself, and an answer that's too long to read.
+    let settled = move |id: &str| match usize::from_str_radix(id, 16).unwrap() {
+        4 => Some((400, json!({"code": "validation_error"}))),
+        5 => Some((403, json!({"code": "restricted_resource"}))),
+        6 => Some((404, json!({"code": "object_not_found"}))),
+        7 => Some((406, json!({"code": "row_limit_exceeded"}))),
+        8 => Some((200, json!({"markdown": long}))),
+        _ => found_part(id),
+    };
+    let later = settled.clone();
+    server.parts(move |id, _| match usize::from_str_radix(id, 16).unwrap() {
+        1 => Some((200, json!("<html>Sign in to the network</html>"))),
+        2 => Some((404, json!("<html>Not here</html>"))),
+        3 => Some((409, json!({"code": "conflict_error"}))),
+        _ => settled(id),
+    });
+    let asked = || (1..=9).map(|n| server.times_asked(&part_id(n))).collect::<Vec<_>>();
+    read_now(PROPOSAL);
+    let state = reading(PROPOSAL);
+    assert!(matches!(state, Reading::Failed(Error::Other(_) | Error::Busy(_))), "{state:?}");
+    assert_eq!((gaps(), asked()), (3, vec![3, 3, 1, 1, 1, 1, 1, 1, 1]));
+
+    server.parts(move |id, _| later(id));
+    opened(PROPOSAL);
+    read(PROPOSAL, false);
+    wait("read again", || reading(PROPOSAL) == Reading::Done);
+    let text = saved_text();
+    assert!([1, 2, 3, 9].iter().all(|n| text.contains(&format!("Part {n}."))), "{text}");
+    assert_eq!((gaps(), text.matches("[See paragraph in Notion]").count()), (0, 5));
+    let before = asked();
+    opened(PROPOSAL);
+    read(PROPOSAL, false);
+    assert_eq!((reading(PROPOSAL), asked()), (Reading::Done, before), "and that's the end of it");
+}
+
+#[test]
 fn a_slow_part_does_not_keep_the_others_waiting() {
     let dir = crate::tests::TempDir::new("notion-parts-slow");
     let server = serve(&dir);
@@ -1292,6 +1382,32 @@ esac
         read(PROPOSAL, true);
         wait("noticed", || status() == Status::Expired);
         assert!(!saved_text().contains("The part.") && gaps() == 1);
+    }
+
+    #[test]
+    fn a_part_it_answers_nonsense_for_is_asked_for_again() {
+        let fake = Fake::new("ntn-parts-nonsense");
+        fake.put("me", &Fake::me("u1"));
+        let page = json!({"markdown": tag(TEAM) + "\n", "unknown_block_ids": [TEAM]});
+        fake.put("markdown", &page.to_string());
+        fake.put("part", "Segmentation fault");
+        connect_ntn();
+        wait("listed", || account().listed);
+        read_now(PROPOSAL);
+        assert!(matches!(reading(PROPOSAL), Reading::Failed(Error::Other(_))));
+        assert_eq!(gaps(), 1);
+
+        // More than Mdow reads: that's no use asking for again.
+        let long = json!({"markdown": "x".repeat(api::MAX_BYTES as usize)});
+        fake.put("part", &long.to_string());
+        opened(PROPOSAL);
+        read(PROPOSAL, false);
+        wait("read again", || reading(PROPOSAL) == Reading::Done);
+        assert_eq!(gaps(), 0);
+        assert!(saved_text().contains("[See paragraph in Notion]"));
+
+        let gone = Ntn::new(vec![fake.dir.join("gone").to_string_lossy().into_owned()], None);
+        assert!(matches!(gone.send("/v1/users/me", None), Err(Error::Other(_))));
     }
 
     #[test]

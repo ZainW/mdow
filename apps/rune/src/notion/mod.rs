@@ -975,8 +975,8 @@ impl Notion {
                     came.push((id, Some(part)));
                     continue;
                 }
-                // Nothing here may see it, and that won't change by asking again.
-                Ok((id, Err(Error::Missing | Error::Other(_)))) => {
+                // It can't be had, and that won't change by asking again.
+                Ok((id, Err(Error::Missing | Error::Refused(_)))) => {
                     came.push((id, None));
                     continue;
                 }
@@ -1023,10 +1023,9 @@ impl Notion {
         };
         let text = format!("# {}\n\n{}", markdown::escape(title), converted.text);
         let file = self.page_file(id);
-        let gaps = |text: &str| text.matches(markdown::AWAITED).count();
         let kept = std::fs::read(&file).ok();
         let kept = kept.as_deref().map(String::from_utf8_lossy);
-        if kept.as_ref().is_some_and(|kept| gaps(kept) < gaps(&text)) {
+        if kept.as_ref().is_some_and(|kept| markdown::awaited_in(kept) < converted.awaited) {
             return Ok(converted.images);
         }
         // Saved again only if it changed, so nothing reloads for no reason.
@@ -1035,7 +1034,7 @@ impl Notion {
         {
             return Err(Error::Other("Mdow couldn’t save the page on this computer.".into()));
         }
-        if gaps(&text) == 0 {
+        if awaited.is_empty() {
             self.drop_pictures(epoch, id, &converted.images);
         }
         Ok(converted.images)

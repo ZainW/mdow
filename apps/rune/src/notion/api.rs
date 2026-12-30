@@ -29,6 +29,10 @@ pub enum Error {
     Changed,
     /// Notion has too much to do, or trouble of its own: it may answer later.
     Busy(String),
+    /// Notion turned the request itself down, or answers with more than Mdow reads. Asking again
+    /// won't change that.
+    Refused(String),
+    /// Something went wrong on the way or on this computer, and may not the next time.
     Other(String),
 }
 
@@ -41,9 +45,13 @@ impl std::fmt::Display for Error {
                 "ntn is logged in as someone else now. Connect again to read their pages."
             }
             Error::Offline => "Couldn’t reach Notion. Check your connection.",
-            Error::Busy(why) | Error::Other(why) => why,
+            Error::Busy(why) | Error::Refused(why) | Error::Other(why) => why,
         })
     }
+}
+
+pub fn too_long() -> Error {
+    Error::Refused("Notion’s answer is too long for Mdow to read.".into())
 }
 
 /// What Notion not saying whose login it is means.
@@ -122,8 +130,18 @@ impl Api {
         let wait = response.headers().get("Retry-After");
         let wait = wait.and_then(|v| v.to_str().ok()?.parse::<u64>().ok());
         let body = response.into_body().with_config().limit(MAX_BYTES).read_to_vec();
-        let json = serde_json::from_slice(&body.map_err(|_| Error::Offline)?);
-        Ok(Reply { status, wait, json: json.unwrap_or(Value::Null) })
+        let body = body.map_err(|e| match e {
+            ureq::Error::BodyExceedsLimit(_) => too_long(),
+            _ => Error::Offline,
+        })?;
+        let json = match serde_json::from_slice(&body) {
+            Ok(json) => json,
+            Err(_) if status == 200 => {
+                return Err(Error::Other("Mdow couldn’t read what Notion answered.".into()));
+            }
+            Err(_) => Value::Null,
+        };
+        Ok(Reply { status, wait, json })
     }
 
     fn call(&self, way: &Way, path: &str, body: Option<Value>) -> Result<Value, Error> {
@@ -154,17 +172,24 @@ impl Api {
                 }
                 continue;
             }
+            // What Notion says no with is an object. Anything else is from something in between.
+            let from_notion = json.is_object();
             return match status {
                 200 => Ok(json),
                 401 => Err(Error::Token),
                 // A database's id where a page's belongs is a 400.
-                400 | 403 | 404 if body.is_none() => Err(Error::Missing),
+                400 | 403 | 404 if body.is_none() && from_notion => Err(Error::Missing),
                 429 | 529 => Err(Error::Busy("Notion is busy. Try again in a minute.".into())),
                 _ => {
                     let why = json.get("message").and_then(Value::as_str);
                     let why = why.map_or(format!("error {status}"), str::to_string);
                     let why = format!("Notion couldn’t do that: {why}");
-                    Err(if status >= 500 { Error::Busy(why) } else { Error::Other(why) })
+                    Err(match status {
+                        // A timeout, and a page that was being changed.
+                        408 | 409 | 500.. => Error::Busy(why),
+                        400.. if from_notion => Error::Refused(why),
+                        _ => Error::Other(why),
+                    })
                 }
             };
         }
@@ -238,13 +263,13 @@ impl Api {
 
     /// The text of part `id` of a page. It's missing if the token's owner can't see it: Notion
     /// lists those with the ones a long page has no room for. The page is there to read by now, so
-    /// a connection that drops is worth two more tries.
+    /// a connection that drops, or an `ntn` that doesn't start, is worth two more tries.
     pub fn part(&self, wanted: &dyn Fn() -> bool, way: &Way, id: &str) -> Result<String, Error> {
         let started = Instant::now();
         let mut pauses = [0, 2].into_iter();
         loop {
             let got = self.markdown(wanted, way, id);
-            if got == Err(Error::Offline)
+            if matches!(got, Err(Error::Offline | Error::Other(_)))
                 && started.elapsed() < SOON
                 && let Some(pause) = pauses.next()
             {
