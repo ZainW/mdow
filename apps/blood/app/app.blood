@@ -751,8 +751,7 @@ priv fn App.sync_derived(mut s: App, mut g: Shared, mut tx: Tx) -> bool needs { 
     if s.sync_files() { changed = true }
     if mdow.sidebar.sync(mut g, mut s, mut tx) { changed = true }
     let tab: view Tab = s.tabs[front]
-    // By the settings alone: a wider window shows the sidebar with no poll to follow.
-    if !(s.prefs.sidebar_open && s.prefs.sidebar_mode == .Search) { s.folder_search.poll_hidden(tab.folder) }
+    if !(s.sidebar_shown() && s.themes.is_none() && s.prefs.sidebar_mode == .Search) { s.folder_search.poll_hidden(tab.folder) }
     else if s.folder_search.poll(tab.folder, data.space.trim(s.search_query.text), g.headless, { =>
         let paths: Vec<str> = []
         if tab.scan is .Some(scan) { data.files.flatten_files(scan.tree, mut paths) }
