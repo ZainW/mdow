@@ -527,6 +527,7 @@ priv fn page(g: mdow.Shared, s: mdow.App, here: mdow.Pane, list: kit.Rows, id: u
         zoomed: if s.zoomed is .Some(z) && z.pane == id { .Some((z.row, z.index)) } else { .None }
         waning: if g.reduced_motion { s.picture_left() } else { 0.0 }
         focus_visible: s.focus_visible
+        bar_always: g.scroll_bars_always, bar_jumps: g.scroll_jumps
     }
     v.scope_memo("doc", s.doc_memo, |move m: reader.Msg| -> mdow.Msg { .Reader(id, move m) }) { mut v =>
         if d.error is .Some(kind) { mdow.pages.unreadable(g, d, here.notion_title, kind, shown, p, mut v) }

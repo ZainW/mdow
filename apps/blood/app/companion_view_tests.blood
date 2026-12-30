@@ -867,3 +867,30 @@ test "a wheel at the conversation's end still puts a tip away" {
         assert !r.state().tips.pending()
     }
 }
+
+test "the companion conversation bar takes the system's bar settings and stays in step" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = companion_window()?
+        defer r.close()
+        r.update { mut _, mut s, mut _ =>
+            for i in 0..30 { s.companion.conversation.append_user_message("A long message number $i, with enough words to wrap a little in the column.") }
+        }
+        r.frame(0.1)
+        r.frame(0.1)
+        let list = r.state().companion_panel.list
+        assert list.total() > list.view_height() && list.view_height() > 100.0
+        r.update { mut g, mut _, mut _ => g.scroll_bars_always = true; g.scroll_jumps = true }
+        r.frame(0.1)
+        r.frame(0.1)
+        let list = r.state().companion_panel.list
+        assert list.bar.shown && list.bar.always && list.bar.jumps
+        let scroll = r.presented("companion-scroll") ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+        let thumb = r.presented("companion-list/bar/visual/track/thumb") ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+        assert thumb.h > 24.0 && thumb.x + thumb.w > scroll.x
+        r.update { mut g, mut _, mut _ => g.scroll_bars_always = false; g.scroll_jumps = false }
+        r.frame(0.1)
+        r.frame(0.1)
+        let list = r.state().companion_panel.list
+        assert !list.bar.always && !list.bar.jumps && !list.bar.shown
+    }
+}

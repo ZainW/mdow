@@ -201,6 +201,8 @@ pub enum Errand {
     AskFolder(u64)
     /// Whether the desktop is dark by its own settings, where the portal doesn't say.
     AskDark
+    /// Whether the desktop says scroll bars stay shown, where the portal doesn't say.
+    AskBars
 }
 
 pub enum Reply {
@@ -217,6 +219,8 @@ pub enum Reply {
     LooksDark(bool)
     /// The desktop asks for less motion, or no longer.
     Still(bool)
+    /// Whether scroll bars stay shown, and whether the portal answered.
+    Bars { always: bool, portal: bool }
     /// Where the accessibility bus is, once someone listens there, or that nobody does any longer.
     Ears(Option<str>)
     /// What the one who listens wants.
@@ -262,8 +266,10 @@ fn worker(jobs: std.sync.Channel<Errand>, replies: std.sync.Channel<Reply>, host
     loop {
         let errand = jobs.recv() catch { std.sync.ChannelClosed {} => return }
         let dark: Option<bool> = if errand is .AskDark { provide { Interface } { desktop.read_color_scheme_fallback() } } else { .None }
+        let bars: Option<bool> = if errand is .AskBars { provide { Interface } { desktop.read_overlay_scrolling_fallback() } } else { .None }
         let said = answer(move errand)
         if dark is .Some(on) { said.push(.LooksDark(on)) }
+        if bars is .Some(always) { said.push(.Bars { always, portal: false }) }
         for reply in move said { if replies.send(move reply).is_err() { return } }
         let _ = Wake.post(host, NEWS, 0, 0, 0)
     }
@@ -298,6 +304,7 @@ fn follow(over: std.sync.Channel<bool>, bells: std.sync.Channel<std.sys.Waker>, 
         match move e {
             .Dark(on) => if theme { let _ = replies.send(.Dark(on)) }
             .Reduced(on) => { let _ = replies.send(.Still(on)) }
+            .ScrollBars(always) => { let _ = replies.send(.Bars { always, portal: true }) }
             .Heard(at) => { let _ = replies.send(.Ears(move at)) }
             _ => {}
         }
@@ -330,6 +337,7 @@ fn Shared.suit(mut g: Shared, said: Option<desktop.Look>) -> bool {
     let .Some(l) = said else { return false }
     g.system_dark = l.dark() ?? false
     g.reduced_motion = l.reduced() ?? false
+    if l.scroll_bars_always() is .Some(always) { g.scroll_bars_always = always; g.bars_known = true }
     l.dark().is_some()
 }
 
@@ -347,7 +355,7 @@ fn answer(move e: Errand) -> Vec<Reply> needs { Work, data.platform.Desktop } {
         .Launch(id, l) => if data.platform.Desktop.launch(l) is .Err(why) { out.push(.Say(id, move why)) }
         .AskFile(id) => out.push(.Picked(id, data.platform.Desktop.pick_files()))
         .AskFolder(id) => out.push(.Picked(id, data.platform.Desktop.pick_folder()))
-        .AskDark => {}
+        .AskDark | .AskBars => {}
     }
     out
 }
@@ -365,6 +373,8 @@ priv fn hear(mut d: Desk, replies: std.sync.Channel<Reply>) -> bool needs { std.
             .Dark(on) => { d.shared.system_dark = on; d.told = true }
             .LooksDark(on) => if !d.told { d.shared.system_dark = on }
             .Still(on) => d.shared.reduced_motion = on
+            .Bars { always, portal } => if portal { d.shared.scroll_bars_always = always; d.shared.bars_known = true }
+                else if !d.shared.bars_known { d.shared.scroll_bars_always = always }
             .Ears(.Some(at)) => d.speech.ears(.Some(move at))
             .Ears(.None) => d.speech.ears(.None)
             .Spoken(n) => d.speech.take(move n)
@@ -545,6 +555,7 @@ fn run(move g: Shared, move perf: mdow.perf.Perf, opt: Options, fonts: Fonts, mo
         let service = fork { attend(orders, replies, pages, host) }
         let outside = fork { follow(over, bells, !themed, replies, host) }
         let at_door = fork { if gate is .Some(g) { stand(g, replies, host) } }
+        if std.os.target() is .Linux { send(jobs, .AskBars) }
         let script = Script { steps: move steps }
         let speaker: Vec<std.tasks.Task<(), std.tasks.NoError>> = []
         let status: Option<u8> = .None

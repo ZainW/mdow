@@ -34,7 +34,7 @@ priv fn App.toggle_quick_open(mut s: App, mut g: Shared, notion_only: bool) {
     s.zoomed = .None
     let query = ""
     if was is .Some(q) {
-        if q.notion_only == notion_only { return }
+        if q.notion_only == notion_only { s.bars.quick_open = kit.Bar {}; return }
         // What's typed stays when the other one's keys are pressed.
         query = q.query.text.clone()
     }
@@ -51,7 +51,7 @@ priv fn App.focus_folder_search(mut s: App) {
 
 /// Turns the theme picker off and leaves the settings as they were.
 priv fn App.close_themes(mut s: App, mut tx: Tx) {
-    if s.themes.is_some() { s.themes = .None; tx.blur() }
+    if s.themes.is_some() { s.themes = .None; s.bars.themes = kit.Bar {}; tx.blur() }
 }
 
 /// What the keys ask for beside the card is there at once: only a press has it glide.
@@ -96,11 +96,12 @@ pub fn App.run(mut s: App, mut g: Shared, move cmd: Cmd, mut tx: Tx) needs { std
         .NewTab => {
             let _ = s.add_tab()
             s.quick_open = .None
+            s.bars.quick_open = kit.Bar {}
         }
         .CloseTab => {
             if s.zoomed.is_some() { s.zoomed = .None }
-            else if s.sheet.is_some() { s.sheet = .None }
-            else if s.quick_open.is_some() { s.quick_open = .None }
+            else if s.sheet.is_some() { s.sheet = .None; s.bars.sheet = kit.Bar {} }
+            else if s.quick_open.is_some() { s.quick_open = .None; s.bars.quick_open = kit.Bar {} }
             else if s.themes.is_some() { s.close_themes(mut tx) }
             else { s.close_tab(g, s.active, mut tx) }
         }
@@ -227,7 +228,9 @@ pub fn App.run(mut s: App, mut g: Shared, move cmd: Cmd, mut tx: Tx) needs { std
             if s.themes.is_some() { s.close_themes(mut tx) }
             else {
                 s.sheet = .None
+                s.bars.sheet = kit.Bar {}
                 s.quick_open = .None
+                s.bars.quick_open = kit.Bar {}
                 s.zoomed = .None
                 let picker = mdow.themes.ThemePicker.new(g, s.prefs, s.dark(g))
                 tx.focus("themes-field/f", false)
@@ -238,6 +241,7 @@ pub fn App.run(mut s: App, mut g: Shared, move cmd: Cmd, mut tx: Tx) needs { std
         .ToggleAppearance => {
             let dark = s.dark(g)
             s.themes = .None
+            s.bars.themes = kit.Bar {}
             s.prefs = g.prefs.update { mut p => p.appearance = if dark { .Light } else { .Dark } }
         }
         .FullScreen => tx.push(.Mac(.FullScreen))
@@ -284,6 +288,7 @@ pub fn App.run(mut s: App, mut g: Shared, move cmd: Cmd, mut tx: Tx) needs { std
         .ConnectNotion => {
             mdow.notion_settings.want(mut g)
             s.quick_open = .None
+            s.bars.quick_open = kit.Bar {}
             if s.sheet != .Some(.Settings) { s.run(mut g, .Settings, mut tx) }
         }
         .Settings => s.show_sheet(mut g, .Settings)
@@ -293,7 +298,7 @@ pub fn App.run(mut s: App, mut g: Shared, move cmd: Cmd, mut tx: Tx) needs { std
 
 /// Settings and Keyboard Shortcuts have windows of their own; a capture draws them over this one.
 priv fn App.show_sheet(mut s: App, mut g: Shared, kind: Sheet) {
-    if g.headless { s.sheet = if s.sheet == .Some(kind) { .None } else { .Some(kind) } }
+    if g.headless { if s.sheet == .Some(kind) { s.sheet = .None; s.bars.sheet = kit.Bar {} } else { s.sheet = .Some(kind) } }
     else { g.windows.open_panel(kind) }
 }
 
@@ -367,8 +372,8 @@ pub fn App.on_key(mut s: App, mut g: Shared, key: ui.KeyIn, mut tx: Tx) -> bool 
     }
     if key is .Escape {
         if s.zoomed.is_some() { s.close_picture(mut tx) }
-        else if s.sheet.is_some() { s.sheet = .None }
-        else if s.quick_open.is_some() { s.quick_open = .None }
+        else if s.sheet.is_some() { s.sheet = .None; s.bars.sheet = kit.Bar {} }
+        else if s.quick_open.is_some() { s.quick_open = .None; s.bars.quick_open = kit.Bar {} }
         else if s.themes.is_some() { s.close_themes(mut tx) }
         else if s.find.is_some() { s.leave_find(mut tx) }
         else { return s.companion.escape() }

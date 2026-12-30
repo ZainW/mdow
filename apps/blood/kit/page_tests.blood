@@ -7,7 +7,7 @@ struct Block { name: u32, cells: Vec<str>, above: f32 = 0.0, link: str = "", wid
 
 struct Side { list: kit.Rows = kit.Rows {}, blocks: Vec<Block> = [], names: Vec<u32> = [], version: u64 = 1 }
 
-struct App { sides: Vec<Side> = [], sel: kit.Selection = kit.Selection {}, followed: str = "", menu: Option<(u64, u32)> = .None, drawn: u64 = 0, rows_msgs: u64 = 0, keep_wheel: bool = false }
+struct App { sides: Vec<Side> = [], sel: kit.Selection = kit.Selection {}, followed: str = "", menu: Option<(u64, u32)> = .None, drawn: u64 = 0, rows_msgs: u64 = 0, keep_wheel: bool = false, always_bar: bool = false, jumps_bar: bool = false }
 
 enum Msg { Page(u64, kit.PageAct) }
 
@@ -82,7 +82,7 @@ fn draw(a: App, mut v: ui.View<Msg>) {
 
 fn one(a: App, k: u64, mut v: ui.View<Msg>) {
     let s: view Side = a.sides[k]
-    kit.rows(mut v, "page", s.list, a.sel, s.names, kit.RowsLook { pane: k, version: s.version, keep_wheel: a.keep_wheel, ink: INK }, { _ => 30.0 },
+    kit.rows(mut v, "page", s.list, a.sel, s.names, kit.RowsLook { pane: k, version: s.version, keep_wheel: a.keep_wheel, bar_always: a.always_bar, bar_jumps: a.jumps_bar, ink: INK }, { _ => 30.0 },
         { i => pieces(s.blocks[i]) }, { move act => Msg.Page(k, move act) }, { mut v, mut pen, l, i => draw_block(mut v, mut pen, l, s.blocks[i]) })
 }
 
@@ -623,6 +623,8 @@ test "the bar shows while the page is scrolled or the pointer is on it, and goes
 test "the thumb takes the page with it" {
     let r = rig([numbered(100)], 600.0)
     r.send(.Move { x: 394.0, y: 10.0 })
+    // A hover-revealed overlay takes presses once its fade-in dwell is over.
+    let _ = r.frame(150)
     r.send(.Down { x: 394.0, y: 10.0 })
     r.send(.Move { x: 394.0, y: 700.0 })
     r.send(.Up { x: 394.0, y: 700.0 })

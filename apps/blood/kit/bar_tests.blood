@@ -1,0 +1,284 @@
+namespace kit.bar_tests
+
+const INK: kit.BarLook = kit.BarLook {
+    thumb: ui.Color { r: 0.5, g: 0.5, b: 0.5, a: 1.0 }, rest: ui.Color { r: 0.7, g: 0.7, b: 0.7, a: 1.0 }
+}
+
+struct App {
+    bar: kit.Bar = kit.Bar {}
+    always: bool = false
+    jumps: bool = false
+    to: Option<f32> = .None
+    clicks: u64 = 0
+    right: u64 = 0
+    rows: u64 = 20
+}
+
+enum Msg { Bar(kit.BarAct), Click, Right }
+
+fn look(a: App) -> kit.BarLook { kit.BarLook { always: a.always, jumps: a.jumps, ..INK } }
+
+fn act(mut a: App, move e: kit.BarAct) {
+    match move e {
+        .Area(id) => a.bar.area = id
+        .Point { near, on_thumb, now } => { let _ = a.bar.point(near, on_thumb, now) }
+        .Leave { now } => { let _ = a.bar.leave(now) }
+        .Press { y, jump, now } => if a.bar.press(y, jump, now, a.always) is .Some(to) { a.to = .Some(to) }
+        .Drag { y, now } => if a.bar.drag(y, now) is .Some(to) { a.to = .Some(to) }
+        .Release { now } => { let _ = a.bar.release(now) }
+        .Wheel { dy, now } => if a.bar.wheel(dy, now, a.always) is .Some(to) { a.to = .Some(to) }
+    }
+}
+
+fn draw(a: App, mut v: ui.View<Msg>) {
+    v.row("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        kit.scrolled(mut v, "list", ui.Box { w: .Fixed(200.0), h: .Fill }, a.bar, look(a), { move e => Msg.Bar(move e) }) { mut v =>
+            v.col("rows", ui.Box { w: .Fill }) { mut v =>
+                for i in 0..a.rows {
+                    v.row("r-$i", ui.Box { w: .Fill, h: .Fixed(24.0) }) { mut v =>
+                        if i == 0 { v.on_click(.Click) }
+                        v.rect("f", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color { r: 0.1, g: 0.1, b: 0.1, a: 1.0 }) }) })
+                    }
+                    if i == 0 {
+                        v.on_input { move e => if e.kind is .Down { button: .Right, .. } { ui.Reply.Send(.Right) } else { ui.Reply.Pass } }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn on(mut a: App, move m: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match move m {
+        .Bar(e) => act(mut a, move e)
+        .Click => a.clicks += 1u64
+        .Right => a.right += 1u64
+    }
+    move c
+}
+
+struct Rig { w: ui.Scene<Msg>, a: App, now: u64 = 1_000_000_000 }
+
+fn rig(rows: u64) -> Rig {
+    let r = Rig { w: ui.Scene.open<Msg>(64, 200.0, 160.0), a: App { rows } }
+    let _ = r.frame(16)
+    let _ = r.frame(16)
+    r
+}
+
+fn Rig.put(mut r: Rig) {
+    if r.a.to is .Some(to) {
+            let key = "root/list"
+        if element(r.w, key) is .Some(id) {
+            if r.w.scroll_range_for(id.bits) is .Some(range) {
+                let _ = r.w.eph.scroll_by(id, to - r.w.scroll_of(id), range.most, r.now)
+                r.w.scroll_moved = true
+            }
+        }
+        r.a.to = .None
+    }
+}
+
+fn element<M>(w: ui.Scene<M>, key: str) -> Option<ui.Id> {
+    let ids = w.slab.v.decl.id
+    let root = ui.key("root").child("list-frame").child("list")
+    if w.rect_of(root).is_some() { return .Some(root) }
+    for i in 0..ids.len() { if ids[i] == root { return .Some(root) } }
+    .None
+}
+
+fn Rig.frame(mut r: Rig, ms: u64) -> bool {
+    r.now += ms * 1_000_000
+    r.put()
+    r.w.input_with(mut r.a, .Tick { now_ns: r.now }, draw, on)
+    r.put()
+    let _ = r.w.step_with(r.a, mut ui.FakeShell {}, ui.OutlineText {}, draw)
+    let followed = r.a.bar.follow(r.w, r.a.always)
+    let advanced = r.a.bar.advance(r.now, r.a.always)
+    if followed || advanced { r.w.invalidate() }
+    r.frame_due()
+}
+
+fn Rig.frame_due(mut r: Rig) -> bool {
+    let due = if r.w.next_deadline_ns() is .Some(at) { at <= r.now } else { false }
+    due || r.w.wants_frame_now()
+}
+
+fn Rig.settle(mut r: Rig) {
+    let n: u64 = 0
+    while r.frame(16) && n < 200 { n += 1 }
+}
+
+fn Rig.send(mut r: Rig, move ev: ui.Input) {
+    r.w.input_with(mut r.a, ev, draw, on)
+    r.w.invalidate()
+    r.put()
+}
+
+fn Rig.send_button(mut r: Rig, move ev: ui.Input, button: ui.Button) {
+    let (router, next) = r.w.begin_routing(ev, button)
+    loop {
+        match move next {
+            .Done => break
+            .Draw => {
+                draw(r.a, mut r.w.draft)
+                next = router.drawn(mut r.w)
+            }
+            .On { msg } => {
+                let cmds = r.w.begin_handling()
+                let out = on(mut r.a, move msg, move cmds)
+                let _ = r.w.end_handling(move out)
+                next = .Draw
+            }
+        }
+    }
+    r.w.invalidate()
+    r.put()
+}
+
+fn node(k: u64) -> ui.Id { ui.key("root").index(k) }
+
+test "bar geometry is the share shown, never shorter than 24, and nothing when it fits" {
+    let (top0, h0) = kit.bar_thumb(0.0, 300.0, 100.0)
+    assert top0 == 2.0 && std.f32.abs(h0 - 32.0) < 0.001
+    let (top, h) = kit.bar_thumb(300.0, 300.0, 100.0)
+    assert std.f32.abs(h - 32.0) < 0.001 && std.f32.abs(top + h - 98.0) < 0.01
+    assert kit.bar_thumb(0.0, 10000.0, 100.0).1 == 24.0
+    assert kit.bar_thumb(0.0, 100.0, 100.0).1 == 0.0
+    assert kit.bar_thumb(0.0, 100.5, 100.0).1 == 0.0
+}
+
+test "a bar stays up after a scroll, hover or press and fades when its hold is over" {
+    let b = kit.Bar { offset: 0.0, total: 1000.0, view: 200.0 }
+    b.stirred = true
+    assert b.advance(1_000_000_000, false)
+    assert b.shown
+    assert b.due() == .Some(1_750_000_000)
+    assert !b.advance(1_700_000_000, false)
+    assert b.shown
+    assert b.advance(1_750_000_000, false)
+    assert !b.shown
+    let _ = b.point(true, false, 2_000_000_000)
+    assert b.shown && b.over && !b.wide()
+    // A hover-revealed bar waits 140 ms before it takes presses.
+    assert !kit.bar_hittable(b, 2_000_000_000, false)
+    assert kit.bar_hittable(b, 2_140_000_000, false)
+    // Only the thumb widens it.
+    let _ = b.point(true, true, 2_200_000_000)
+    assert b.wide()
+    let _ = b.point(true, false, 2_300_000_000)
+    assert !b.wide() && b.shown
+    let _ = b.leave(2_400_000_000)
+    assert !b.over && b.shown
+    // Always-on never fades.
+    let always = kit.Bar { offset: 0.0, total: 1000.0, view: 200.0 }
+    assert always.advance(5_000_000_000, true)
+    assert always.shown && always.due().is_none()
+}
+
+test "a track press pages 90 percent at once, then every 60 ms, and jump-to-click jumps" {
+    let b = kit.Bar { offset: 0.0, total: 1000.0, view: 200.0 }
+    let to = b.press(190.0, false, 1_000_000_000, false)
+    assert to == .Some(180.0) && b.paging != 0.0
+    assert b.page_tick(1_299_000_000).to.is_none()
+    assert b.page_tick(1_300_000_000).to == .Some(360.0)
+    assert b.page_tick(1_360_000_000).to == .Some(540.0)
+    let _ = b.release(1_370_000_000)
+    assert b.paging == 0.0
+    assert b.page_tick(1_400_000_000).to.is_none()
+    // Option inverts the system's jump-to-click choice.
+    assert !kit.bar_jumps(false, false) && kit.bar_jumps(false, true)
+    assert kit.bar_jumps(true, false) && !kit.bar_jumps(true, true)
+}
+
+test "jump-to-click puts the thumb at the press, and dragging the thumb takes the page with it" {
+    let b = kit.Bar { offset: 0.0, total: 1000.0, view: 200.0 }
+    let to = b.press(98.0, true, 1_000_000_000, false)
+    let .Some(off) = to else { assert false; return }
+    assert off > 350.0 && off < 430.0 && b.held
+    // Dragging down to the track's end reaches the page's end.
+    let to = b.drag(198.0, 1_016_000_000)
+    assert to == .Some(800.0)
+}
+
+test "a faded bar lets a click through to the row under it" {
+    let r = rig(20)
+    assert r.a.clicks == 0u64
+    r.send(.Move { x: 196.0, y: 10.0 })
+    r.send(.Down { x: 196.0, y: 10.0 })
+    r.send(.Up { x: 196.0, y: 10.0 })
+    let _ = r.frame(16)
+    assert r.a.clicks == 1u64
+}
+
+test "a wheel over the area or its bar scrolls it and shows the bar" {
+    let r = rig(20)
+    assert r.a.rows == 20 && !r.a.bar.shown
+    r.send(.Wheel { x: 100.0, y: 80.0, dx: 0.0, dy: 120.0, precise: true })
+    let _ = r.frame(16)
+    let _ = r.frame(16)
+    assert r.a.bar.shown && std.f32.abs(r.a.bar.offset - 120.0) < 0.01
+    // Over the bar strip too.
+    r.send(.Wheel { x: 196.0, y: 80.0, dx: 0.0, dy: 120.0, precise: true })
+    let _ = r.frame(16)
+    let _ = r.frame(16)
+    assert std.f32.abs(r.a.bar.offset - 240.0) < 0.01
+    // The thumb moves with the viewport.
+    let .Some(id) = element(r.w, "root/list") else { assert false; return }
+    assert std.f32.abs(r.w.scroll_of(id) - r.a.bar.offset) < 0.01
+}
+
+test "nothing shows or scrolls when everything fits" {
+    let r = rig(3)
+    assert kit.bar_thumb(r.a.bar.offset, r.a.bar.total, r.a.bar.view).1 == 0.0
+    r.send(.Wheel { x: 100.0, y: 80.0, dx: 0.0, dy: 120.0, precise: true })
+    let _ = r.frame(16)
+    let _ = r.frame(16)
+    assert !r.a.bar.shown && r.a.bar.offset == 0.0
+}
+
+test "an always-on bar starts shown when content overflows and stays" {
+    let r = rig(20)
+    r.a.always = true
+    let _ = r.frame(16)
+    let _ = r.frame(16)
+    assert r.a.bar.shown
+    let _ = r.frame(2000)
+    let _ = r.frame(16)
+    assert r.a.bar.shown
+}
+
+test "a press during the hover reveal reaches the row, and after it drags the thumb" {
+    let r = rig(20)
+    r.send(.Move { x: 196.0, y: 10.0 })
+    r.send(.Down { x: 196.0, y: 10.0 })
+    r.send(.Up { x: 196.0, y: 10.0 })
+    let _ = r.frame(16)
+    assert r.a.clicks == 1u64 && r.a.bar.offset == 0.0
+    let r = rig(20)
+    r.send(.Move { x: 196.0, y: 10.0 })
+    assert r.a.bar.shown && r.a.bar.over
+    let _ = r.frame(16)
+    let _ = r.frame(150)
+    let _ = r.frame(16)
+    assert kit.bar_hittable(r.a.bar, r.now, false)
+    r.send(.Down { x: 196.0, y: 10.0 })
+    assert r.a.bar.held
+    r.send(.Move { x: 196.0, y: 100.0 })
+    assert r.a.bar.offset > 0.0
+    r.send(.Up { x: 196.0, y: 100.0 })
+    let _ = r.frame(16)
+    assert r.a.clicks == 0u64 && r.a.bar.offset > 0.0
+}
+
+test "a right press over a shown bar reaches the row under it" {
+    let r = rig(20)
+    r.send(.Move { x: 196.0, y: 10.0 })
+    let _ = r.frame(16)
+    let _ = r.frame(150)
+    let _ = r.frame(16)
+    r.send_button(.Down { x: 196.0, y: 10.0 }, .Right)
+    r.send_button(.Up { x: 196.0, y: 10.0 }, .Right)
+    let _ = r.frame(16)
+    assert r.a.right == 1u64 && r.a.bar.offset == 0.0 && !kit.bar_busy(r.a.bar)
+}

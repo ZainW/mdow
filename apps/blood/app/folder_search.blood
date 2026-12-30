@@ -10,6 +10,7 @@ pub enum Msg {
     Fold(str)
     Hit(str, u64, bool)
     Focus(u64)
+    Bar(kit.BarAct)
 }
 
 pub fn open_hit(mut g: mdow.Shared, mut s: mdow.App, path: str, ordinal: u64, new_tab: bool) needs { std.sys.Fs } {
@@ -80,6 +81,7 @@ pub fn on(mut g: mdow.Shared, mut s: mdow.App, move m: Msg, mut tx: mdow.Tx) nee
             open_hit(mut g, mut s, path, n, tx.cmd())
             if pointer { tx.blur() }
         }
+        .Bar(act) => mdow.pages.bar_act(mut s.bars.search, move act, "search-results", g, mut tx)
         .Focus(row) => if s.folder_search.results is .Some(r) {
             let lines = flatten(r, s.folder_search.collapsed)
             if row < lines.len() {
@@ -166,9 +168,11 @@ priv fn hit_row(s: mdow.App, p: look.Palette, path: str, hit: data.search.Hit, k
     if cut { hit.snippet.clone() } else { "" }
 }
 
-priv fn list(s: mdow.App, p: look.Palette, folder: str, r: data.search.Results, mut v: ui.View<mdow.Msg>) {
+priv fn list(g: mdow.Shared, s: mdow.App, p: look.Palette, folder: str, r: data.search.Results, mut v: ui.View<mdow.Msg>) {
     let lines = flatten(r, s.folder_search.collapsed)
-    v.scroll("search-results", ui.Box { h: .Fill }) { mut v =>
+    let look = mdow.pages.bar_look(g, p)
+    kit.scrolled(mut v, "search-results", ui.Box { h: .Fill }, s.bars.search, look,
+        { move a => mdow.Msg.Search(mdow.folder_search.Msg.Bar(move a)) }) { mut v =>
         let (top, bottom) = mdow.sidebar.viewport(s, mut v)
         v.col("search-rows", ui.Box { pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
             kit.say(mut v, "Results", 0, "")
@@ -246,7 +250,7 @@ pub fn view(g: mdow.Shared, s: mdow.App, p: look.Palette, mut v: ui.View<mdow.Ms
             n => "${data.search.count(n)} matches in ${data.search.documents(r.files.len())}"
         }
         status(s, summary, fs.running, p, mut v)
-        if r.total > 0 { list(s, p, folder, r, mut v) }
+        if r.total > 0 { list(g, s, p, folder.clone(), r, mut v) }
         if r.capped { mdow.sidebar.note("cap", "Showing the first ${data.search.count(data.search.MAX_MATCHES)} matches.", s, p, mut v) }
         if r.too_large > 0 { mdow.sidebar.note("large", data.search.too_large(r.too_large), s, p, mut v) }
         if r.unread > 0 { mdow.sidebar.note("unread", "${data.search.documents(r.unread)} couldn’t be read.", s, p, mut v) }

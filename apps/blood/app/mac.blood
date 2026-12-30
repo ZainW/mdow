@@ -72,6 +72,8 @@ pub enum Heard {
     Dark(bool)
     /// It asks for less motion, or no longer.
     Still(bool)
+    /// Whether scroll bars stay shown, and whether a click on the track jumps.
+    Bars { always: bool, jumps: bool }
     Speaking(bool)
     /// The Dock icon was clicked.
     Reopened
@@ -105,6 +107,7 @@ pub fn heard(bytes: [u8]) -> Option<Heard> {
     match bytes[0] {
         'd' => .Some(.Dark(words[0] == "1"))
         'r' => .Some(.Still(words[0] == "1"))
+        'b' if words.len() == 2 => .Some(.Bars { always: words[0] == "1", jumps: words[1] == "1" })
         'e' => .Some(.Speaking(words[0] == "1"))
         'a' => .Some(.Reopened)
         'q' => .Some(.Quit)

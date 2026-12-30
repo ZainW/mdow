@@ -285,3 +285,27 @@ test "an_html_hit_waits_for_its_page_and_another_document_cancels_it" {
         assert r.state().web.reveal.is_none()
     }
 }
+
+
+test "the search results bar shows and follows the wheel" {
+    provide { std.sys.Host, ui.WindowHost, SidebarWork } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        for i in 0..20 { std.sys.write_text("${temp.path()}/doc-$i.md", "# $i\n\nA needle here.\n\nAnother needle.\n")? }
+        let r = sidebar_rig([])?
+        defer r.close()
+        r.needles(temp.path())
+        r.frame(1.0 / 60.0)
+        r.frame(1.0 / 60.0)
+        let list = r.side_rect("search-results")
+        let b = r.state().bars.search
+        assert b.total > b.view && b.view > 100.0 && !b.shown
+        r.wheel(list.x + list.w * 0.5, list.y + 100.0, 0.0, 180.0)
+        r.frame(1.0 / 60.0)
+        let b = r.state().bars.search
+        assert b.shown && b.offset > 0.0
+        let .Some(id) = element(r.scene, "search-results") else { assert false; return }
+        assert std.f32.abs(b.offset - r.scene.scroll_of(id)) < 0.5
+        assert r.presented("search-results-frame/bar/visual/track/thumb").is_some()
+    }
+}

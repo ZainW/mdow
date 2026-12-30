@@ -10,9 +10,15 @@ pub struct Look {
     priv dark: Option<bool> = .None
     priv reduced_motion: Option<bool> = .None
     priv animations: Option<bool> = .None
+    priv overlay_scrolling: Option<bool> = .None
 }
 
 pub fn Look.dark(l: Look) -> Option<bool> { l.dark }
+
+/// Whether scroll bars stay shown: GNOME `overlay-scrolling` false.
+pub fn Look.scroll_bars_always(l: Look) -> Option<bool> {
+    if l.overlay_scrolling is .Some(on) { .Some(!on) } else { .None }
+}
 
 /// A snapshot of the desktop's preferences for a worker without a `Station`.
 /// Apps that serve a station already receive `Dark` and `Reduced` events. It waits `within`
@@ -114,6 +120,12 @@ pub fn Look.set(mut l: Look, space: str, key: str, value: dbus.Value) -> Option<
         l.dark = .Some(dark)
         return .Some(.Dark(dark))
     }
+    if space == GNOME && key == "overlay-scrolling" {
+        let on = value.as_bool() ?? return .None
+        if l.overlay_scrolling == .Some(on) { return .None }
+        l.overlay_scrolling = .Some(on)
+        return .Some(.ScrollBars(!on))
+    }
     let before = l.reduced()
     if space == APPEARANCE && key == "reduced-motion" {
         let motion = value.as_u32() ?? return .None
@@ -131,7 +143,7 @@ pub fn Look.set(mut l: Look, space: str, key: str, value: dbus.Value) -> Option<
 
 /// Takes the answer to `ReadAll` (`a{sa{sv}}`).
 pub fn Look.set_all(mut l: Look, all: dbus.Value, mut out: Vec<Event>) {
-    for (space, key) in [(APPEARANCE, "color-scheme"), (APPEARANCE, "reduced-motion"), (GNOME, "enable-animations")] {
+    for (space, key) in [(APPEARANCE, "color-scheme"), (APPEARANCE, "reduced-motion"), (GNOME, "enable-animations"), (GNOME, "overlay-scrolling")] {
         let .Some(group) = all.lookup(space) else { continue }
         let .Some(value) = group.lookup(key) else { continue }
         if l.set(space, key, value) is .Some(e) { out.push(e) }

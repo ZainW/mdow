@@ -24,7 +24,8 @@ order.
 ## The app shell
 
 - `linux/shell_linux.c`: `blood_ui_interface_setting` reads the two GNOME theme
-  keys through optional libgio, checking the schema before opening settings.
+  keys and the boolean `overlay-scrolling` through optional libgio, checking the schema before
+  opening settings.
 - `linux/shell_linux.c`, `shell_linux.h`, `wayland_linux.c`, `x11_linux.c`: the Compose
   table is opened and a Wayland keymap is compiled on the first key or modifier, not before
   the first frame; an early key compiles both before it is read, and a modifier held across a
@@ -668,6 +669,9 @@ the 0.0.26 run picks 1,918 tests where 0.0.25 picked 1,961 (see `perf/round26.md
 - `shell_mac.m` has the calls Mdow makes beside the toolkit's own (`Wake` in `app/run.blood`).
 - `desk_mac.m` and `web_mac.m` are Mdow's own (`PORTING.md`, "Platforms"). While they run, the app's menu bar takes the
   toolkit's place (`ui_shell_own_menus`), keys go to the menus inside Edit too, and AppKit doesn't save windows.
+- `desk_mac.m` reads the system's scroll bar style and paging preference (`AppleShowScrollBars`,
+  `NSScroller.preferredScrollerStyle`, `AppleScrollerPagingBehavior`), sends them on the desk queue as `'b'`, and follows
+  `NSPreferredScrollerStyleDidChangeNotification`.
 - A press isn't passed on to AppKit (`mouseDown:`): the title bar lies under the view, and moved the window by any press.
 - Between two events the wait for the next one can open a pop-up menu (`ui_shell_menu_soon`), and the windows go on
   drawing under it. The release of the button that opened it goes to the menu, so the app is told of one after
