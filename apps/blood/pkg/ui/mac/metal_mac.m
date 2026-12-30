@@ -1765,6 +1765,20 @@ static bool ui_ct_line_base_rtl(const uint8_t *text, uint64_t len, NSString *str
     return true;
 }
 
+// Where the caret is before character `at` of a line. CoreText leaves the kern of the last one out, which
+// an emoji has for its size (space_emoji).
+static float caret_at(CTLineRef line, CFIndex at) {
+    CFArrayRef runs = CTLineGetGlyphRuns(line);
+    CFRange all = CTLineGetStringRange(line);
+    if (at >= all.location + all.length && CFArrayGetCount(runs) > 0) {
+        CTRunRef last = (CTRunRef)CFArrayGetValueAtIndex(runs, CFArrayGetCount(runs) - 1);
+        CTFontRef font = (CTFontRef)CFDictionaryGetValue(CTRunGetAttributes(last), kCTFontAttributeName);
+        if (font && !(CTRunGetStatus(last) & kCTRunStatusRightToLeft) && is_emoji_face(font))
+            return (float)CTLineGetTypographicBounds(line, NULL, NULL, NULL);
+    }
+    return (float)CTLineGetOffsetForStringIndex(line, at, NULL);
+}
+
 // Populate one leading-edge caret offset per UTF-16 code unit in a single
 // CTLineEnumerateCaretOffsets pass (avoiding CoreText's per-call O(N) scan inside
 // CTLineGetOffsetForStringIndex). Callers must pass a zero-initialized `has_lead`
@@ -1976,7 +1990,7 @@ uint64_t ui_metal_field_offsets(UiMetal *m, const uint8_t *text, uint64_t len, f
         }
         // End-of-line (at most once after deduplication) and tiny stop queries skip the table.
         if (at_run_boundary || units >= utf16_len || count <= UI_CARET_DIRECT_MAX) {
-            out[i] = (float)CTLineGetOffsetForStringIndex(line, units, NULL);
+            out[i] = caret_at(line, units);
             continue;
         }
         if (!caret_ready) {
@@ -2028,7 +2042,7 @@ static bool letter_edge(CTLineRef line, NSString *string, CFIndex at, bool trail
             // At either end of its run a caret may stand on the neighbour's side: the run's own edge is meant.
             if (stop <= range.location) *out = (float)(rtl ? pen + w : pen);
             else if (stop >= range.location + range.length) *out = (float)(rtl ? pen : pen + w);
-            else *out = (float)CTLineGetOffsetForStringIndex(line, stop, NULL);
+            else *out = caret_at(line, stop);
             return true;
         }
         pen += w;
