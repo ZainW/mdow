@@ -42,7 +42,7 @@
         "public/_headers",
         "public/assets/**",
         "tsconfig*.json",
-        "vitest.*.ts",
+        "vitest.config.*",
         "package.json",
         "$TURBO_ROOT$/package.json",
         "$TURBO_ROOT$/apps/rune/Cargo.toml",

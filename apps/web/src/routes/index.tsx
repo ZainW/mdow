@@ -25,7 +25,7 @@ const loadHomeData = createServerFn({ method: 'GET' }).handler(async () => {
 
   setResponseHeader(
     'Cache-Control',
-    confirmed ? 'public, max-age=300, s-maxage=300' : 'public, max-age=30, s-maxage=30',
+    confirmed ? 'public, max-age=600, s-maxage=600' : 'public, max-age=30, s-maxage=30',
   )
 
   return { release, version: getReleases()[0]?.version }

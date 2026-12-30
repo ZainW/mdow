@@ -16,6 +16,6 @@
       "~/*": ["./src/*"]
     }
   },
-  "include": ["src/**/*", "content/**/*", "vitest.setup.ts", "vitest.workers.ts"],
+  "include": ["src/**/*", "content/**/*", "vitest.setup.ts"],
   "exclude": ["node_modules", ".output"]
 }
