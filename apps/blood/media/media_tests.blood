@@ -489,7 +489,7 @@ priv fn left(mut m: Media, mut sh: ui.Window, photos: [doc.ImageSrc], here: u64,
     for i in 0..here { m.request_image(photos[i]) }
     work(mut m)
     let _ = m.upload(mut sh, 0)
-    m.let_go { =>
+    m.let_go(true) { =>
         let keys = Set.new<str>()
         for i in 0..shown { let _ = keys.insert(image_key(photos[i])) }
         keys
@@ -571,13 +571,13 @@ test "a remote picture's file counts as well, and goes with it" {
     let photo = doc.ImageSrc.Remote("http://silent/photo.png")
     m.assets.insert(image_key(photo), .Failed(""))
     m.land(.File(image_key(photo), Vec.filled(PICTURES_LIMIT + 1, 0u8)))
-    m.let_go { =>
+    m.let_go(true) { =>
         let shown = Set.new<str>()
         let _ = shown.insert(image_key(photo))
         shown
     }
     assert m.files.len() == 1
-    m.let_go { => Set.new<str>() }
+    m.let_go(true) { => Set.new<str>() }
     assert m.files.is_empty()
 }
 
@@ -608,5 +608,72 @@ test "a picture on the web is fetched once, however large it's drawn after" {
             // Nothing more can be made of its file.
             assert m.files.is_empty()
         }
+    }
+}
+
+test "the documents are gone through once for their own pictures, and again when a closed one's come" {
+    let m = Media {}
+    let walks: u64 = 0
+    m.request_image(src(9))
+    // An open document over the limit by itself, whose pictures come one by one. The other is closed.
+    for i in 0..6 {
+        m.request_image(src(i))
+        let _ = m.coming.remove(image_key(src(i)))
+        m.assets.insert(image_key(src(i)), .Failed(""))
+        m.bytes.insert(image_key(src(i)), PICTURES_LIMIT / 3)
+        m.let_go(i == 0) { =>
+            walks += 1
+            let shown = Set.new<str>()
+            for k in 0..6 { let _ = shown.insert(image_key(src(k))) }
+            shown
+        }
+    }
+    assert walks == 1 && m.assets.len() == 7
+    let _ = m.coming.remove(image_key(src(9)))
+    m.assets.insert(image_key(src(9)), .Failed(""))
+    for _ in 0..2 {
+        m.let_go(false) { =>
+            walks += 1
+            let shown = Set.new<str>()
+            for k in 0..6 { let _ = shown.insert(image_key(src(k))) }
+            shown
+        }
+    }
+    assert walks == 2 && m.assets.len() == 6 && m.get(image_key(src(9))).is_none()
+}
+
+test "a drawing with no more pixels to give isn't made again when it's opened large" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let sh = ui.Window.open(100.0, 100.0, "", .Light, ui.SurfaceMode.Headless { scale: .Scale1x })
+        defer sh.close()
+        // Wider than the widest picture that's made.
+        std.sys.write_text("${dir.path()}/wide.svg", "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"9000\" height=\"9\"><rect width=\"9000\" height=\"9\" fill=\"red\"/></svg>")?
+        let wide = doc.ImageSrc.File("${dir.path()}/wide.svg")
+        let m = Media { fit: 300.0 }
+        m.request_image(wide)
+        assert held(mut m, mut sh, wide) == 8192 * 9
+        m.open(.Some(wide.clone()))
+        assert m.jobs.is_empty()
+    }
+}
+
+/// A red GIF of so many frames, 8 pixels a side.
+priv fn red(frames: u64) -> Vec<u8> {
+    let gif: Vec<u8> = []
+    gif.push_bytes(b"GIF89a\x08\x00\x08\x00\x80\x00\x00\xff\x00\x00\x00\x00\xff")
+    for _ in 0..frames {
+        gif.push_bytes(b"\x21\xf9\x04\x00\x0a\x00\x00\x00\x2c\x00\x00\x00\x00\x08\x00\x08\x00\x00")
+        gif.push_bytes(b"\x02\x25\x04\x08\x10\x20\x40\x80\x00\x01\x02\x04\x08\x10\x20\x40\x80\x00\x01\x02\x04\x08\x10\x20\x40\x80\x00\x01\x02\x04\x08\x10\x20\x40\x80\x00\x01\x02\x05\x00")
+    }
+    gif.push_bytes(b"\x3b")
+    gif
+}
+
+test "a GIF of one frame is halved as any still picture is, and one that moves isn't" {
+    provide { std.sys.Host } {
+        assert decode("k", red(1), .None, 4.0) is .Raster { w: 4, h: 4, size, motion: .None, .. } && size == [8.0f32, 8.0]
+        assert decode("k", red(2), .None, 1.0) is .Raster { w: 8, h: 8, motion: .Some(_), .. }
     }
 }

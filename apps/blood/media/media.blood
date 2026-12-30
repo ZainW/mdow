@@ -51,8 +51,9 @@ pub struct Motion {
 
 /// What a worker made.
 pub enum Landed {
-    /// Straight-alpha RGBA, its pixel size and its size in points.
-    Raster { key: str, w: u32, h: u32, rgba: Vec<u8>, size: [f32; 2], motion: Option<Motion> }
+    /// Straight-alpha RGBA, its pixel size and its size in points. `less` when it was halved for
+    /// `fit`, and its file has more.
+    Raster { key: str, w: u32, h: u32, rgba: Vec<u8>, size: [f32; 2], motion: Option<Motion>, less: bool }
     /// How far an inline formula reaches below the baseline, in points.
     Depth(str, f32)
     /// The remote file of a picture that was made smaller, so it's never fetched twice.
@@ -92,6 +93,12 @@ pub struct Media {
     came: bool = false
     /// The bytes each picture takes.
     bytes: Map<str, u64> = Map.new()
+    /// Bytes came since `let_go` last looked.
+    pub grown: bool = false
+    /// `let_go` has been through the documents since they changed, so what's here is theirs.
+    pub swept: bool = false
+    /// The pictures on their way then that no document showed.
+    late: Vec<str> = []
     /// The remote files of the pictures in `smaller`.
     files: Map<str, Vec<u8>> = Map.new()
     /// The picture opened large, when the page has a smaller one.
@@ -247,13 +254,19 @@ pub fn Media.retain(mut m: Media, wanted: Set<str>) {
 }
 
 /// Once pictures take more than `PICTURES_LIMIT`, forgets those that aren't `shown` in an open
-/// document and have finished loading.
-pub fn Media.let_go(mut m: Media, shown: || -> Set<str>) {
+/// document and have finished loading. To be called when the documents `changed` and when `grown`.
+/// `shown` goes through all the documents, so it isn't asked for each of their own pictures that comes.
+pub fn Media.let_go(mut m: Media, changed: bool, shown: || -> Set<str>) {
+    m.grown = false
+    if changed { m.swept = false }
     let bytes: u64 = 0
     for n in m.bytes.values_view() { bytes += n }
     for f in m.files.values_view() { bytes += f.len() }
     if bytes <= PICTURES_LIMIT { return }
+    if m.swept && !m.late.any({ key => !m.coming.contains_str(key) }) { return }
     let shown = shown()
+    m.swept = true
+    m.late = [key.clone() for key in m.coming.items_view() if is_picture(key) && !shown.contains_str(key)]
     let gone: Vec<str> = []
     for key in m.assets.keys_view() {
         if is_picture(key) && !shown.contains_str(key) && !(m.assets.get_view_str(key) is .Some(.Pending)) { gone.push(key.clone()) }
@@ -366,7 +379,10 @@ pub fn Media.land(mut m: Media, move l: Landed) {
             m.depths.insert(move key, depth)
             m.rev = m.rev.wrapping_add(1u64)
         }
-        .File(key, bytes) => m.files.insert(move key, move bytes)
+        .File(key, bytes) => {
+            m.files.insert(move key, move bytes)
+            m.grown = true
+        }
         .Failed(key, err) => if !key.is_empty() {
             let _ = m.coming.remove(key)
             // A smaller one that's here stays.
@@ -407,7 +423,7 @@ pub fn Media.upload(mut m: Media, mut sh: ui.Window, now: u64) -> bool needs { u
     for image in std.mem.take(mut m.dropped) { sh.release_image(image) }
     let made = std.mem.take(mut m.decoding)
     for l in move made {
-        let .Raster { key, w, h, rgba, size, motion } = move l else { continue }
+        let .Raster { key, w, h, rgba, size, motion, less } = move l else { continue }
         let _ = m.coming.remove(key)
         // Closed again before it came.
         if key.starts_with("large:") && !m.assets.contains_str(key) { continue }
@@ -422,7 +438,8 @@ pub fn Media.upload(mut m: Media, mut sh: ui.Window, now: u64) -> bool needs { u
         m.assets.insert(key.clone(), .Ready(image, size))
         if is_picture(key) {
             m.bytes.insert(key.clone(), w.to_u64() * h.to_u64() * 4)
-            if w < size[0].to_u32() {
+            m.grown = true
+            if less {
                 m.smaller.insert(key.clone(), (w, (m.smaller.lookup_str(key) ?? (0, 0.0)).1))
                 m.came = true
             } else {
@@ -487,7 +504,7 @@ pub fn run(move job: Job, mut out: Vec<Landed>) needs { Works } {
             match fetch(url, FETCH_TIMEOUT) {
                 .Ok(bytes) => {
                     let made = decode(key.clone(), bytes, .None, fit)
-                    if made is .Raster { w, size, .. } && w < size[0].to_u32() && is_picture(key) { out.push(.File(move key, move bytes)) }
+                    if made is .Raster { less: true, .. } && is_picture(key) { out.push(.File(move key, move bytes)) }
                     out.push(move made)
                 }
                 .Err(e) => out.push(.Failed(move key, move e))
@@ -503,10 +520,10 @@ pub fn run(move job: Job, mut out: Vec<Landed>) needs { Works } {
                 .Ok((svg, depth)) => {
                     if !display { out.push(.Depth(key.clone(), depth)) }
                     out.push(match raster(move key, svg, .None) {
-                        .Raster { key, w, h, rgba, size, motion } => {
+                        .Raster { key, w, h, rgba, size, motion, less } => {
                             let own = move rgba
                             weigh(mut own, weights)
-                            .Raster { key, w, h, rgba: move own, size, motion }
+                            .Raster { key, w, h, rgba: move own, size, motion, less }
                         }
                         other => move other
                     })

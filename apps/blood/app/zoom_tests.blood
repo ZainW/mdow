@@ -317,3 +317,34 @@ test "a photo has the pixels its column shows at the display's scale, and all of
         assert r.state().media.width_kept(key) == 3200
     }
 }
+
+/// How many of the four pictures whose paths begin with `name` are here.
+priv fn four(r: Rig, name: str) -> u64 {
+    let n: u64 = 0
+    for i in 0..4 { if r.state().media.get(media.image_key(.File("$name$i.png"))) is .Some(.Ready(_, _)) { n += 1 } }
+    n
+}
+
+test "a closed document's pictures go once the next one's have come and there are too many" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        // 43 MB each, none of it to spare in the column at 2x. Four are within the limit, and eight aren't.
+        let made = image.png_encode(image.Image { w: 1400, h: 8000, pixels: Vec.filled(1400 * 8000 * 4, 90u8) })?
+        for name in ["a", "b"] {
+            let text = ""
+            for i in 0..4 {
+                std.sys.Fs.write("${dir.path()}/$name$i.png", made)?
+                text.push("![]($name$i.png) ")
+            }
+            std.sys.write_text("${dir.path()}/$name.md", text)?
+        }
+        let r = settings_rig(false, 1000.0, 600.0, .Retina2x, ["${dir.path()}/a.md"])?
+        defer r.close()
+        for _ in 0..4 { r.frame(1.0 / 60.0) }
+        assert four(r, "${dir.path()}/a") == 4
+        r.update { mut g, mut s, mut _ => s.show(mut g, "${dir.path()}/b.md") }
+        for _ in 0..6 { r.frame(1.0 / 60.0) }
+        assert four(r, "${dir.path()}/b") == 4 && four(r, "${dir.path()}/a") == 0
+    }
+}

@@ -581,10 +581,9 @@ pub fn App.poll(mut s: App, mut g: Shared, now: f64, mut tx: Tx) -> bool needs {
     if s.sync_notion(mut g, mut tx) { changed = true }
     if s.watcher.missed() { s.look_again(mut tx); changed = true }
     if !s.reloads.is_empty() && s.reload_changed(mut g, mut tx) { changed = true }
-    if std.mem.replace(mut s.watch_dirty, false) {
-        s.update_watches()
-        s.let_pictures_go()
-    }
+    let watch = std.mem.replace(mut s.watch_dirty, false)
+    if watch { s.update_watches() }
+    if watch || s.media.grown { s.let_pictures_go(watch) }
     if s.copied_code is .Some((_, until)) {
         if now >= until { s.copied_code = .None; changed = true } else { tx.wake_at(until) }
     }
@@ -796,10 +795,10 @@ pub fn App.request_assets(mut s: App, g: Shared) needs { std.sys.Fs } {
     s.media.retain(keys)
 }
 
-priv fn App.let_pictures_go(mut s: App) {
+priv fn App.let_pictures_go(mut s: App, changed: bool) {
     let st = s.read_style()
     let tabs: view Vec<Tab> = s.tabs
-    s.media.let_go { =>
+    s.media.let_go(changed) { =>
         let wanted: Vec<reader.Wanted> = []
         for t in tabs {
             for pane in t.panes { if pane.doc is .Some(d) { for b in d.doc.blocks { reader.wanted(b, st, mut wanted) } } }
@@ -929,6 +928,7 @@ priv fn App.reload_changed(mut s: App, mut g: Shared, mut tx: Tx) -> bool needs 
             }
         }
         s.assets_dirty = true
+        s.media.swept = false
         changed = true
     }
     if changed {
