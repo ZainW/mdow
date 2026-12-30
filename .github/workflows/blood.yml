@@ -30,7 +30,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: boat-large, target: linux-x64 }
+          - { os: boat-large, target: linux-x86_64 }
           - { os: macos-26, target: macos-arm64 }
     defaults:
       run:
