@@ -68,7 +68,11 @@ jobs:
           dirname "$bin" >> "$GITHUB_PATH"
 
       - name: Test
+        env:
+          # The Linux machine draws in software.
+          MDOW_NO_CARD: ${{ runner.os == 'Linux' && '1' || '' }}
         run: |
+          [ -n "$MDOW_NO_CARD" ] || unset MDOW_NO_CARD
           failed=''
           for p in secrets desktop data notion md svg kit look reader media doc companion mdow ui; do
             echo "::group::$p"
