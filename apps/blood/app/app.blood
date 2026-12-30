@@ -903,6 +903,7 @@ priv fn App.reload_changed(mut s: App, mut g: Shared, mut tx: Tx) -> bool needs 
             if reload { s.web.reload.push(id) }
             if arrived && g.notion.page_id(r.path).is_some() {
                 s.prefs = g.prefs.update { mut p => p.note_recent(r.path) }
+                g.recents.note(r.path, .File)
                 s.watch_dirty = true
             }
         }
