@@ -271,8 +271,9 @@ pub fn open_link(mut g: mdow.Shared, mut s: mdow.App, href: str, mut tx: mdow.Tx
             let there = data.files.normalize(path)
             s.open_paths(mut g, [path])
             // Wherever it shows, opened just now or already, it scrolls to the heading.
-            if anchor is .Some(anchor) && s.tab().panes.find_index({ p => p.path() is .Some(q) && q == there }) is .Some(i) {
-                let pane = s.tab().panes[i].id
+            let ti = s.front()
+            if anchor is .Some(anchor) && s.tabs[ti].panes.find_index({ p => p.path() is .Some(q) && q == there }) is .Some(i) {
+                let pane = s.tabs[ti].panes[i].id
                 s.scroll_to_anchor(pane, anchor)
             }
         }

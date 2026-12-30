@@ -1268,6 +1268,60 @@ test "a Split View closed after a long rest fades out all the same" {
     }
 }
 
+/// How much `r` allocates for `what`.
+priv fn allocated(mut r: Rig, what: |mut Rig| -> ()) -> u64 {
+    let before = std.perf.heap_allocs()
+    what(mut r)
+    std.perf.heap_allocs() - before
+}
+
+test "no key, command or frame copies the document" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        sidebar_fixture(dir.path())?
+        // A copy of it allocates for each paragraph, at least once.
+        let many: u64 = 20_000
+        let path = dir.join("long.md")?
+        std.sys.write_text(path, "# One\n\n## Two\n\n${paragraphs(many)}")?
+        let r = shell_rig([path])?
+        defer r.close()
+        r.settle_down(3)
+        for key in [ui.KeyIn.Down, .Up, .PageDown, .End, .Home, .Char { ch: 'a' }] {
+            let mods = ui.Mods { cmd: key is .Char { .. } }
+            let n = allocated(mut r) { mut r => r.update { mut g, mut s, mut tx =>
+                tx.mods = mods
+                assert s.on_key(mut g, key, mut tx)
+            } }
+            assert n < many
+        }
+        let n = allocated(mut r) { mut r => r.go(.Print); r.go(.ExportPdf) }
+        assert n < many
+        // With all of it selected, once that has been read.
+        r.settle_down(3)
+        assert r.state().selection.text().ends_with("Paragraph 19999.")
+        let n = allocated(mut r) { mut r => r.press(.PageDown); r.frame(TURN) }
+        assert n < many
+        // The keys of the outline.
+        for key in [ui.KeyIn.Down, .Char { ch: 't' }, .Char { ch: 'x' }] {
+            let n = allocated(mut r) { mut r => r.update { mut g, mut s, mut tx =>
+                s.prefs.sidebar_mode = .Outline
+                mdow.sidebar.on(mut g, mut s, .Move(0, key), mut tx)
+            } }
+            assert n < many
+        }
+        // The halves of a closed Split View, as they fade.
+        r.press(.Char { ch: '\\' }, ui.Mods { cmd: true })
+        r.settle_down(3)
+        assert r.state().tab().panes.len() == 2
+        r.key(.Char { ch: '\\' }, ui.Mods { cmd: true })
+        for _ in 0u64..8u64 {
+            let n = allocated(mut r) { mut r => r.frame(TURN) }
+            assert r.state().gone_split.is_some() && n < many
+        }
+    }
+}
+
 test "with less motion what goes fades for 180 ms where it is" {
     let w = Wane {}
     assert !w.step(5.0) && w.seen == 0.0

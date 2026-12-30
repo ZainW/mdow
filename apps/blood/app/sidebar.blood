@@ -193,13 +193,13 @@ priv fn move_focus(mut s: mdow.App, i: u64, key: ui.KeyIn, mut tx: mdow.Tx) {
     let outline = s.prefs.sidebar_mode == .Outline
     let group = if outline { "outline" } else { "recent" }
     let prefix = if key is .Char { ch } { s.sidebar.prefix(group, ch, tx.now) } else { "" }
-    let n = if !outline { s.sidebar.recents.len() } else if s.here().doc is .Some(d) { d.doc.headings.len() } else { 0 }
+    let n = if !outline { s.sidebar.recents.len() } else if s.document_here() is .Some(d) { d.doc.headings.len() } else { 0 }
     if n == 0 { return }
     let next = next_row(i, n, key, s.window_height - 120.0, if outline { 26.0 } else { 41.375 })
     if !prefix.is_empty() {
         for step in 1..=n {
             let j = (i + step) % n
-            let name = if outline && s.here().doc is .Some(d) { d.doc.headings[j].text.clone() } else { s.sidebar.recents[j].label.clone() }
+            let name = if outline && s.document_here() is .Some(d) { d.doc.headings[j].text.clone() } else { s.sidebar.recents[j].label.clone() }
             if data.space.lowercase(name).starts_with(prefix) { next = j; break }
         }
     }
