@@ -41,9 +41,11 @@ priv layer Workspace(dir: str): notion.api.Transport, notion.ntn.Program needs {
             } else { "{\"results\":[$proposal,$team]}" }
         } else if path == "/v1/pages/$PROPOSAL" { proposal }
         else if path == "/v1/pages/$TEAM" { team }
+        else if path.starts_with("/v1/pages/part/markdown") { r#"{"markdown":"The end."}"# }
         else if path.ends_with("/markdown?markdown_version=v2") {
             let text = std.sys.Fs.read_text("$dir/text") ?? "Polling is **slow**."
-            "{\"markdown\":${std.json.encode(text)}}"
+            let parts = std.sys.Fs.read_text("$dir/parts") ?? "[]"
+            "{\"markdown\":${std.json.encode(text)},\"unknown_block_ids\":$parts}"
         } else { return notion.api.Reply { status: 404 } }
         notion.api.Reply { status: 200, json: std.json.Value.parse(json) ?? (fail .Offline) }
     }
@@ -623,5 +625,65 @@ test "a page with no name in the library that can't be read goes by the title of
             assert tree(r, 1.0).elements.any({ e => e.role == "document" && e.label.starts_with("Saved title. ") })
             r.desk.windows[0].watcher.close()
         }
+    }
+}
+
+/// Notion answers, and the servers of web pictures don't until `open` closes.
+priv layer SilentPictures(open: std.sync.Channel<bool>): Work needs { std.sys.Fs, notion.api.Transport, notion.ntn.Program, secrets.Store } {
+    fn run(move job: Job, mut out: Vec<Landed>) {
+        match move job {
+            .Media(_, _) => { let _ = try open.recv() }
+            .Notion(j) => {
+                let said: Vec<notion.Landed> = []
+                notion.run(move j, mut said)
+                for l in move said { out.push(.Notion(move l)) }
+            }
+            _ => {}
+        }
+    }
+}
+
+test "a_pages_missing_parts_dont_wait_for_pictures_whose_servers_never_answer" {
+    provide { std.sys.Host, std.tasks.PoolTasks, secrets.Store.Memory } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        std.sys.write_text(temp.join("text")?, "The start.\n\n<unknown url=\"https://www.notion.so/part\" alt=\"text\"/>\n")?
+        std.sys.write_text(temp.join("parts")?, "[\"part\"]")?
+        let texts: Vec<str> = []
+        provide { Workspace(temp.path()) } {
+            let w = NotionWindow.open(temp.path(), true)?
+            w.g.notion.read(PROPOSAL, true)
+            let far = std.sync.Channel.unbounded<Errand>()
+            let replies = std.sync.Channel.unbounded<Reply>()
+            let open = std.sync.Channel.unbounded<bool>()
+            // The page is asked for first, then a picture for each worker. So the one that reads the page
+            // would have a picture next, and asking for the parts before any other wouldn't help.
+            let asked = std.mem.take(mut w.g.notion.jobs)
+            for j in move asked { assign(.Notion(move j), far, far) }
+            for i in 0..media.REMOTE_THREADS { assign(.Media(1, .Remote { key: "web$i", url: "http://silent/$i.png" }), far, far) }
+            provide { std.sys.Env.Snapshot, SilentPictures(open), Nowhere, Wake } {
+                scope(max_concurrency = 32) {
+                    let working: Vec<std.tasks.Task<(), std.tasks.NoError>> = []
+                    for _ in 0..media.REMOTE_THREADS { working.push(fork { worker(far, replies, 0) }) }
+                    for _ in 0..2 {
+                        if replies.recv_timeout(10_000_000_000) is .Ok(.Landed(.Notion(l))) {
+                            w.g.notion.land(move l)
+                            texts.push(std.sys.Fs.read_text(w.g.notion.page_path(PROPOSAL)) ?? "")
+                        }
+                        let asked = std.mem.take(mut w.g.notion.jobs)
+                        for j in move asked { assign(.Notion(move j), far, far) }
+                    }
+                    open.close()
+                    far.close()
+                    for t in move working { t.join_ok() }
+                }
+            }
+            far.release()
+            replies.release()
+            open.release()
+        }
+        assert texts.len() == 2
+        assert texts[0].contains("The start.") && !texts[0].contains("The end.")
+        assert texts[1].contains("The start.\n\nThe end.")
     }
 }

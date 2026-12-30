@@ -265,14 +265,16 @@ priv layer Telling(replies: std.sync.Channel<Reply>, host: u64): companion.servi
     }
 }
 
-/// Does errands until there are no more, waking the window after each reply.
+/// Does errands until there are no more, waking the window after each reply. What's left of a job
+/// that has something to show already comes before the next errand.
 fn worker(jobs: std.sync.Channel<Errand>, replies: std.sync.Channel<Reply>, host: u64)
     needs { Work, data.platform.Desktop, Wake, std.sys.Env, std.sys.Fs } {
+    let rest: Option<Job> = .None
     loop {
-        let errand = jobs.recv() catch { std.sync.ChannelClosed {} => return }
+        let errand: Errand = if std.mem.take(mut rest) is .Some(job) { .Job(move job) } else { jobs.recv() catch { std.sync.ChannelClosed {} => return } }
         let dark: Option<bool> = if errand is .AskDark { provide { Interface } { desktop.read_color_scheme_fallback() } } else { .None }
         let bars: Option<bool> = if errand is .AskBars { provide { Interface } { desktop.read_overlay_scrolling_fallback() } } else { .None }
-        let said = answer(move errand)
+        let said = answer(move errand, mut rest)
         if dark is .Some(on) { said.push(.LooksDark(on)) }
         if bars is .Some(always) { said.push(.Bars { always, portal: false }) }
         for reply in move said { if replies.send(move reply).is_err() { return } }
@@ -357,14 +359,22 @@ fn assign(move job: Job, jobs: std.sync.Channel<Errand>, far: std.sync.Channel<E
     if waits { send(far, .Job(move job)) } else { send(jobs, .Job(move job)) }
 }
 
-/// Does one errand.
-fn answer(move e: Errand) -> Vec<Reply> needs { Work, data.platform.Desktop } {
+/// Does one errand, and puts what's left of it in `rest`.
+fn answer(move e: Errand, mut rest: Option<Job>) -> Vec<Reply> needs { Work, data.platform.Desktop } {
     let out: Vec<Reply> = []
     match move e {
         .Job(job) => {
             let landed: Vec<Landed> = []
             Work.run(move job, mut landed)
-            for l in move landed { out.push(.Landed(move l)) }
+            for l in move landed {
+                match move l {
+                    .Notion(n) => {
+                        if n.take_rest() is .Some(j) { rest = .Some(.Notion(move j)) }
+                        out.push(.Landed(.Notion(move n)))
+                    }
+                    other => out.push(.Landed(move other))
+                }
+            }
         }
         .Open(id, url, token) => if !data.platform.Desktop.open_url(url, token) { out.push(.Say(id, "Couldn’t open the link.")) }
         .Reveal(id, path) => if !data.platform.Desktop.reveal(path) { out.push(.Say(id, "Couldn’t open the folder.")) }
