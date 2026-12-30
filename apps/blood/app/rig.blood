@@ -113,14 +113,14 @@ pub fn Rig.frame(mut r: Rig, secs: f64) needs { ui.WindowHost, std.sys.Fs, Work 
     r.frame_at(r.now + (secs * 1.0e9 + 0.5).to_u64())
 }
 
-/// Moves the scrolls that waited for an element already on screen before the frame is built,
-/// leaving focus and other effects to their turn after the first draw.
-fn Rig.apply_scrolls(mut r: Rig) -> bool {
+/// Does what waited for an element already on screen before the frame is built, as the app does,
+/// leaving the rest to its turn after the first draw.
+fn Rig.apply_early(mut r: Rig) -> bool {
     let pending = std.mem.take(mut r.later)
     let done = false
     for e in move pending {
-        let scroll = e is .ScrollTo(_, _) || e is .ScrollIntoView(_) || e is .ScrollIntoViewIn(_, _)
-        if scroll && shown(r.scene, e) {
+        let early = e is .Focus(_, _) | .ScrollTo(_, _) | .ScrollIntoView(_) | .ScrollIntoViewIn(_, _)
+        if early && shown(r.scene, e) {
             reach(mut r.scene, e)
             done = true
         } else {
@@ -151,7 +151,7 @@ pub fn Rig.frame_at(mut r: Rig, now: u64) needs { ui.WindowHost, std.sys.Fs, Wor
     if r.desk.find(r.id) is .Some(i) && mdow.pages.pictures(mut r.desk.windows[i], mut r.sh, r.now, mut tx) { r.scene.invalidate() }
     r.settle(move tx)
     r.input(.Tick { now_ns: r.now })
-    let early = Rig.apply_scrolls(mut r)
+    let early = Rig.apply_early(mut r)
     Rig.sync_bars(mut r)
     if early { r.scene.invalidate() }
     let stepped = r.step()

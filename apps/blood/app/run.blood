@@ -148,6 +148,11 @@ priv fn perform(mut d: Desk, mut r: ui.app.Runner<u64, Event>, out: std.sync.Cha
                 mdow.mac.perform(mut d.shared, mut d.windows[i], mut slot.session.scene, slot.sh.host_handle(), ask)
                 r.restore_slot(ix, move slot)
             }
+            // What has the key now may be on its way out, as the first question's field is: the next frame tells.
+            .FocusWhenShown(key, ring) => {
+                later.push((id, .Focus(move key, ring)))
+                r.invalidate(id)
+            }
             other => {
                 let done = false
                 if r.find_slot(id) is .Some(ix) && r.take_slot(ix) is .Some(slot) {
