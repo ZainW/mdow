@@ -69,6 +69,7 @@ priv fn NotionWindow.open(dir: str, connect: bool) -> NotionWindow
         g.notion.connect("fixture")
     }
     let s = App.new(mut g, mdow.windows.MAIN, [])
+    s.window_scale = 1.0
     let w = NotionWindow { g, s }
     w.work()
     if connect { assert w.g.notion.status() == .On && w.g.notion.account().listed }
@@ -660,7 +661,7 @@ test "a_pages_missing_parts_dont_wait_for_pictures_whose_servers_never_answer" {
             // would have a picture next, and asking for the parts before any other wouldn't help.
             let asked = std.mem.take(mut w.g.notion.jobs)
             for j in move asked { assign(.Notion(move j), far, far) }
-            for i in 0..media.REMOTE_THREADS { assign(.Media(1, .Remote { key: "web$i", url: "http://silent/$i.png" }), far, far) }
+            for i in 0..media.REMOTE_THREADS { assign(.Media(1, .Remote { key: "web$i", url: "http://silent/$i.png", fit: 1000.0 }), far, far) }
             provide { std.sys.Env.Snapshot, SilentPictures(open), Nowhere, Wake } {
                 scope(max_concurrency = 32) {
                     let working: Vec<std.tasks.Task<(), std.tasks.NoError>> = []
