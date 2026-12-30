@@ -290,8 +290,15 @@ static struct {
 // as well, and would open it again.
 static struct { __weak NSView *view; NSRect at; NSTimeInterval when; } g_closed;
 
-// How a field lies under the pointer: not at all, without the keyboard, or with it.
-static struct { uint64_t host, how; } g_field;
+// The field under the pointer, and where: none, one without the keyboard, with it, or with words selected
+// that may be copied.
+static struct { uint64_t host, how; NSRect at; } g_field;
+
+// A menu opens a frame or two after it's asked for: under it the window only goes on with what's moving,
+// so the app draws first what the press did.
+static const double MENU_WAITS = 0.03;
+
+bool ui_mac_menu_coming(void) { return g_popup.menu != nil; }
 
 static void set_symbol(NSMenuItem *item, NSString *name) {
     if (name.length == 0) return;
@@ -331,28 +338,33 @@ void blood_mac_popup(uint64_t host, uint64_t window, const uint8_t *items, uint6
         g_popup.window = window;
         g_popup.field = false;
         menu.minimumWidth = g_popup.from.size.width;
-        ui_shell_menu_soon(0.0);
+        ui_shell_menu_opens(host);
+        ui_shell_menu_soon(MENU_WAITS);
     }
 }
 
-void blood_mac_over_field(uint64_t host, uint64_t how) {
+void blood_mac_over_field(uint64_t host, uint64_t how, float x, float y, float w, float h) {
+    NSView *view = (__bridge NSView *)ui_shell_view(host);
     g_field.host = host;
-    g_field.how = how;
+    g_field.how = view ? how : 0u;
+    g_field.at = view ? in_view(view, x, y, w, h) : NSZeroRect;
 }
 
-void ui_mac_right_press(void *view_, uint64_t host, NSEvent *e) {
+void ui_mac_right_click(void *view_, uint64_t host, NSEvent *e) {
     if (!g_started || g_field.host != host || g_field.how == 0u) return;
-    NSView<NSTextInputClient> *view = (__bridge NSView<NSTextInputClient> *)view_;
-    // It takes the keyboard and puts the caret there, but keeps the words selected in it.
-    if (g_field.how == 1u || view.selectedRange.length == 0) ui_shell_click(host, e);
+    NSView *view = (__bridge NSView *)view_;
+    // The pointer may have left it since the app last drew.
+    if (!NSPointInRect([view convertPoint:e.locationInWindow fromView:nil], g_field.at)) return;
+    // One with the keyboard puts its caret there itself (`right_press` in `kit`).
+    if (g_field.how == 1u) ui_shell_click(host, e);
     g_popup.menu = [[NSMenu alloc] init];
     g_popup.menu.autoenablesItems = NO;
     g_popup.over = nil;
     g_popup.from = (NSRect){ [view convertPoint:e.locationInWindow fromView:nil], NSZeroSize };
     g_popup.host = host;
     g_popup.field = true;
-    // The field shows its caret before the menu is up.
-    ui_shell_menu_soon(0.03);
+    // The pointer stays on the field, which says by then whether words are selected in it.
+    ui_shell_menu_soon(MENU_WAITS);
 }
 
 void ui_mac_open_menu(void) {
@@ -368,10 +380,14 @@ void ui_mac_open_menu(void) {
     NSView *view = (__bridge NSView *)ui_shell_view(host);
     if (view.window.visible) {
         if (field) {
-            bool some = ((NSView<NSTextInputClient> *)view).selectedRange.length > 0;
-            add(menu, @"Cut", @selector(cut:), @"").enabled = some;
-            add(menu, @"Copy", @selector(copy:), @"").enabled = some;
-            add(menu, @"Paste", @selector(paste:), @"");
+            bool some = g_field.how == 3u;
+            // By way of an action of our own: AppKit gives an item with one of these a picture.
+            for (NSString *what in @[@"Cut", @"Copy", @"Paste"]) {
+                NSMenuItem *item = add(menu, what, @selector(chose:), @"");
+                item.target = g_desk;
+                item.representedObject = [what.lowercaseString stringByAppendingString:@":"];
+                item.enabled = some || [what isEqualToString:@"Paste"];
+            }
         }
         g_closed.view = nil;
         NSPoint at = NSMakePoint(from.origin.x, over ? NSMinY(from) : NSMaxY(from));
@@ -382,6 +398,7 @@ void ui_mac_open_menu(void) {
             g_closed.when = NSProcessInfo.processInfo.systemUptime;
         }
         ui_shell_menu_closed(host);
+        if (field && g_chosen) [NSApp sendAction:NSSelectorFromString(g_chosen) to:view from:nil];
     }
     if (!field) ui_mac_happened('c', g_chosen ? @[number(window), g_chosen] : @[number(window)]);
     g_chosen = nil;

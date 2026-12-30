@@ -363,7 +363,7 @@ pub struct App {
     /// What the tooltip the system was last given is for.
     tip_told: u64 = 0
     /// How the system was last told a field lies under the pointer.
-    pub over_field: mdow.mac.OverField = .Not
+    pub over_field: mdow.mac.UnderPointer = mdow.mac.UnderPointer {}
     /// The Notion token, as it's typed in Settings.
     pub notion_token: kit.SecretInput = kit.SecretInput.empty()
     notion_revision: u64 = 0

@@ -140,7 +140,12 @@ test "a Mac is asked once to open a menu, and what's picked in it is done" {
         assert !tx.effects.any({ e => e is .Mac(.Popup) }) && d.windows[0].popup.is_some()
         d.hear_mac(.Chose(mdow.windows.MAIN, .Some("split")))
         assert d.windows[0].popup.is_none() && d.windows[0].tab().panes.len() == 2
+        // The next one opens by the press that closed the last, and is there still when that's told.
         mdow.popups.more(d.shared, mut d.windows[0], ui.Rect.new(10.0, 10.0, 28.0, 28.0))
+        d.hear_mac(.Chose(mdow.windows.MAIN, .None))
+        assert d.windows[0].popup.is_some()
+        let tx = Tx {}
+        let _ = d.windows[0].poll(mut d.shared, 1.2, mut tx)
         d.hear_mac(.Chose(mdow.windows.MAIN, .None))
         assert d.windows[0].popup.is_none() && d.windows[0].tab().panes.len() == 2
     }

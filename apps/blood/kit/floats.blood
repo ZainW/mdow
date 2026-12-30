@@ -356,7 +356,7 @@ fn caps_of(keys: [str]) -> Vec<str> {
 pub fn Tips.words(t: kit.Tips) -> str {
     let words = t.text.clone()
     for i in 0..t.keys.len() {
-        words.push(if i == 0 { "  " } else { "+" })
+        words.push(if i == 0 { "  " } else if std.os.target() is .MacOs { "" } else { "+" })
         words.push(t.keys[i])
     }
     words

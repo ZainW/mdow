@@ -94,17 +94,21 @@ double ui_shell_scale_of(void *view);
 #ifdef __OBJC__
 @class NSMenu, NSEvent, NSURL, NSString;
 void ui_shell_own_menus(NSMenu *bar, NSMenu *edit);
-// Has ui_mac_open_menu called from the wait for the next event, where the windows go on drawing.
+// Has ui_mac_open_menu called from the wait for the next event, where what moves in the windows goes on.
 void ui_shell_menu_soon(double seconds);
 void ui_mac_open_menu(void);
-// Lets go of the buttons whose release a menu kept, and puts the pointer where it is now.
+// Whether one is about to open: the pointer is the menu's already.
+bool ui_mac_menu_coming(void);
+// A menu has the pointer from here on: the view hears that the buttons were let go and the pointer left.
+// After it, it hears of a button let go since, and where the pointer is.
+void ui_shell_menu_opens(uint64_t host);
 void ui_shell_menu_closed(uint64_t host);
 // A press on a field as the left button would make it.
 void ui_shell_click(uint64_t host, NSEvent *at);
 // Whether `e` is only the press that closed a menu on what it hung from.
 bool ui_mac_menu_closed_by(NSEvent *e, void *view);
-// The right button came down on the view. A field has a menu of its own.
-void ui_mac_right_press(void *view, uint64_t host, NSEvent *e);
+// The right button was let go on the view. A field has a menu of its own.
+void ui_mac_right_click(void *view, uint64_t host, NSEvent *e);
 // The system's tooltip for what's under the pointer, or none.
 void ui_shell_tip(uint64_t host, NSString *text);
 // Whether a key goes to the window before the menu bar.
