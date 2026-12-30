@@ -1,0 +1,39 @@
+namespace data.recents
+
+test "a share that never answers holds one worker, however often it's asked about" {
+    let r = Recents.new()
+    let share = ["/share/a.md", "/share/b"]
+    for _ in 0..5 { r.ask(share) }
+    assert r.jobs.len() == 1
+    assert r.kind("/share/a.md") == .File && r.kind("/share/b") == .Folder && r.revision() == 0
+    // The rest goes on without it.
+    r.note("/home/LICENSE", .File)
+    assert r.kind("/home/LICENSE") == .File && r.revision() == 1
+    r.ask(["/home/LICENSE", "/share/a.md"])
+    assert r.jobs.len() == 1
+    // It answers after all: what was asked last is asked now, once.
+    r.jobs.clear()
+    r.land(Landed { answers: [("/share/a.md", .Gone), ("/share/b", .Folder)] })
+    assert r.kind("/share/a.md") == .Gone && r.revision() == 2
+    assert r.jobs.len() == 1 && r.jobs[0].paths == ["/home/LICENSE", "/share/a.md"]
+    r.jobs.clear()
+    r.land(Landed { answers: [("/home/LICENSE", .File), ("/share/a.md", .Gone)] })
+    assert r.jobs.is_empty() && r.revision() == 2
+    r.ask([])
+    assert r.jobs.is_empty()
+}
+
+test "the disk says what each recent is" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let (file, folder, gone) = (dir.join("LICENSE")?, dir.join("notes.md")?, dir.join("gone.md")?)
+        std.sys.write_text(file, "")?
+        std.sys.Fs.make_dir_all(folder)?
+        let r = Recents.new()
+        r.ask([file.clone(), folder.clone(), gone.clone()])
+        for job in std.mem.take(mut r.jobs) { r.land(run(job)) }
+        assert r.kind(file) == .File && r.kind(folder) == .Folder && r.kind(gone) == .Gone
+        assert r.jobs.is_empty()
+    }
+}

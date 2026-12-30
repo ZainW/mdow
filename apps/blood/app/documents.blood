@@ -151,7 +151,10 @@ priv fn App.navigate(mut s: App, mut g: Shared, id: u64, path: str) needs { std.
     s.tabs[ti].panes[pi].go(move loaded)
     s.tabs[ti].panes[pi].notion_title = g.notion.title(path)
     s.find_origin = 0
-    if ok { s.prefs = g.prefs.update { mut p => p.note_recent(path) } }
+    if ok {
+        s.prefs = g.prefs.update { mut p => p.note_recent(path) }
+        g.recents.note(path, .File)
+    }
     s.assets_dirty = true
     s.watch_dirty = true
     s.refresh_find()
