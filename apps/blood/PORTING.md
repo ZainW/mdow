@@ -120,6 +120,14 @@ pop-up menus, the panels, Share, Look Up, speech and the watching of folders, `w
 
 Linux tests run all of `app/mac.blood` but `Host` itself. The native half has no tests: try it in a real window.
 
+Scroll bar preferences travel the same way. On the Mac `desk_mac.m` reads `AppleShowScrollBars`,
+the preferred scroller style and `AppleScrollerPagingBehavior`, follows
+`NSPreferredScrollerStyleDidChangeNotification`, and sends a `'b'` line that `mac.blood`/`Desk.hear_mac`
+put into `Shared.scroll_bars_always` and `Shared.scroll_jumps`. On Linux the settings portal supplies
+`org.gnome.desktop.interface overlay-scrolling` (and `SettingChanged`); when the portal doesn't
+answer, the worker reads the same key through GSettings. A capture or headless run never asks: bars
+fade there.
+
 ## Files and safety
 
 - This app keeps its own folders: `mdow-blood` where the Rust app has `mdow` (config, cache, data), and
