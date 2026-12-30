@@ -219,6 +219,9 @@ impl Api {
 
     /// A picture's bytes, from a link that needs no token.
     pub fn picture(&self, url: &str) -> Option<Vec<u8>> {
+        // The tests' servers have no certificate.
+        #[cfg(test)]
+        let url = &url.replace("https://127.0.0.1:", "http://127.0.0.1:");
         let config = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(60)));
         let response = ureq::Agent::new_with_config(config.build()).get(url).call().ok()?;
         response.into_body().with_config().limit(MAX_BYTES).read_to_vec().ok()
