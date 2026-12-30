@@ -53,6 +53,7 @@ decisions that remain in 0.0.28:
   / `ui.edit_step`/`ui.edit_run`.
 - **Mac renderer files.** `mac/metal_mac.m` stays the fork's renderer with `MAX_IMAGES` set to
   `UI_MAX_IMAGES` and ABI stubs `ui_metal_atlas_overflows`/`ui_metal_dropped_glyphs` returning 0;
+  it also takes upstream's explicit CoreText kerning switch for `-kern` and `kern=0`.
   `mac/shaders_metallib.inc` and `mac/shaders.metal.inc` are the fork's (upstream changed only the
   generator comment and no shader source, so the fork's metallib with hash `e9b6ed...` was kept and
   not rebuilt). Upstream removed `build-shaders.sh` and `mac/build-metallib.sh` (moved into
@@ -735,7 +736,8 @@ the 0.0.26 run picks 1,918 tests where 0.0.25 picked 1,961 (see `perf/round26.md
   that they left (`ui_shell_menu_opens`), and the press that closes it on its own button isn't passed on.
 - `View.edit_cursor` also says whether words are selected in the field, for its Cut and Copy.
 - `UiMetalView` shows AppKit's tooltips for a rect the pointer is already in (`showTip:`), as WebKit does.
-- The next window gets the keyboard when the one that had it closes or hides (`pass_keyboard_on`).
+- The next eligible window gets the keyboard when the key window closes (upstream `detach_appkit`);
+  `pass_keyboard_on` still handles hiding a window.
 - `blood_ui_field_offsets` answers `View.bidi_levels` with ICU's levels, from `libicucore`. A run the app has sorted right
   to left (alignment 3) is drawn that way, signs mirrored and its last space at the left.
 - The accessibility tree is built from the first time something looks inside a window (`looked_inside`), as `set_heard`

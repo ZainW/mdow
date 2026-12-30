@@ -732,8 +732,8 @@ priv fn run_mac_shell_probe(
     defer std.r#test.TempDir.close_quiet(move td)
     let bin = compile_mac_shell_probe(td, name, probe, extra_flags, ["pkg/ui/mac/shell_mac.m"])?
     let out = std.sys.Process.run_status(std.sys.command(bin))?
-    assert out.stdout.contains(marker)
-    assert out.status is .Code(0)
+    std.test.assert_msg(out.status is .Code(0), "${name} exited ${out.status}: ${out.stderr}")
+    std.test.assert_msg(out.stdout.contains(marker), "${name} missing ${marker}: ${out.stdout}\n${out.stderr}")
 }
 
 test "macOS shell syncs NSWindow appearance and keeps standard windows opaque with lazy glass/frost views" {
@@ -3444,6 +3444,7 @@ static NSArray<NSWindow *> *g_ordered;
 static NSWindowListOptions g_last_opts;
 static BOOL spy_active(id s, SEL c) { (void)s; (void)c; return g_active; }
 static NSWindow *spy_key(id s, SEL c) { (void)s; (void)c; return g_key; }
+static NSArray<NSWindow *> *spy_ordered(id s, SEL c) { (void)s; (void)c; return g_ordered; }
 static void spy_enum(id s, SEL c, NSWindowListOptions o, void (^blk)(NSWindow *, BOOL *)) {
     (void)s; (void)c; g_last_opts = o; BOOL stop = NO;
     for (NSWindow *w in g_ordered) { blk(w, &stop); if (stop) break; }
@@ -3494,6 +3495,7 @@ int main(void) {
         [NSApplication sharedApplication];
         Class cls = [NSApplication class];
         SWZ(isActive, spy_active); SWZ(keyWindow, spy_key);
+        SWZ(orderedWindows, spy_ordered);
         SWZ(enumerateWindowsWithOptions:usingBlock:, spy_enum);
         g_close_menu_item = [[NSMenuItem alloc] initWithTitle:@"Close" action:nil
                                                 keyEquivalent:@"w"];
@@ -3544,7 +3546,7 @@ int main(void) {
             td, "close_key", probe, ["-Wshadow", "-Wno-nullability-completeness", "-I."], [],
         )?
         let out = std.sys.Process.run_status(std.sys.command(bin))?
-        assert out.stdout.contains("close_key_mac=1")
-        assert out.status is .Code(0)
+        std.test.assert_msg(out.status is .Code(0), "close_key exited ${out.status}: ${out.stderr}")
+        std.test.assert_msg(out.stdout.contains("close_key_mac=1"), out.stdout)
     }
 }
