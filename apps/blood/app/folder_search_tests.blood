@@ -181,21 +181,70 @@ test "folder_search_opens_no_match_of_a_query_it_has_replaced" {
         r.desk.shared.headless = false
         r.desk.windows[0].search_query.replace_text("thing")
         r.key(.Enter, ui.Mods {})
-        // Keep the debounce job pending until the click on the old results.
-        provide { PendingSearch } { r.frame(1.0 / 60.0) }
-        assert r.state().folder_search.running
+        // The search takes a while: until the click on the old results, and longer.
+        let held = std.sync.Channel.unbounded<Job>()
+        provide { HeldWork(held) } {
+            r.frame(1.0 / 60.0)
+            assert r.state().folder_search.running
+            // It would blink at every key.
+            assert r.presented("search-status/progress").is_none()
+            r.frame(1.0)
+            assert r.presented("search-status/progress").is_some()
+        }
         assert r.click("search-hit-$notes-0")
         assert r.state().here().path() == .Some(readme)
-        r.desk.windows[0].folder_search.rescan()
+        while held.try_recv() is .Ok(job) {
+            let out: Vec<Landed> = []
+            Work.run(move job, mut out)
+            for l in move out { r.desk.land(move l) }
+        }
+        held.release()
         r.finish_search()
+        r.frame(1.0 / 60.0)
+        assert r.presented("search-status/progress").is_none()
         assert r.click("search-field")
         r.side_press(.Enter)
         assert r.state().find is .Some(f) && f.query.text == "thing" && f.matches.len() == 2
     }
 }
 
-priv layer PendingSearch: Work {
-    fn run(move job: Job, mut out: Vec<Landed>) { assert job is .Search(_, .Pause(_)) }
+/// Workers that never get round to it.
+priv layer HeldWork(held: std.sync.Channel<Job>): Work {
+    fn run(move job: Job, mut _out: Vec<Landed>) { let _ = held.send(move job) }
+}
+
+test "a_hidden_folder_search_waits_until_its_shown" {
+    provide { std.sys.Host, ui.WindowHost, SidebarWork } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        sidebar_fixture(temp.path())?
+        let notes = temp.join("notes.md")?
+        let text = "One needle.\n"
+        std.sys.write_text(notes, text)?
+        let r = sidebar_rig([])?
+        defer r.close()
+        r.needles(temp.path())
+        for hide in [Cmd.Sidebar(.Outline), Cmd.ToggleSidebar] {
+            let before = if r.state().folder_search.results is .Some(found) { found.total } else { 0 }
+            r.side_msg(.Run(hide.clone()))
+            text.push("\nAnother needle.\n")
+            std.sys.write_text(notes, text)?
+            r.update { mut _, mut s, mut tx => let _ = s.handle_changes([notes.clone()], mut tx) }
+            for _ in 0..30 { r.frame(1.0 / 60.0) }
+            // Nobody would see it.
+            assert r.state().folder_search.results is .Some(found) && found.total == before
+            r.side_msg(.Run(.FindInFolder))
+            r.finish_search()
+            assert r.state().folder_search.results is .Some(found) && found.total == before + 1
+        }
+        // Nothing changed while it was hidden.
+        let revision = r.state().folder_search.revision
+        for cmd in [Cmd.ToggleSidebar, Cmd.FindInFolder] {
+            r.side_msg(.Run(cmd.clone()))
+            r.frame(1.0 / 60.0)
+        }
+        assert r.state().folder_search.revision == revision
+    }
 }
 
 test "find_next_after_a_folder_result_goes_to_the_one_after" {
@@ -282,6 +331,7 @@ test "the_spinner_is_at_the_far_end_of_the_status" {
         r.needles(temp.path())
         r.desk.windows[0].folder_search.running = true
         r.frame(1.0 / 60.0)
+        r.frame(1.0)
         let (line, spin) = (r.side_rect("search-status"), r.side_rect("search-status/progress"))
         assert (spin.x + spin.w - (line.x + line.w - 18.0)).abs() < 0.01
     }
