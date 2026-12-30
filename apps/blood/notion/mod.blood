@@ -169,9 +169,14 @@ priv enum Work {
     List(api.Way, Listing, Option<str>)
     Search(api.Way, str)
     Read(api.Way, str)
+    /// The parts Notion left out of a page's text.
+    Rest(api.Way, str, Fetched)
     Picture(str, str, str)
     Key(KeyOp)
 }
+
+/// A page as it came, and the parts Notion left out of its text.
+priv struct Fetched { entry: library.Entry, text: str, left_out: Vec<str> = [] }
 
 pub struct Job {
     priv epoch: u64
@@ -179,6 +184,9 @@ pub struct Job {
     priv workspace: str
     priv owner: str
 }
+
+/// Whether all it does is read a file, with no server or keychain to wait for.
+pub fn Job.reads_disk(j: Job) -> bool { j.work is .Load(_) }
 
 priv enum Answer {
     Loaded(Option<library.Library>)
@@ -192,7 +200,7 @@ priv enum Answer {
     Checked(Result<api.Identity, api.Error>)
     Listed(api.Way, Listing, Result<api.Found, api.Error>)
     Found(str, Result<api.Found, api.Error>)
-    Read(str, Result<(library.Entry, str), api.Error>)
+    Read(str, Result<Fetched, api.Error>)
     Picture(str, str, Option<Vec<u8>>)
 }
 
@@ -650,7 +658,7 @@ priv fn log_in(move path: str) -> Answer needs { api.Transport, ntn.Program } {
     }
 }
 
-priv fn download(way: api.Way, id: str) -> (library.Entry, str)
+priv fn download(way: api.Way, id: str) -> Fetched
     needs { api.Transport, ntn.Program } fails { api.Error } {
     let client = api.Api.new()
     let page = try client.page(way, id)
@@ -659,7 +667,7 @@ priv fn download(way: api.Way, id: str) -> (library.Entry, str)
         .Err(e) => fail e,
         .Ok(entry) => match move text {
             .Err(e) => fail e,
-            .Ok(markdown) => (entry, markdown),
+            .Ok((markdown, left_out)) => Fetched { entry, text: markdown, left_out },
         },
     }
 }
@@ -786,6 +794,12 @@ pub fn run(move job: Job, mut out: Vec<Landed>) needs { std.sys.Fs, api.Transpor
         },
         .Read(way, id) => {
             let got = ours(way, workspace, owner, try download(way, id))
+            .Read(id, got)
+        },
+        .Rest(way, id, page) => {
+            let Fetched { entry, text, left_out } = move page
+            let whole = Fetched { entry, text: client.complete(way, text, left_out) }
+            let got = ours(way, workspace, owner, .Ok(whole))
             .Read(id, got)
         },
         .Picture(id, name, url) => .Picture(id, name, client.picture(url)),
@@ -1026,15 +1040,28 @@ priv fn Notion.pictures(mut n: Notion, id: str, move page: Page) needs { std.sys
     n.st.pages.insert(id.clone(), page)
 }
 
-priv fn Notion.downloaded(mut n: Notion, id: str, move entry: library.Entry, text: str) needs { std.sys.Fs } {
+priv fn Notion.downloaded(mut n: Notion, id: str, move page: Fetched) needs { std.sys.Fs } {
+    if page.left_out.is_empty() {
+        if n.save(id, page) is .Some(missing) { n.pictures(id, Page { busy: true, missing }) }
+        return
+    }
+    // The text shows at once. But a saved copy may have those parts, so it stays until they're here.
+    if !data.paths.is_file(n.page_path(id)) && n.save(id, page).is_none() { return }
+    if n.st.way is .Some(way) { n.push(.Rest(way.clone(), id.clone(), move page)) }
+}
+
+/// Saves a page's text and says which of its pictures are missing, or notes that it couldn't.
+priv fn Notion.save(mut n: Notion, id: str, page: Fetched) -> Option<Vec<(str, str)>> needs { std.sys.Fs } {
+    let Fetched { entry, text, .. } = page.clone()
     let converted = markdown.convert(text, markdown.Context { page_url: page_url(id), title_of: n.library })
     let body = "# ${markdown.escape(entry.title)}\n\n${converted.text}"
     n.library.add([entry])
     match (try save_page(n.root, id, body, converted.images)) {
-        .Ok(missing) => n.pictures(id, Page { busy: true, missing }),
+        .Ok(missing) => .Some(missing),
         .Err(_) => {
             n.revision += 1
             n.finished(id, .Some(.Other("Mdow couldn’t save the page on this computer.")))
+            .None
         },
     }
 }
@@ -1135,7 +1162,7 @@ pub fn Notion.land(mut n: Notion, move landed: Landed) needs { std.sys.Fs } {
         .Listed(way, listing, result) => n.listed(move way, move listing, move result),
         .Found(query, result) => n.searched(move query, move result),
         .Read(id, .Err(e)) => n.finished(id, .Some(e)),
-        .Read(id, .Ok(pair)) => n.downloaded(id, move pair.0, pair.1),
+        .Read(id, .Ok(page)) => n.downloaded(id, move page),
         .Picture(id, name, bytes) => {
             let .Some(page) = n.st.pages.remove(id) else { return }
             if bytes is .Some(data) {

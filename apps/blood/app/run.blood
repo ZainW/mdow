@@ -349,7 +349,12 @@ fn Shared.suit(mut g: Shared, said: Option<desktop.Look>) -> bool {
 /// Gives `job` to the workers. What waits on a server, which may take as long as it likes to answer,
 /// goes to workers of its own, so it never holds up what's on disk.
 fn assign(move job: Job, jobs: std.sync.Channel<Errand>, far: std.sync.Channel<Errand>) {
-    if job is .Media(_, .Remote { .. }) | .Notion(_) { send(far, .Job(move job)) } else { send(jobs, .Job(move job)) }
+    let waits = match job {
+        .Media(_, j) => j is .Remote { .. }
+        .Notion(j) => !j.reads_disk()
+        _ => false
+    }
+    if waits { send(far, .Job(move job)) } else { send(jobs, .Job(move job)) }
 }
 
 /// Does one errand.
