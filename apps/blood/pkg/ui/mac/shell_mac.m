@@ -1586,8 +1586,11 @@ static void dispatch_edit_action(NSView *view, uint64_t handle, SEL action) {
 }
 - (void)rightMouseDown:(NSEvent *)e {
     [self pushNonPanelMouseDown:e button:UI_BUTTON_RIGHT];
-    ui_mac_right_press((__bridge void *)self, self.shellHandle, e);
     [super rightMouseDown:e];
+}
+- (void)rightMouseUp:(NSEvent *)e {
+    ui_mac_right_click((__bridge void *)self, self.shellHandle, e);
+    [super rightMouseUp:e];
 }
 - (void)otherMouseDown:(NSEvent *)e {
     if (e.buttonNumber == 2) [self pushNonPanelMouseDown:e button:UI_BUTTON_MIDDLE];
@@ -3957,29 +3960,26 @@ static HostEvent pointer_event_at(MacShell *s, uint32_t kind, uint32_t button, N
     };
 }
 
-void ui_shell_menu_opens(uint64_t host) {
-    BORROW_SHELL(s, host);
-    if (!s) return;
-    HostEvent away = { .kind = 5u, .a = -16, .b = -16, .t_ns = shell_now_ns(s) };
-    if (s->left_drag_owner == 1u) {
-        away.mods = UI_BUTTON_LEFT << UI_BUTTON_SHIFT;
-        inbox_push(s, away);
-    }
-    if (s->right_drag_owner == 1u) {
-        away.mods = UI_BUTTON_RIGHT << UI_BUTTON_SHIFT;
-        inbox_push(s, away);
-    }
+// Lets go of the buttons a menu has the release of, at `at`.
+static void release_buttons(MacShell *s, NSPoint at) {
+    if (s->left_drag_owner == 1u) inbox_push(s, pointer_event_at(s, 5u, UI_BUTTON_LEFT, at));
+    if (s->right_drag_owner == 1u) inbox_push(s, pointer_event_at(s, 5u, UI_BUTTON_RIGHT, at));
     s->left_drag_owner = s->right_drag_owner = 0u;
     s->left_press = nil;
-    away.kind = 3u;
-    away.mods = 0u;
-    inbox_push(s, away);
+}
+
+void ui_shell_menu_opens(uint64_t host) {
+    BORROW_SHELL(s, host);
+    if (!s || !s->metal_view) return;
+    release_buttons(s, NSMakePoint(-1.0, -1.0));
+    inbox_push(s, (HostEvent){ .kind = 3u, .a = -16, .b = -16, .t_ns = shell_now_ns(s) });
 }
 
 void ui_shell_menu_closed(uint64_t host) {
     BORROW_SHELL(s, host);
     if (!s || !s->window || !s->metal_view) return;
     NSPoint at = s->window.mouseLocationOutsideOfEventStream;
+    release_buttons(s, at);
     if (NSPointInRect([s->metal_view convertPoint:at fromView:nil], s->metal_view.bounds)) inbox_push(s, pointer_event_at(s, 3u, 0u, at));
 }
 

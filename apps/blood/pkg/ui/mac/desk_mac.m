@@ -274,12 +274,9 @@ static struct { __weak NSView *view; NSRect at; NSTimeInterval when; } g_closed;
 // The field under the pointer: none, one without the keyboard, with it, or with words selected too.
 static struct { uint64_t host, how; } g_field;
 
-// Opens the menu a frame or two from now. Under it the window only goes on with what's moving, so this is
-// for the app to draw first what the press did, and nothing as under the pointer.
-static void menu_next(uint64_t host) {
-    ui_shell_menu_opens(host);
-    ui_shell_menu_soon(0.03);
-}
+// A menu opens a frame or two after it's asked for: under it the window only goes on with what's moving,
+// so the app draws first what the press did.
+static const double MENU_WAITS = 0.03;
 
 bool ui_mac_menu_coming(void) { return g_popup.menu != nil; }
 
@@ -321,7 +318,8 @@ void blood_mac_popup(uint64_t host, uint64_t window, const uint8_t *items, uint6
         g_popup.window = window;
         g_popup.field = false;
         menu.minimumWidth = g_popup.from.size.width;
-        menu_next(host);
+        ui_shell_menu_opens(host);
+        ui_shell_menu_soon(MENU_WAITS);
     }
 }
 
@@ -330,7 +328,7 @@ void blood_mac_over_field(uint64_t host, uint64_t how) {
     g_field.how = how;
 }
 
-void ui_mac_right_press(void *view_, uint64_t host, NSEvent *e) {
+void ui_mac_right_click(void *view_, uint64_t host, NSEvent *e) {
     if (!g_started || g_field.host != host || g_field.how == 0u) return;
     NSView *view = (__bridge NSView *)view_;
     // One with the keyboard puts its caret there itself (`right_press` in `kit`).
@@ -341,7 +339,8 @@ void ui_mac_right_press(void *view_, uint64_t host, NSEvent *e) {
     g_popup.from = (NSRect){ [view convertPoint:e.locationInWindow fromView:nil], NSZeroSize };
     g_popup.host = host;
     g_popup.field = true;
-    menu_next(host);
+    // The pointer stays on the field, which says by then whether words are selected in it.
+    ui_shell_menu_soon(MENU_WAITS);
 }
 
 void ui_mac_open_menu(void) {
