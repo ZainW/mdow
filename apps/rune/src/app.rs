@@ -1380,11 +1380,13 @@ impl App {
                 self.reloads.push(r);
                 continue;
             }
+            // Loaded once for all the panes that show it.
+            let loaded = LoadedDoc::from_text(r.path.clone(), 0, stamp, &text);
             for id in stale {
                 self.hold_place(id, tx);
                 let version = self.id();
                 let reload = if let Some(p) = self.pane_mut(id) {
-                    let doc = LoadedDoc::from_text(r.path.clone(), version, stamp, &text);
+                    let doc = LoadedDoc { version, ..loaded.clone() };
                     // A Notion page, opened before it was saved here.
                     let arrived =
                         doc.error.is_none() && p.doc.as_ref().is_some_and(|d| d.error.is_some());

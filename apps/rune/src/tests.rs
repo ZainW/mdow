@@ -1818,6 +1818,26 @@ fn a_selection_across_paragraphs_lasts_as_long_as_it_did() {
 }
 
 #[test]
+fn a_reload_loads_a_document_once_for_every_tab_showing_it() {
+    let dir = fixture();
+    let (path, mut rt) = long_runtime(&dir, 100);
+    for _ in 0..2 {
+        rt.update(|s, tx| s.open_in_front(&path, true, tx));
+        rt.frame(0.02);
+    }
+    std::fs::write(&path, paragraphs(101)).unwrap();
+    rt.update(|s, tx| {
+        s.handle_changes(std::slice::from_ref(&path), tx);
+    });
+    rt.frame(0.12);
+    let docs: Vec<_> = rt.state.tabs.iter().map(|t| t.pane().doc.as_ref().unwrap()).collect();
+    assert_eq!(docs.len(), 3);
+    assert!(docs.iter().all(|d| d.doc.blocks.len() == 101));
+    assert!(docs.iter().all(|d| std::sync::Arc::ptr_eq(&d.doc, &docs[0].doc)));
+    assert_ne!(docs[0].version, docs[1].version);
+}
+
+#[test]
 fn a_write_in_the_same_tick_of_the_disks_clock_still_shows() {
     let dir = fixture();
     let (path, mut rt) = long_runtime(&dir, 1);
