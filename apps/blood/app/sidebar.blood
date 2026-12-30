@@ -44,10 +44,13 @@ pub fn sync(mut g: mdow.Shared, mut s: mdow.App, mut tx: mdow.Tx) -> bool needs 
     let paths = s.prefs.recents.view_of()
     let returned = s.focused && !s.sidebar.focused
     s.sidebar.focused = s.focused
-    let ask = returned || s.sidebar.revision != g.notion.revision() || !s.sidebar.current(paths)
-    if ask { if g.headless { g.recents.look(paths) } else { g.recents.ask(paths) } }
-    // Quick Open's results don't move by themselves: answers wait until it closes.
-    if ask || (s.sidebar.answers != g.recents.revision() && s.quick_open.is_none()) {
+    let listed = s.sidebar.current(paths)
+    // Quick Open's results don't move by themselves: what's new waits until it closes, unless a
+    // recent came or went, which moves them anyway.
+    let held = s.quick_open.is_some() && listed
+    let stale = !held && (!listed || s.sidebar.revision != g.notion.revision())
+    if returned || stale { if g.headless { g.recents.look(paths) } else { g.recents.ask(paths) } }
+    if stale || (!held && s.sidebar.answers != g.recents.revision()) {
         s.sidebar.recents.clear()
         for path in paths {
             let kind = g.recents.kind(path)

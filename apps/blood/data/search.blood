@@ -326,12 +326,16 @@ pub fn FolderSearch.poll(mut f: FolderSearch, folder: Option<str>, query: str, h
     true
 }
 
-/// In place of `poll` while the panel is hidden. A search under way ends as it would, and what
-/// changes is searched once the panel is shown.
+/// In place of `poll` while the panel is hidden. A search under way ends as it would. One that waits,
+/// and what changes, is searched once the panel is shown.
 pub fn FolderSearch.poll_hidden(mut f: FolderSearch, folder: Option<str>) {
     // Another folder's edits aren't heard of from here on, so coming back to it searches it again.
     if f.asked is .Some((asked, _)) && !(folder is .Some(now) && asked == now) { f.rescan() }
-    if f.asked.is_none() { f.cache = Cache {} }
+    if f.waiting.is_some() { f.rescan() }
+    if f.asked.is_none() {
+        f.cache = Cache {}
+        f.running = false
+    }
 }
 
 /// Shows the spinner of a search that takes a while. Whether it came or went, and when to ask again.
