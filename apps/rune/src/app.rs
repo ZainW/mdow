@@ -14,6 +14,7 @@ use rune::{TextEdit, Tx};
 use rune_kit::CopyButtonState;
 use rune_kit::headless::{ToastEffect, ToastEvent, ToastPage, ToastStack};
 use rune_kit::shell::TabDragState;
+use std::cell::OnceCell;
 use std::collections::HashSet;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -246,14 +247,35 @@ pub struct Tab {
     pub folder: Option<PathBuf>,
     /// What's in `folder`, shared by every tab on it.
     pub scan: Option<Arc<Scan>>,
-    pub files: FilesTree,
-    /// The scan is newer than `files`, which catches up as the tab comes forward.
-    files_behind: bool,
+    /// The Files tree of `scan`, made when it's first asked for (`files`): a new scan takes the
+    /// old one away.
+    files: OnceCell<FilesTree>,
+    /// The folders that were open in the one before.
+    open: Vec<String>,
     /// How much of the width the first pane of a split takes.
     pub split: f32,
 }
 
 impl Tab {
+    pub fn files(&self) -> &FilesTree {
+        self.files.get_or_init(|| {
+            FilesTree::new(self.scan.as_ref().map_or(&[], |s| s.tree.as_slice()), &self.open)
+        })
+    }
+
+    pub fn files_mut(&mut self) -> &mut FilesTree {
+        self.files();
+        self.files.get_mut().expect("made just now")
+    }
+
+    /// Folders open in the Files tree stay open.
+    fn set_scan(&mut self, scan: Arc<Scan>) {
+        if let Some(mut files) = self.files.take() {
+            self.open = files.open_folders();
+        }
+        self.scan = Some(scan);
+    }
+
     /// The index of the pane with the keyboard.
     fn focused(&self) -> usize {
         self.focus.min(self.panes.len() - 1)
@@ -910,14 +932,12 @@ impl App {
     pub fn sync_files(&mut self) -> bool {
         let front = self.front();
         let tab = &mut self.tabs[front];
+        tab.files();
         let doc = tab.panes[tab.focused()].path();
-        let Some(folder) = &tab.folder else { return false };
-        if std::mem::take(&mut tab.files_behind)
-            && let Some(scan) = &tab.scan
-        {
-            tab.files.rescan(&scan.tree);
-        }
-        tab.files.sync(folder, &self.files_filter.text, doc)
+        let (Some(folder), Some(files)) = (&tab.folder, tab.files.get_mut()) else {
+            return false;
+        };
+        files.sync(folder, &self.files_filter.text, doc)
     }
 
     fn request_assets(&mut self) {
@@ -1211,8 +1231,7 @@ impl App {
         self.rescans.retain(|r| r.folder != folder);
         let scan = Arc::new(scan);
         for tab in self.tabs.iter_mut().filter(|t| t.folder.as_deref() == Some(folder)) {
-            tab.scan = Some(scan.clone());
-            tab.files_behind = true;
+            tab.set_scan(scan.clone());
         }
         self.sync_files();
         self.folder_search.rescan();
@@ -1228,15 +1247,14 @@ impl App {
             Some(t) => (t.folder.clone(), t.scan.clone()),
             None => (None, None),
         };
-        let files = scan.as_ref().map(|s| FilesTree::new(&s.tree)).unwrap_or_default();
         self.tabs.push(Tab {
             id,
             panes: vec![Pane::new(pane)],
             focus: 0,
             folder,
             scan,
-            files,
-            files_behind: false,
+            files: OnceCell::new(),
+            open: Vec::new(),
             split: 0.5,
         });
         self.active = self.tabs.len() - 1;
@@ -1318,7 +1336,7 @@ impl App {
         let first = first_document(&scan.tree, &folder);
         let tab = self.tab_mut();
         tab.folder = Some(folder.clone());
-        tab.files = FilesTree::default();
+        (tab.files, tab.open) = Default::default();
         self.share_scan(&folder, scan);
         self.prefs = prefs::update(|p| {
             p.note_recent(&folder);
