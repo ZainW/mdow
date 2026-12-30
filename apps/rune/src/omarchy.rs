@@ -8,11 +8,14 @@
 
 use crate::theme::{Palette, contrast};
 use rune::Color;
+use rune_fs_watch::{RecursiveMode, WatchEvent, Watcher};
 use rune_kit::{legible_on_all, over};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc;
+use std::time::Duration;
 
 static CURRENT: Mutex<Option<Palette>> = Mutex::new(None);
 static REVISION: AtomicU64 = AtomicU64::new(0);
@@ -39,10 +42,9 @@ fn theme_dir() -> Option<PathBuf> {
     }
 }
 
-fn load() -> Option<Palette> {
-    let dir = theme_dir()?;
+fn load(dir: &Path, rounding: impl FnOnce() -> f32) -> Option<Palette> {
     let colors = std::fs::read_to_string(dir.join("colors.toml")).ok()?;
-    Some(build(&colors, dir.join("light.mode").exists(), hyprland_rounding()))
+    Some(build(&colors, dir.join("light.mode").exists(), rounding()))
 }
 
 pub fn start() {
@@ -53,35 +55,65 @@ pub fn start() {
     {
         return;
     }
-    *CURRENT.lock().unwrap() = load();
-    if palette().is_none() || pinned {
+    let loaded = theme_dir().and_then(|dir| load(&dir, hyprland_rounding));
+    *CURRENT.lock().unwrap() = loaded;
+    let (Some(shown), Some(dir), false) = (loaded, state_dir(), pinned) else { return };
+    std::thread::spawn(move || {
+        follow(&dir, Some(shown), hyprland_rounding, |next| {
+            *CURRENT.lock().unwrap() = next;
+            REVISION.fetch_add(1, Ordering::Relaxed);
+            crate::windows::wake_all();
+        })
+    });
+}
+
+/// Watches Omarchy's `dir` and calls `show` with each palette that differs from the one `shown`.
+fn follow(
+    dir: &Path,
+    mut shown: Option<Palette>,
+    rounding: impl Fn() -> f32,
+    show: impl Fn(Option<Palette>),
+) {
+    let (tx, rx) = mpsc::channel();
+    let Ok(mut watcher) = Watcher::new(move |event| {
+        let _ = tx.send(event.is_ok_and(|e| moved_in(&e)));
+    }) else {
+        return;
+    };
+    // The theme directory is swapped as a whole, so watch its parent.
+    if watcher.watch(dir, RecursiveMode::NonRecursive).is_err() {
         return;
     }
-    let Some(dir) = state_dir() else { return };
-    std::thread::spawn(move || {
-        let (tx, rx) = std::sync::mpsc::channel();
-        let Ok(mut watcher) = rune_fs_watch::Watcher::new(move |_| {
-            let _ = tx.send(());
-        }) else {
-            return;
-        };
-        // The theme directory is swapped as a whole, so watch its parent.
-        if watcher.watch(&dir, rune_fs_watch::RecursiveMode::NonRecursive).is_err() {
-            return;
+    let theme = dir.join("theme");
+    let change = |shown: &mut Option<Palette>, next: Option<Palette>| {
+        if *shown != next {
+            *shown = next;
+            show(next);
         }
-        while rx.recv().is_ok() {
+    };
+    while let Ok(mut whole) = rx.recv() {
+        loop {
+            // The new colours show at once, with the corners as they are.
+            if whole
+                && let Some(was) = shown
+                && let Some(next) = load(&theme, || was.radius)
+            {
+                change(&mut shown, Some(next));
+            }
             // Wait for the swap (and Hyprland's reload) to finish.
-            while rx.recv_timeout(std::time::Duration::from_millis(350)).is_ok() {}
-            let next = load();
-            let mut current = CURRENT.lock().unwrap();
-            if *current != next {
-                *current = next;
-                drop(current);
-                REVISION.fetch_add(1, Ordering::Relaxed);
-                crate::windows::wake_all();
+            match rx.recv_timeout(Duration::from_millis(350)) {
+                Ok(moved) => whole = moved,
+                Err(_) => break,
             }
         }
-    });
+        change(&mut shown, load(&theme, &rounding));
+    }
+}
+
+/// Whether a theme was moved into place, which Omarchy does once its files are all written. One
+/// written where it is may be half there.
+fn moved_in(event: &WatchEvent) -> bool {
+    event.kind.is_rename() && event.paths.last().is_some_and(|path| path.ends_with("theme"))
 }
 
 /// Hyprland's `decoration:rounding`, which Omarchy's own surfaces mirror.
@@ -298,6 +330,124 @@ mod tests {
                 assert!(ratio >= 4.5, "a segment's label is {ratio:.2} in {name}");
             }
         }
+    }
+
+    /// What `follow` did: the page's colour and corners it showed, or its question to Hyprland.
+    #[cfg(target_os = "linux")]
+    #[derive(Debug, PartialEq)]
+    enum Step {
+        Shown(Option<(String, f32)>),
+        AskedHyprland,
+    }
+
+    /// Omarchy's folder with a theme in it, followed.
+    #[cfg(target_os = "linux")]
+    struct Desktop {
+        dir: crate::tests::TempDir,
+        steps: mpsc::Receiver<Step>,
+        /// What Hyprland answers.
+        corners: std::sync::Arc<Mutex<f32>>,
+    }
+
+    #[cfg(target_os = "linux")]
+    impl Desktop {
+        fn new(name: &str) -> Desktop {
+            let dir = crate::tests::TempDir::new(name);
+            let corners = std::sync::Arc::new(Mutex::new(4.0));
+            let (tx, steps) = mpsc::channel();
+            let desktop = Desktop { dir, steps, corners: corners.clone() };
+            desktop.write("theme", "#101010");
+            let path = desktop.dir.to_path_buf();
+            std::thread::spawn(move || {
+                let shown = load(&path.join("theme"), || 4.0);
+                let asked = tx.clone();
+                let rounding = move || {
+                    let _ = asked.send(Step::AskedHyprland);
+                    *corners.lock().unwrap()
+                };
+                follow(&path, shown, rounding, |next| {
+                    let look = next.map(|p| (p.paper.hex()[..7].to_lowercase(), p.radius));
+                    let _ = tx.send(Step::Shown(look));
+                });
+            });
+            // It's watching once a change is answered.
+            while desktop.steps.recv_timeout(Duration::from_secs(1)).is_err() {
+                std::fs::write(desktop.dir.join("theme.name"), "").unwrap();
+            }
+            desktop
+        }
+
+        fn write(&self, folder: &str, background: &str) {
+            let folder = self.dir.join(folder);
+            std::fs::create_dir_all(&folder).unwrap();
+            let colors = format!("mode = \"dark\"\nbackground = \"{background}\"\n");
+            std::fs::write(folder.join("colors.toml"), colors).unwrap();
+        }
+
+        /// As `omarchy-theme-set` does it: the old theme goes and the next takes its name.
+        fn swap(&self, background: &str) {
+            self.write("next-theme", background);
+            std::fs::remove_dir_all(self.dir.join("theme")).unwrap();
+            std::fs::rename(self.dir.join("next-theme"), self.dir.join("theme")).unwrap();
+            std::fs::write(self.dir.join("theme.name"), background).unwrap();
+        }
+
+        /// Everything done about the changes so far: up to its next question to Hyprland, which
+        /// one more change brings.
+        fn done(&self) -> Vec<Step> {
+            let mut all = Vec::new();
+            for last in [false, true] {
+                loop {
+                    let step = self.steps.recv_timeout(Duration::from_secs(20)).unwrap();
+                    let asked = step == Step::AskedHyprland;
+                    if !(asked && last) {
+                        all.push(step);
+                    }
+                    if asked {
+                        break;
+                    }
+                }
+                if !last {
+                    std::fs::write(self.dir.join("theme.name"), "again").unwrap();
+                }
+            }
+            all
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn shown(background: &str, corners: f32) -> Step {
+        Step::Shown(Some((background.to_string(), corners)))
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_theme_moved_in_whole_shows_before_hyprland_is_asked() {
+        let desktop = Desktop::new("theme-swap");
+        desktop.swap("#202020");
+        assert_eq!(desktop.done(), [shown("#202020", 4.0), Step::AskedHyprland]);
+        desktop.swap("#202020");
+        assert_eq!(desktop.done(), [Step::AskedHyprland], "nothing differs");
+        *desktop.corners.lock().unwrap() = 9.0;
+        desktop.swap("#303030");
+        let corners_last = [shown("#303030", 4.0), Step::AskedHyprland, shown("#303030", 9.0)];
+        assert_eq!(desktop.done(), corners_last);
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_theme_written_in_place_shows_once_its_whole() {
+        let desktop = Desktop::new("theme-half");
+        let theme = desktop.dir.join("theme");
+        std::fs::remove_dir_all(&theme).unwrap();
+        std::fs::create_dir(&theme).unwrap();
+        std::fs::write(theme.join("colors.toml"), "background = \"#fff").unwrap();
+        std::fs::write(desktop.dir.join("theme.name"), "half").unwrap();
+        // Long enough for the half to be read, if it were.
+        std::thread::sleep(Duration::from_millis(100));
+        desktop.write("theme", "#404040");
+        std::fs::write(desktop.dir.join("theme.name"), "whole").unwrap();
+        assert_eq!(desktop.done(), [Step::AskedHyprland, shown("#404040", 4.0)]);
     }
 
     #[test]
