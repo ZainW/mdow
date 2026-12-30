@@ -395,6 +395,8 @@ pub(crate) struct Rescan {
     due: f64,
     since: f64,
     pub running: Option<Receiver<Option<Scan>>>,
+    /// The changes the one running looks at, and whether some were missed.
+    asked: Arc<(HashSet<PathBuf>, bool)>,
 }
 
 #[cfg(test)]
@@ -1030,13 +1032,11 @@ impl App {
                 .map(|rel| folder.join(rel))
                 .collect();
             if !paths.is_empty() {
-                let scanning =
-                    self.rescans.iter().any(|r| r.folder == folder && r.running.is_some());
-                let swapped = paths.iter().any(|p| scan.may_be_swapped(folder, p, scanning));
-                found.push((folder.to_path_buf(), paths, swapped));
+                let lost = paths.iter().any(|p| scan.lost_folder(p));
+                found.push((folder.to_path_buf(), paths, lost));
             }
         }
-        for (folder, paths, swapped) in found {
+        for (folder, paths, lost) in found {
             // An edit leaves the listing as it was, but not what search finds.
             let tab = self.tab();
             if tab.folder.as_ref() == Some(&folder)
@@ -1047,7 +1047,7 @@ impl App {
             }
             let r = self.rescan(folder, tx);
             r.changed.extend(paths);
-            r.missed |= swapped;
+            r.missed |= lost;
         }
         if !self.prefs.reload_on_change {
             return;
@@ -1084,6 +1084,7 @@ impl App {
                 due: now,
                 since: now,
                 running: None,
+                asked: Default::default(),
             });
             self.rescans.len() - 1
         });
@@ -1104,21 +1105,27 @@ impl App {
                 continue;
             };
             if let Some(found) = &r.running {
-                match found.try_recv() {
+                let before = self.tabs[ti].scan.as_deref();
+                let found = match found.try_recv() {
                     Err(TryRecvError::Empty) => {
                         self.rescans.push(r);
                         continue;
                     }
-                    Ok(Some(scan)) => {
-                        self.take_scan(ti, scan);
-                        changed = true;
-                    }
-                    Ok(None) => {}
-                    // It had no thread, or came to grief on it: scanned here.
+                    Ok(found) => found,
+                    // It had no thread, or came to grief on it: done here.
                     Err(TryRecvError::Disconnected) => {
-                        self.rescan_tab(ti);
-                        changed = true;
+                        before.and_then(|scan| files::scan_changed(&r.folder, scan, &r.asked))
                     }
+                };
+                if let Some(scan) = found {
+                    // One new to this scan may have been swapped for another since it was read.
+                    // Only a new one, or a folder that keeps changing would never be done.
+                    let new = |p: &PathBuf| {
+                        scan.lists_folder(p) && !before.is_some_and(|b| b.lists_folder(p))
+                    };
+                    r.missed |= r.changed.iter().any(new);
+                    self.take_scan(ti, scan);
+                    changed = true;
                 }
                 r.running = None;
                 if r.changed.is_empty() && !r.missed {
@@ -1133,10 +1140,11 @@ impl App {
             } else if let Some(scan) = self.tabs[ti].scan.clone() {
                 let (send, found) = channel();
                 let (folder, waker) = (r.folder.clone(), self.waker.clone());
-                let (changed, missed) = (std::mem::take(&mut r.changed), r.missed);
+                r.asked = Arc::new((std::mem::take(&mut r.changed), r.missed));
+                let asked = r.asked.clone();
                 let look = move || {
                     let _ = catch_unwind(AssertUnwindSafe(|| {
-                        send.send(files::scan_changed(&folder, &scan, &changed, missed))
+                        send.send(files::scan_changed(&folder, &scan, &asked))
                     }));
                     drop(send);
                     if let Some(waker) = waker {

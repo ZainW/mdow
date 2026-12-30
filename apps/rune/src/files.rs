@@ -138,14 +138,14 @@ impl Scan {
         now != self.listed.get(path).copied()
     }
 
-    /// Whether `path`, which changed, may be a folder that another takes the place of before a
-    /// thread looks at it: the thread would find a folder where one is listed. One that's gone may
-    /// be, and with a scan under way, one that only that scan has seen.
-    pub fn may_be_swapped(&self, root: &Path, path: &Path, scanning: bool) -> bool {
-        match self.listed.get(path) {
-            Some(dir) => *dir && !path.is_dir(),
-            None => scanning && !is_document(path) && !skipped(root, path),
-        }
+    /// Whether `path` is a listed folder that's gone. Another may take its place before a thread
+    /// looks, which would find a folder where one is listed.
+    pub fn lost_folder(&self, path: &Path) -> bool {
+        self.lists_folder(path) && !path.is_dir()
+    }
+
+    pub fn lists_folder(&self, path: &Path) -> bool {
+        self.listed.get(path) == Some(&true)
     }
 
     pub fn lists_document(&self, path: &Path) -> bool {
@@ -225,10 +225,9 @@ pub fn scan_folder(root: &Path) -> Scan {
 pub fn scan_changed(
     folder: &Path,
     scan: &Scan,
-    changed: &HashSet<PathBuf>,
-    missed: bool,
+    (changed, missed): &(HashSet<PathBuf>, bool),
 ) -> Option<Scan> {
-    let scans = missed || changed.iter().any(|p| scan.changed_by(folder, p));
+    let scans = *missed || changed.iter().any(|p| scan.changed_by(folder, p));
     scans.then(|| scan_folder(folder))
 }
 
