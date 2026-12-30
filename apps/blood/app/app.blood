@@ -576,6 +576,7 @@ pub fn App.poll(mut s: App, mut g: Shared, now: f64, mut tx: Tx) -> bool needs {
     let changes = s.watcher.changes()
     if !changes.is_empty() && s.handle_changes(changes, mut tx) { changed = true }
     if s.sync_notion(mut g, mut tx) { changed = true }
+    if s.watcher.missed() { s.look_again(mut tx); changed = true }
     if !s.reloads.is_empty() && s.reload_changed(mut g, mut tx) { changed = true }
     if std.mem.replace(mut s.watch_dirty, false) { s.update_watches() }
     if s.copied_code is .Some((_, until)) {
@@ -700,6 +701,15 @@ priv fn App.sync_notion(mut s: App, mut g: Shared, mut tx: Tx) -> bool needs { s
     s.media.retry { path => g.notion.arrived(path) }
     s.assets_dirty = true
     true
+}
+
+/// After changes the watcher missed: scans the folders again, whether or not anything in them looks
+/// changed, and has the open documents checked. One that's as it was isn't loaded again.
+priv fn App.look_again(mut s: App, mut tx: Tx) needs { std.sys.Fs } {
+    for ti in 0..s.tabs.len() { if s.tabs[ti].folder.is_some() { s.rescan_tab(ti) } }
+    let open: Vec<str> = []
+    for t in s.tabs { for p in t.panes { if p.path() is .Some(path) { open.push(path.to_owned()) } } }
+    let _ = s.handle_changes(open, mut tx)
 }
 
 /// Brings what follows the tabs and their documents up to date with them. Checking each frame
