@@ -677,6 +677,20 @@ fn a_change_scans_each_folder_once_however_many_tabs_show_it() {
     rt.update(|s, tx| s.run(Cmd::Reload, tx));
     assert_eq!(lists(&rt, &deep), [true, true, false, false]);
     assert_eq!(scans() - before, 1);
+
+    // One waiting in both folders is in that, and in the look after changes the watcher missed.
+    for (name, reload) in [("reload.md", true), ("missed.md", false)] {
+        let before = scans();
+        add(&mut rt, &dir.join("guide").join(name));
+        if reload {
+            rt.update(|s, tx| s.run(Cmd::Reload, tx));
+        } else {
+            rt.state.watcher.missed = true;
+        }
+        settle(&mut rt);
+        settle(&mut rt);
+        assert_eq!(scans() - before, 2, "each folder once: {name}");
+    }
 }
 
 #[test]
@@ -715,7 +729,7 @@ fn files_that_come_together_are_scanned_together() {
 #[test]
 fn a_tab_coming_forward_shows_what_changed_behind_it() {
     let dir = fixture();
-    let id = |p: &str| crate::files::tree_id(&dir.join(p));
+    let id = |p: &str| crate::files::tree_id(&crate::files::normalize(&dir.join(p)));
     let mut rt = runtime(Vec::new());
     rt.update(|s, _| s.set_folder(&dir));
     rt.frame(1.0 / 60.0);
@@ -857,6 +871,29 @@ fn a_folder_opened_again_is_the_same_in_every_tab() {
     });
     rt.frame(1.0 / 60.0);
     assert!(rt.state.tabs.iter().all(|t| t.scan.as_ref().unwrap().lists_document(&new)));
+}
+
+#[test]
+fn a_folder_opened_again_is_searched_again() {
+    let dir = fixture();
+    let mut rt = runtime(Vec::new());
+    rt.update(|s, tx| {
+        s.set_folder(&dir);
+        s.run(Cmd::FindInFolder, tx);
+        s.folder_search.query.replace_text("needle");
+    });
+    finish_search(&mut rt);
+    assert_eq!(rt.state.folder_search.results.as_ref().unwrap().total, 0);
+    // Still waiting to be scanned as the folder is opened.
+    let new = dir.join("new.md");
+    std::fs::write(&new, "A needle.\n").unwrap();
+    change(&mut rt, &new);
+    rt.update(|s, tx| {
+        s.set_folder(&dir);
+        s.run(Cmd::FindInFolder, tx);
+    });
+    finish_search(&mut rt);
+    assert_eq!(rt.state.folder_search.results.as_ref().unwrap().total, 1);
 }
 
 #[test]
