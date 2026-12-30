@@ -58,13 +58,20 @@ pub enum Ask {
     Popup
     /// The tooltip of what the pointer is on, or none.
     Tip(str)
-    /// The pointer came to a field with the keyboard or without, or left one: a right press opens a
-    /// field's own menu.
+    /// The pointer came to a field or left one, or what's selected in the field changed: a right press
+    /// opens a field's own menu.
     OverField(OverField)
 }
 
 @derive(Copy, Eq, Show)
-pub enum OverField { Not, Resting, Typing }
+pub enum OverField {
+    Not
+    /// Without the keyboard.
+    Resting
+    Typing
+    /// With words selected.
+    Selecting
+}
 
 /// What the Mac tells.
 @derive(Eq, Show)
@@ -318,7 +325,7 @@ fn perform(mut g: mdow.Shared, mut s: mdow.App, mut w: ui.Scene<mdow.Event>, hos
                 Host.popup(host, s.key, popup_rows(p.menu.items, ""), from.x, from.y, from.w, from.h, if p.menu.covers { 1 } else { 0 })
             }
             .Tip(text) => Host.tip(host, text)
-            .OverField(how) => Host.over_field(host, match how { .Not => 0, .Resting => 1, .Typing => 2 })
+            .OverField(how) => Host.over_field(host, match how { .Not => 0, .Resting => 1, .Typing => 2, .Selecting => 3 })
         }
     }
 }

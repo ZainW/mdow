@@ -94,7 +94,7 @@ priv fn edit_line<Msg>(mut v: ui.View<Msg>, p: Pal, key: str, f: Field, e: TextE
         v.row("f", ui.Box { w: .Fill, h: .Fixed(f.height), pad: ui.Insets { left: pad.left, right: if has_clear { 0.0 } else { pad.right } }, gap: 6.0, align: .Center }) { mut v =>
             let lh = f.ty.line_height()
             let y = (f.height - lh) / 2.0
-            v.edit_cursor(ui.Rect.new(lead + caret_x - scroll, y, 1.5, std.f32.round(lh)))
+            v.edit_cursor(ui.Rect.new(lead + caret_x - scroll, y, 1.5, std.f32.round(lh)), !sel.is_empty())
             v.name(f.label)
             if !e.secret { v.describe(0u8, e.text) }
             tell_field(mut v, f.placeholder, e, (if e.secret { ui.SECRET } else { 0u16 }) | (if f.invalid { ui.INVALID } else { 0u16 }))
@@ -137,6 +137,7 @@ priv fn edit_line<Msg>(mut v: ui.View<Msg>, p: Pal, key: str, f: Field, e: TextE
                 .Focus => .Some(EditKind.Focus { on: true })
                 .Blur => .Some(EditKind.Focus { on: false })
                 .Down { button: .Left, clicks } if !composing => .Some(EditKind.Press { at: hit, clicks, extend: ev.mods.shift })
+                .Down { button: .Right, .. } if !composing => right_press(sel, hit)
                 .Move if e.pressed && !composing => .Some(EditKind.Drag { at: hit })
                 .Up { button: .Left } | .Cancel => .Some(EditKind.Release)
                 .Key { key: k, .. } if !composing => line_key(e, k, ev.mods, laid)
@@ -154,6 +155,12 @@ priv fn edit_line<Msg>(mut v: ui.View<Msg>, p: Pal, key: str, f: Field, e: TextE
             v.spacer("end", .Fixed(pad.right), .Fixed(1.0))
         }
     }
+}
+
+/// A right press on a Mac's field, which opens its Cut, Copy and Paste: it takes the caret there, but
+/// keeps a selection it lands in or at the end of. Elsewhere a field has no menu, and does nothing.
+fn right_press(sel: Range, at: u64, mac: bool = std.os.macos()) -> Option<EditKind> {
+    if !mac || (!sel.is_empty() && at >= sel.from && at <= sel.to) { .None } else { .Some(EditKind.Select { anchor: at, caret: at }) }
 }
 
 /// A field's words with its selection and caret, all measured from where the words start.

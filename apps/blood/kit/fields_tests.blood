@@ -124,3 +124,12 @@ test "a field is as square as its theme" {
         assert at is .Some(i) && w.slab.v.decl.style_of(i).radius == radius
     }
 }
+
+test "a right press on a Mac's field keeps a selection it lands in, and moves the caret elsewhere" {
+    let sel = kit.Range { from: 2, to: 6 }
+    for at in [2u64, 4, 6] { assert kit.right_press(sel, at, true) is .None }
+    assert kit.right_press(sel, 1, true) is .Some(.Select { anchor: 1, caret: 1 })
+    assert kit.right_press(sel, 7, true) is .Some(.Select { anchor: 7, caret: 7 })
+    assert kit.right_press(kit.Range { from: 3, to: 3 }, 3, true) is .Some(.Select { anchor: 3, caret: 3 })
+    assert kit.right_press(sel, 7, false) is .None
+}

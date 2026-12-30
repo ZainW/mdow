@@ -3957,23 +3957,30 @@ static HostEvent pointer_event_at(MacShell *s, uint32_t kind, uint32_t button, N
     };
 }
 
+void ui_shell_menu_opens(uint64_t host) {
+    BORROW_SHELL(s, host);
+    if (!s) return;
+    HostEvent away = { .kind = 5u, .a = -16, .b = -16, .t_ns = shell_now_ns(s) };
+    if (s->left_drag_owner == 1u) {
+        away.mods = UI_BUTTON_LEFT << UI_BUTTON_SHIFT;
+        inbox_push(s, away);
+    }
+    if (s->right_drag_owner == 1u) {
+        away.mods = UI_BUTTON_RIGHT << UI_BUTTON_SHIFT;
+        inbox_push(s, away);
+    }
+    s->left_drag_owner = s->right_drag_owner = 0u;
+    s->left_press = nil;
+    away.kind = 3u;
+    away.mods = 0u;
+    inbox_push(s, away);
+}
+
 void ui_shell_menu_closed(uint64_t host) {
     BORROW_SHELL(s, host);
     if (!s || !s->window || !s->metal_view) return;
     NSPoint at = s->window.mouseLocationOutsideOfEventStream;
-    NSUInteger held = [NSEvent pressedMouseButtons];
-    if (s->left_drag_owner == 1u && !(held & 1u)) {
-        s->left_drag_owner = 0u;
-        s->left_press = nil;
-        inbox_push(s, pointer_event_at(s, 5u, UI_BUTTON_LEFT, at));
-    }
-    if (s->right_drag_owner == 1u && !(held & 2u)) {
-        s->right_drag_owner = 0u;
-        inbox_push(s, pointer_event_at(s, 5u, UI_BUTTON_RIGHT, at));
-    }
-    HostEvent now = pointer_event_at(s, 3u, 0u, at);
-    if (!NSPointInRect([s->metal_view convertPoint:at fromView:nil], s->metal_view.bounds)) now.a = now.b = -16;
-    inbox_push(s, now);
+    if (NSPointInRect([s->metal_view convertPoint:at fromView:nil], s->metal_view.bounds)) inbox_push(s, pointer_event_at(s, 3u, 0u, at));
 }
 
 void ui_shell_click(uint64_t host, NSEvent *at) {

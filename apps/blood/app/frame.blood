@@ -141,13 +141,13 @@ pub fn blink<M>(mut s: mdow.App, mut w: ui.Scene<M>, still: bool, now: f64) -> O
     next
 }
 
-/// Whether the pointer is on a field, and one that's typed in.
+/// The field the pointer is on.
 fn over_field(w: ui.Scene<mdow.Event>) -> mdow.mac.OverField {
     let at = w.hovered()
     let d = w.slab.v.decl
     let .Some(i) = d.id.find_index({ id => id == at }) else { return .Not }
-    if !d.marks.any({ m => m.node.to_u64() == i && m.edit_rect.is_some() }) { return .Not }
-    if w.focused() == at { .Typing } else { .Resting }
+    let .Some(m) = d.marks.find_index({ m => m.node.to_u64() == i && m.edit_rect.is_some() }) else { return .Not }
+    if w.focused() != at { .Resting } else if d.marks[m].edit_selects { .Selecting } else { .Typing }
 }
 
 /// The cursor the pointer has where it is in the window `s`, drawn as `w`.

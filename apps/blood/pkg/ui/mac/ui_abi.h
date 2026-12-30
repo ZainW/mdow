@@ -97,7 +97,9 @@ void ui_shell_own_menus(NSMenu *bar, NSMenu *edit);
 // Has ui_mac_open_menu called from the wait for the next event, where the windows go on drawing.
 void ui_shell_menu_soon(double seconds);
 void ui_mac_open_menu(void);
-// Lets go of the buttons whose release a menu kept, and puts the pointer where it is now.
+// A menu has the pointer from here on: the view hears that the buttons were let go and the pointer left,
+// and after it where the pointer is.
+void ui_shell_menu_opens(uint64_t host);
 void ui_shell_menu_closed(uint64_t host);
 // A press on a field as the left button would make it.
 void ui_shell_click(uint64_t host, NSEvent *at);

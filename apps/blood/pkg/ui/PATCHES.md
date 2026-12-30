@@ -670,8 +670,9 @@ the 0.0.26 run picks 1,918 tests where 0.0.25 picked 1,961 (see `perf/round26.md
   toolkit's place (`ui_shell_own_menus`), keys go to the menus inside Edit too, and AppKit doesn't save windows.
 - A press isn't passed on to AppKit (`mouseDown:`): the title bar lies under the view, and moved the window by any press.
 - Between two events the wait for the next one can open a pop-up menu (`ui_shell_menu_soon`), and the windows go on
-  drawing under it. The release of the button that opened it goes to the menu, so the app is told of one after
-  (`ui_shell_menu_closed`), and the press that closes it on its own button isn't passed on.
+  drawing under it. The menu takes the pointer and the release of the button that opened it, so the app is told
+  that they left (`ui_shell_menu_opens`), and the press that closes it on its own button isn't passed on.
+- `View.edit_cursor` also says whether words are selected in the field, for its Cut and Copy.
 - `UiMetalView` shows AppKit's tooltips for a rect the pointer is already in (`showTip:`), as WebKit does.
 - The next window gets the keyboard when the one that had it closes or hides (`pass_keyboard_on`).
 - `blood_ui_field_offsets` answers `View.bidi_levels` with ICU's levels, from `libicucore`. A run the app has sorted right
