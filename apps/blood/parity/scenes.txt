@@ -67,6 +67,7 @@ folder|notes|
 find|README.md|--script find
 find-next|README.md|--script find-next
 find-none|README.md|--script find-none
+find-selected|README.md|--script find-selected
 zoom-in|README.md|--script zoom-in
 zoom-out|README.md|--script zoom-out
 sidebar-wide|README.md|--script sidebar-wide

@@ -274,6 +274,15 @@ static struct { __weak NSView *view; NSRect at; NSTimeInterval when; } g_closed;
 // The field under the pointer: none, one without the keyboard, with it, or with words selected too.
 static struct { uint64_t host, how; } g_field;
 
+// Opens the menu a frame or two from now. Under it the window only goes on with what's moving, so this is
+// for the app to draw first what the press did, and nothing as under the pointer.
+static void menu_next(uint64_t host) {
+    ui_shell_menu_opens(host);
+    ui_shell_menu_soon(0.03);
+}
+
+bool ui_mac_menu_coming(void) { return g_popup.menu != nil; }
+
 static void set_symbol(NSMenuItem *item, NSString *name) {
     if (name.length == 0) return;
     item.image = [NSImage imageWithSystemSymbolName:name accessibilityDescription:nil];
@@ -312,7 +321,7 @@ void blood_mac_popup(uint64_t host, uint64_t window, const uint8_t *items, uint6
         g_popup.window = window;
         g_popup.field = false;
         menu.minimumWidth = g_popup.from.size.width;
-        ui_shell_menu_soon(0.0);
+        menu_next(host);
     }
 }
 
@@ -332,8 +341,7 @@ void ui_mac_right_press(void *view_, uint64_t host, NSEvent *e) {
     g_popup.from = (NSRect){ [view convertPoint:e.locationInWindow fromView:nil], NSZeroSize };
     g_popup.host = host;
     g_popup.field = true;
-    // The field shows its caret before the menu is up, and says whether words are selected.
-    ui_shell_menu_soon(0.03);
+    menu_next(host);
 }
 
 void ui_mac_open_menu(void) {
@@ -358,7 +366,6 @@ void ui_mac_open_menu(void) {
                 item.enabled = some || [what isEqualToString:@"Paste"];
             }
         }
-        ui_shell_menu_opens(host);
         g_closed.view = nil;
         NSPoint at = NSMakePoint(from.origin.x, over ? NSMinY(from) : NSMaxY(from));
         BOOL chose = [menu popUpMenuPositioningItem:over atLocation:at inView:view];

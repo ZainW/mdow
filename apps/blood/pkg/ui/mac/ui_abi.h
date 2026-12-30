@@ -94,9 +94,11 @@ double ui_shell_scale_of(void *view);
 #ifdef __OBJC__
 @class NSMenu, NSEvent, NSURL, NSString;
 void ui_shell_own_menus(NSMenu *bar, NSMenu *edit);
-// Has ui_mac_open_menu called from the wait for the next event, where the windows go on drawing.
+// Has ui_mac_open_menu called from the wait for the next event, where what moves in the windows goes on.
 void ui_shell_menu_soon(double seconds);
 void ui_mac_open_menu(void);
+// Whether one is about to open: the pointer is the menu's already.
+bool ui_mac_menu_coming(void);
 // A menu has the pointer from here on: the view hears that the buttons were let go and the pointer left,
 // and after it where the pointer is.
 void ui_shell_menu_opens(uint64_t host);

@@ -3637,7 +3637,7 @@ static uint64_t blood_ui_poll_impl(
                             bool sibling_drag = is_btn_drag && *owner_ptr == 2u;
                             if (!hit_checked && overlay_active) hit_v = shell_hit_view(dst, e.locationInWindow);
                             bool over_overlay = overlay_active && hit_v == dst->overlay_metal_view;
-                            if (dst->metal_view && !sibling_drag) {
+                            if (dst->metal_view && !sibling_drag && !ui_mac_menu_coming()) {
                                 dst->pointer_on_sibling = false;
                                 NSPoint pt = [dst->metal_view convertPoint:e.locationInWindow fromView:nil];
                                 inbox_push(dst, (HostEvent){

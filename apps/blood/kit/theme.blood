@@ -152,8 +152,8 @@ pub fn Pal.scrim(p: kit.Pal) -> ui.Color {
     if p.dark { for_blend(shade(0.25), p.chrome) } else { on(p.text, 0.3, p.chrome) }
 }
 
-/// The fill behind selected text: the accent at a fifth (rune-kit's `Kit::selection`).
-pub fn Pal.selection(p: kit.Pal) -> ui.Color { on(p.accent, 0.2, p.paper) }
+/// The fill behind selected text: the accent at 30% (rune-kit's `Kit::selection`).
+pub fn Pal.selection(p: kit.Pal) -> ui.Color { on(p.accent, 0.3, p.paper) }
 
 /// The focus ring: the accent at 55%.
 pub fn Pal.focus(p: kit.Pal) -> ui.Color { on(p.accent, 0.55, p.paper) }
