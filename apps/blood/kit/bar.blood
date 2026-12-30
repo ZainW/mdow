@@ -87,7 +87,7 @@ pub struct BarTick {
     pub wake: Option<u64> = .None
 }
 
-/// A bar's pointer, press or wheel event, sent by `kit.scrolled` or `kit.rows` to the app.
+/// A bar's pointer or press event, sent by `kit.scrolled` or `kit.rows` to the app.
 pub enum BarAct {
     /// The scroll view's node, on the first frame.
     Area(ui.Id)
@@ -96,7 +96,6 @@ pub enum BarAct {
     Press { y: f32, jump: bool, now: u64 }
     Drag { y: f32, now: u64 }
     Release { now: u64 }
-    Wheel { dy: f32, now: u64 }
 }
 
 pub fn Bar.wide(b: Bar) -> bool { b.on_thumb || b.held || b.paging != 0.0 }
@@ -230,22 +229,6 @@ pub fn Bar.release(mut b: Bar, now: u64) -> bool {
         else { b.until = 0u64 }
     }
     was
-}
-
-/// A wheel by `dy` points over the bar. The new offset when it moves.
-pub fn Bar.wheel(mut b: Bar, dy: f32, now: u64, always: bool) -> Option<f32> {
-    let max = std.num.max<f32>(b.total - b.view, 0.0)
-    if max <= 0.5 || dy == 0.0 { return .None }
-    let to = std.num.clamp<f32>(b.offset + dy, 0.0, max)
-    if std.f32.abs(to - b.offset) < 0.001 { return .None }
-    b.offset = to
-    b.want = .Some(to)
-    b.paging = 0.0
-    b.shown = true
-    b.until = now + BAR_HOLD
-    b.gate = 2u8
-    b.ready_at = 0u64
-    .Some(to)
 }
 
 /// Shows or puts away the bar at `now`, whether the system says bars always show and whether anything overflows.
@@ -400,7 +383,8 @@ pub fn scrolled<Msg>(mut v: ui.View<Msg>, key: str, b: ui.Box, bar: kit.Bar, loo
     v.scroll(key, ui.Box { w: .Fill, h: .Fill }, body)
     bar_overlay(mut v, bar, look, bar.offset, bar.total, bar.view, send)
     v.end(move g)
-    v.on_input { move e =>
+    // Not the wheel: the area scrolls by itself, and the bar follows it.
+    v.on_input_masked(ui.InputMask.of(.Down).with(.Move).with(.Up).with(.Cancel).with(.Leave)) { move e =>
         match e.kind {
             .Down { button: .Left, .. } => {
                 if bar_hittable(bar, e.time_ns, look.always) && bar_on_track(e.x, e.y, e.rect.w, e.rect.h, bar.offset, bar.total) {
@@ -423,16 +407,6 @@ pub fn scrolled<Msg>(mut v: ui.View<Msg>, key: str, b: ui.Box, bar: kit.Bar, loo
             }
             .Leave => {
                 if bar.over || bar.on_thumb { ui.Reply.Send(send(.Leave { now: e.time_ns })) } else { ui.Reply.Pass }
-            }
-            .Wheel { dx: _, dy, precise: _ } => {
-                let max = std.num.max<f32>(bar.total - bar.view, 0.0)
-                if dy != 0.0 && max > 0.5 {
-                    let to = std.num.clamp<f32>(bar.offset + dy, 0.0, max)
-                    if std.f32.abs(to - bar.offset) >= 0.001 {
-                        return ui.Reply.Send(send(.Wheel { dy, now: e.time_ns }))
-                    }
-                }
-                ui.Reply.Pass
             }
             _ => ui.Reply.Pass
         }

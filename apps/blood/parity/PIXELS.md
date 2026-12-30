@@ -13,7 +13,7 @@ for k in 1 1.25 1.5 2; do                                  # pixels to a point
 done
 ```
 
-The scenes are in `scenes.txt`: 265 pictures, light and dark. `off` is the share of a picture's pixels that differ by more
+The scenes are in `scenes.txt`: 267 pictures, light and dark. `off` is the share of a picture's pixels that differ by more
 than 8 of 255 in any colour (`--threshold`). `--out` has each picture and `summary.json`.
 
 ## Results

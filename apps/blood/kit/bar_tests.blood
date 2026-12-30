@@ -26,7 +26,6 @@ fn act(mut a: App, move e: kit.BarAct) {
         .Press { y, jump, now } => if a.bar.press(y, jump, now, a.always) is .Some(to) { a.to = .Some(to) }
         .Drag { y, now } => if a.bar.drag(y, now) is .Some(to) { a.to = .Some(to) }
         .Release { now } => { let _ = a.bar.release(now) }
-        .Wheel { dy, now } => if a.bar.wheel(dy, now, a.always) is .Some(to) { a.to = .Some(to) }
     }
 }
 

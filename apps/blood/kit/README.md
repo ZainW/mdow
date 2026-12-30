@@ -238,7 +238,7 @@ commit the font and `icons.blood`.
 | `.clip_rounded()`, `.clip_y()` | `ui.Style { clip_children: true }` |
 | `.absolute(x, y)`, `.pin(..)` | a `v.stack`, with the pinned child in a `Fill` box padded to its place; or `v.paint_rect` / `v.paint_text` for marks |
 | `.scroll(ScrollSpec)` | `v.scroll(key, ui.Box {..}) { .. }`; a document's rows use `kit.rows` ("A long page"), other long lists `ui.VList` and `v.list`, and a plain scroll area with the same bar as a list uses `kit.scrolled` |
-| a scroll bar's class and state | `kit.Bar`, `kit.BarLook`, `kit.BarAct` and `kit.bar_thumb`/`kit.bar_reach`/`kit.bar_on_track`: `kit.rows` and `kit.scrolled` share the same fade, hold, hit strip, drag, track paging and wheel-over-bar behaviour; the app keeps one `kit.Bar` per plain area and applies its acts with `kit.Bar.point`/`press`/`drag`/`release`/`wheel` |
+| a scroll bar's class and state | `kit.Bar`, `kit.BarLook`, `kit.BarAct` and `kit.bar_thumb`/`kit.bar_reach`/`kit.bar_on_track`: `kit.rows` and `kit.scrolled` share the same fade, hold, hit strip, drag, and track paging; the app keeps one `kit.Bar` per plain area and applies its acts with `kit.Bar.point`/`press`/`drag`/`release` |
 | `.hidden()` | don't declare it |
 | `.on_press(f)` | `v.on_click(msg)` after the node, or a kit control with a `msg` |
 | `.on_secondary_press`, `.on_middle_press`, `.on_double_press` | `v.on_input(\|e\| match e.kind { .Down { button: .Right, clicks } => .Send(msg), _ => .Pass })` |
@@ -317,8 +317,8 @@ Each of these is something a person would notice.
 - **Scroll bars.** `View.scroll` itself draws no scroll bar; wrap a plain area in `kit.scrolled`
   (or use `kit.rows`) for Rune's overlay thumb: 14 pt strip, 6/10 pt thumb, 2 pt inset and edge,
   24 pt minimum, 750 ms hold, .14/.28 fade, .12 widen, a hover-revealed hit strip after 140 ms,
-  drag, 90 % track paging after 300 ms then every 60 ms, jump-to-click (Option inverts) and a
-  wheel over the strip. `kit.BarLook.always` keeps it shown and `.jumps` turns a track press into
+  drag, 90 % track paging after 300 ms then every 60 ms, and jump-to-click (Option inverts).
+  The area scrolls by itself, and the bar follows it. `kit.BarLook.always` keeps it shown and `.jumps` turns a track press into
   a jump. `Scene.scroll_of` still gives the current offset.
 - **Keyboard and screen readers.** Programmatic field focus uses `Cmds.focus`; changing `focused`
   alone does not request host focus. `kit.say` and `kit.press` name a control; `v.part(.Tab)`,

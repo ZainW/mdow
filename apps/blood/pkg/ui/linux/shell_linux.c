@@ -13,7 +13,7 @@
 
 // GIO retains callbacks on its backend threads. Keep the library mapped.
 uint64_t blood_ui_interface_setting(const uint8_t *key, size_t n, uint8_t *out, size_t cap) {
-    bool boolean = n == 18 && !memcmp(key, "overlay-scrolling", 18);
+    bool boolean = n == 17 && !memcmp(key, "overlay-scrolling", 17);
     const char *name = n == 12 && !memcmp(key, "color-scheme", 12) ? "color-scheme" :
                        n == 9 && !memcmp(key, "gtk-theme", 9) ? "gtk-theme" :
                        boolean ? "overlay-scrolling" : NULL;

@@ -113,7 +113,6 @@ pub fn bar_act(mut b: kit.Bar, move act: kit.BarAct, key: str, g: mdow.Shared, m
         .Press { y, jump, now } => if b.press(y, jump, now, g.scroll_bars_always) is .Some(to) { tx.push(.ScrollTo(key.clone(), to)) }
         .Drag { y, now } => if b.drag(y, now) is .Some(to) { tx.push(.ScrollTo(key.clone(), to)) }
         .Release { now } => { let _ = b.release(now) }
-        .Wheel { dy, now } => if b.wheel(dy, now, g.scroll_bars_always) is .Some(to) { tx.push(.ScrollTo(key.clone(), to)) }
     }
 }
 

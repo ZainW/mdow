@@ -377,8 +377,8 @@ fn bar<Msg>(mut v: ui.View<Msg>, l: kit.Rows, look: kit.RowsLook, send: |move ki
                 .Release { now } => send(.Rows(.BarRelease { now }))
                 .Point { near, on_thumb, now } => send(.Rows(.BarOver { over: near, on_thumb, now }))
                 .Leave { now } => send(.Rows(.BarOver { over: false, on_thumb: false, now }))
-                // A rows bar has no plain scroll area or wheel of its own.
-                .Area(_) | .Wheel { .. } => send(.Rows(.BarRelease { now: 0u64 }))
+                // A rows bar has no plain scroll area of its own.
+                .Area(_) => send(.Rows(.BarRelease { now: 0u64 }))
             }
         })
 }
