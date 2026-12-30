@@ -643,7 +643,7 @@ test "the documents are gone through once for their own pictures, and again when
 }
 
 test "a drawing with no more pixels to give isn't made again when it's opened large" {
-    provide { std.sys.Host, ui.WindowHost } {
+    provide { std.sys.Host, tls.Disabled, ui.WindowHost } {
         let dir = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move dir)
         let sh = ui.Window.open(100.0, 100.0, "", .Light, ui.SurfaceMode.Headless { scale: .Scale1x })

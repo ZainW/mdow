@@ -610,6 +610,7 @@ fn run(move g: Shared, move perf: mdow.perf.Perf, opt: Options, fonts: Fonts, mo
         fetchers.push(fork { worker(far, replies, host); let _ = done.send(true) })
         fetchers.push(fork { worker(far, replies, host); let _ = done.send(true) })
         fetchers.push(fork { worker(far, replies, host); let _ = done.send(true) })
+        assert fetchers.len() == media.REMOTE_THREADS
         let service = fork { attend(orders, replies, pages, host) }
         let outside = fork { follow(over, bells, !themed, replies, host) }
         let at_door = fork { if gate is .Some(g) { stand(g, replies, host) } }

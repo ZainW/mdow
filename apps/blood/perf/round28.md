@@ -200,19 +200,33 @@ Commits on this branch (the three vendored merges first, then the app and test f
   image was inspected and shows the normal README scene (sidebar, heading, Install section with
   "Blood 0.0.28" in the body, no layout/rendering errors).
 
-## Unverified work
+## Compared with 0.0.26 and with Rust
 
-- Mac code was not compiled or run here (Linux host): `pkg/ui/mac/metal_mac.m`,
-  `pkg/ui/mac/shell_mac.m`, `pkg/ui/mac/smoke_mac.m`, `pkg/ui/mac/ui_abi.h`,
-  `pkg/ui/mac_shell_tests.blood`, `pkg/ui/mac_smoke_tests.blood`, `pkg/ui/mac_alert_tests.blood`
-  (the Blood tests compile on Linux but their Mac branches are skipped by OS check), and the
-  iOS/Windows source checks in `field/offsets_tests.blood`.
-- No metallib rebuild: upstream changed no shader source (`mac/shaders.metal.inc` is untouched);
-  the fork's metallib and `shaders_metallib.inc` are kept. `mac/build-metallib.sh --check` would
-  need a Mac to run.
-- Windows host changes (including its `UI_WHEEL_NOTCH` bit) were not compiled or run; Mdow targets
-  Linux and Mac.
-- No parity, motion, or benchmark runs were made in this round (left to the parent per the brief).
+Everything here was run after the round, `main` being `4aa27a7c` on 0.0.26.
+
+- **Pictures, Linux** (`tools/parity.py --all`, light and dark, at 1, 1.25, 1.5 and 2): 249 of 253 are the same bytes as
+  main's at each. The other four are `quick-open*`, which shows the folder the app was built in. Against Rust the
+  means and the worst are main's: 0.028, 0.029, 0.022 and 0.015% off, no picture over 0.08%. The 14 `*-bars` pictures
+  have no reference in those folders and weren't compared.
+- **Pictures, Mac** (GitHub's, at 2): 261 of 267 are the same pixels as the last 0.0.26 run's. The other six are the
+  companion's, and none has a pixel more than 8 of 255 away.
+- **Motion** (`tools/motion.py --all`, Linux): main's figures but for `ask-still`'s fade (0.001 to 0.002) and `answer`,
+  which now rests in the same frame as Rust's.
+- **Speed** (`tools/bench.py`, Linux, 15 rounds by turns, medians): the window shows in 11.4 ms (main 11.7, Rust 20.3),
+  `long.md` opens in 13.1 (15.5, 45.4), all the actions take 591 million instructions (613, 843), and scrolling it 345 a
+  second (358, 414). Memory is within 1 MB of main's. A hover read 35 ms of processor time a second against main's 27,
+  with no more instructions (58.7 and 59.1 million).
+- **The web:** pictures over HTTPS load, and an expired certificate, a self-signed one and one for another host are
+  refused, as in Rust.
+- **The Mac's tests** found two faults in the merge, both mended in `46e030b1`: the renderer took no notice of
+  `kern=0`, which Mdow doesn't use, and the keyboard was passed on twice when a window closed. Upstream's way of
+  doing it stays, and `pass_keyboard_on` is for a window that hides.
+
+## Not checked
+
+- `shaders_metallib.inc` wasn't built again: upstream changed no shader source.
+- Windows, which Mdow in Blood doesn't run on.
+- The Mac's motion and speed.
 
 ## User-visible differences
 
@@ -222,8 +236,5 @@ Commits on this branch (the three vendored merges first, then the app and test f
   changes do not touch Mdow's own widgets/fields/word logic.
 - Network TLS: the app root now provides `tls.Unaudited` (pure-Blood TLS 1.3, the toolchain's
   non-FFI layer) because `http.ClientFetch` now requires `tls.Tls`; 0.0.26's http path also used
-  pure-Blood TLS under `http.tls.Live`. No live remote HTTPS call was exercised in this
-  environment.
+  pure-Blood TLS. Notion's requests go through `curl`, so only web pictures use it.
 - `README.md` now says Blood 0.0.28 in its Install text (visible in the README snap).
-- Mac behaviour is unverified here; `mac_shell_tests` and `mac_smoke_tests` take upstream's new
-  tests with the fork's no-notch wheel packing, and the fork's renderer tests remain.
