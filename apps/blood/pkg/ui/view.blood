@@ -3543,6 +3543,10 @@ pub fn View.spring_from<Msg>(mut v: ui.View<Msg>, name: str, from: f32, target: 
     v.springs.at(scope_id(v).child(name), target, token, v.now_ns, .Some(from))
 }
 
+/// Whether the window was asked for less motion (`Scene.prefer`), so what moves for its own sake should stand still.
+@budget(max_heap_allocs: 0)
+pub fn View.still<Msg>(v: ui.View<Msg>) -> bool { !(v.springs.pref is .Full) }
+
 /// Interpolate the fixed width and/or height of the target node (open container, just-closed
 /// container, or leaf) before placement. Fill and Hug remain constraints. Use the style's
 /// transition, or REFLOW by default.
