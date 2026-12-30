@@ -67,6 +67,7 @@ priv fn NotionWindow.open(dir: str, connect: bool) -> NotionWindow
         g.notion.connect("fixture")
     }
     let s = App.new(mut g, mdow.windows.MAIN, [])
+    s.window_scale = 1.0
     let w = NotionWindow { g, s }
     w.work()
     if connect { assert w.g.notion.status() == .On && w.g.notion.account().listed }

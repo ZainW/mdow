@@ -7,7 +7,7 @@ priv layer SilentWeb(open: std.sync.Channel<bool>): Work {
         match move job {
             .Media(id, j) => {
                 if j is .Remote { .. } { let _ = try open.recv() }
-                let key = match move j { .File { key, .. } => key, .Remote { key, .. } => key, .Math { key, .. } => key }
+                let key = match move j { .File { key, .. } => key, .Remote { key, .. } => key, .Fetched { key, .. } => key, .Math { key, .. } => key }
                 out.push(.Media(id, .Failed(key, "")))
             }
             .Notion(j) => {
@@ -39,8 +39,8 @@ test "pictures whose servers never answer leave the workers for what's on disk f
             for _ in 0..4 { working.push(fork { worker(jobs, replies, 0) }) }
             for _ in 0..media.REMOTE_THREADS { working.push(fork { worker(far, replies, 0) }) }
             // More of them than there are workers of both kinds.
-            for i in 0..50 { assign(.Media(1, .Remote { key: "web$i", url: "http://silent/$i.png" }), jobs, far) }
-            assign(.Media(1, .File { key: "disk", path: "/a.png" }), jobs, far)
+            for i in 0..50 { assign(.Media(1, .Remote { key: "web$i", url: "http://silent/$i.png", fit: 100.0 }), jobs, far) }
+            assign(.Media(1, .File { key: "disk", path: "/a.png", fit: 100.0 }), jobs, far)
             // The pages kept on this computer are listed in a file.
             let n = notion.Notion.new(false)
             let _ = n.follow(true)
