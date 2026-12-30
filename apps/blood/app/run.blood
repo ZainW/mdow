@@ -386,6 +386,8 @@ priv fn hear(mut d: Desk, replies: std.sync.Channel<Reply>) -> bool needs { std.
 /// How long after a worker's last answer the memory its work took goes back to the system. A picture
 /// or a page of formulas takes far more to make than to keep, and isn't let go of until it's shown.
 priv const QUIET_NS: u64 = 400_000_000
+/// How long the desktop's portal has to say how scroll bars are.
+priv const PORTAL_NS: u64 = 1_000_000_000
 
 priv fn no_fonts() -> u8 needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("Couldn’t load Mdow’s fonts.")
@@ -410,6 +412,9 @@ priv fn drive(mut d: Desk, mut r: ui.app.Runner<u64, Event>, jobs: std.sync.Chan
               replies: std.sync.Channel<Reply>, looks: std.sync.Channel<Option<desktop.Look>>
               spoken: std.sync.Channel<mdow.speak.Order>, gongs: std.sync.Channel<std.sys.Waker>, mut script: Script, signals: std.sys.SignalWatcher, speaking: bool) -> Option<u8>
     needs { std.sys.Signals, ui.WindowHost, mdow.mac.Host, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Net, std.sys.Unix, std.sys.Poll, Wake } {
+    // Its own settings are slow to load, so they're asked once the portal has had time to answer.
+    let bars_at: u64 = 0
+    let bars_asked = false
     loop {
         r.sample_clock()
         let now = r.now_ns()
@@ -458,6 +463,11 @@ priv fn drive(mut d: Desk, mut r: ui.app.Runner<u64, Event>, jobs: std.sync.Chan
         }
         perform(mut d, mut r, jobs)
         if d.trim_at is .Some(at) { d.wake = .Some(std.num.min(d.wake ?? at, at)) }
+        if std.os.target() is .Linux && !bars_asked {
+            if bars_at == 0 { bars_at = now + PORTAL_NS }
+            if now < bars_at { d.wake = .Some(std.num.min(d.wake ?? bars_at, bars_at)) }
+            else { bars_asked = true; if !d.shared.bars_known { send(jobs, .AskBars) } }
+        }
         if script.next < script.steps.len() { d.wake = .Some(std.num.min(d.wake ?? script.at, script.at)) }
         if d.quitting { return .Some(left(d)) }
         if !turn(mut r, mut d, looks) {
@@ -555,7 +565,6 @@ fn run(move g: Shared, move perf: mdow.perf.Perf, opt: Options, fonts: Fonts, mo
         let service = fork { attend(orders, replies, pages, host) }
         let outside = fork { follow(over, bells, !themed, replies, host) }
         let at_door = fork { if gate is .Some(g) { stand(g, replies, host) } }
-        if std.os.target() is .Linux { send(jobs, .AskBars) }
         let script = Script { steps: move steps }
         let speaker: Vec<std.tasks.Task<(), std.tasks.NoError>> = []
         let status: Option<u8> = .None

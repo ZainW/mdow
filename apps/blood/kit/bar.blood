@@ -299,7 +299,6 @@ pub fn Bar.page_tick(mut b: Bar, now: u64) -> BarTick {
 pub fn Bar.follow<M>(mut b: Bar, w: ui.Scene<M>, always: bool) -> bool {
     if b.area.is_none() { return false }
     let .Some(range) = w.scroll_range_for(b.area.bits) else { return false }
-    let .Some(at) = w.rect_of(b.area) else { return false }
     let shows_before = bar_thumb(b.offset, b.total, b.view).1 > 0.0
     let old_total = b.total
     let old_view = b.view
