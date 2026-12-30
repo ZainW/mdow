@@ -421,7 +421,7 @@ priv struct Script { steps: Vec<mdow.actions.Step>, next: u64 = 0, at: u64 = 1_0
 priv fn drive(mut d: Desk, mut r: ui.app.Runner<u64, Event>, jobs: std.sync.Channel<Errand>, far: std.sync.Channel<Errand>
               orders: std.sync.Channel<companion.service.Order>
               replies: std.sync.Channel<Reply>, looks: std.sync.Channel<Option<desktop.Look>>
-              spoken: std.sync.Channel<mdow.speak.Order>, gongs: std.sync.Channel<std.sys.Waker>, mut script: Script, signals: std.sys.SignalWatcher, speaking: bool) -> Option<u8>
+              saves: std.sync.Channel<data.prefs.Save>, spoken: std.sync.Channel<mdow.speak.Order>, gongs: std.sync.Channel<std.sys.Waker>, mut script: Script, signals: std.sys.SignalWatcher, speaking: bool) -> Option<u8>
     needs { std.sys.Signals, ui.WindowHost, mdow.mac.Host, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Net, std.sys.Unix, std.sys.Poll, Wake } {
     // Its own settings are slow to load, so they're asked once the portal has had time to answer.
     let bars_at: u64 = 0
@@ -473,6 +473,7 @@ priv fn drive(mut d: Desk, mut r: ui.app.Runner<u64, Event>, jobs: std.sync.Chan
             }
         }
         perform(mut d, mut r, jobs)
+        if d.shared.prefs.unsaved() is .Some(s) { let _ = saves.send(move s) }
         if d.trim_at is .Some(at) { d.wake = .Some(std.num.min(d.wake ?? at, at)) }
         if std.os.target() is .Linux && !bars_asked {
             if bars_at == 0 { bars_at = now + PORTAL_NS }
@@ -507,6 +508,8 @@ fn run(move g: Shared, move perf: mdow.perf.Perf, opt: Options, fonts: Fonts, mo
     needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Unix
             std.sys.Signals, ui.WindowHost, Work, data.platform.Desktop, Wake, mdow.mac.Host, std.tasks.Tasks, std.os.Libc, dbus.Dial } fails { std.sys.IoError } {
     let d = Desk { shared: move g, perf }
+    // The disk may keep a save waiting, so a thread of its own does it.
+    d.shared.prefs.save_later()
     d.shared.fonts = fonts.dir.clone()
     d.icons = fonts.icons.clone()
     if std.sys.Signals.poll_fd(signals) is .Some(fd) { d.signals = .Some(fd.raw_fd()) }
@@ -560,6 +563,7 @@ fn run(move g: Shared, move perf: mdow.perf.Perf, opt: Options, fonts: Fonts, mo
     let replies = std.sync.Channel.unbounded<Reply>()
     let orders = std.sync.Channel.unbounded<companion.service.Order>()
     let done = std.sync.Channel.unbounded<bool>()
+    let saves = std.sync.Channel.unbounded<data.prefs.Save>()
     let pages = d.shared.notion.root().to_owned()
     let gate: Option<mdow.launch.Gate> = if door is .Some(d) { .Some(d.gate) } else { .None }
     let steps = mdow.actions.steps(std.sys.Env.var("MDOW_ACTIONS") ?? "")
@@ -570,11 +574,12 @@ fn run(move g: Shared, move perf: mdow.perf.Perf, opt: Options, fonts: Fonts, mo
     // A theme named on the command line stays, whatever the desktop says.
     let themed = d.themed
     if themed { d.told = true }
-    let code = scope(max_concurrency = 20) {
+    let code = scope(max_concurrency = 21) {
         let a = fork { worker(jobs, replies, host); let _ = done.send(true) }
         let b = fork { worker(jobs, replies, host); let _ = done.send(true) }
         let c = fork { worker(jobs, replies, host); let _ = done.send(true) }
         let e = fork { worker(jobs, replies, host); let _ = done.send(true) }
+        let saver = fork { data.prefs.keep(saves) }
         let fetchers: Vec<std.tasks.Task<(), std.tasks.NoError>> = []
         for _ in 0..media.REMOTE_THREADS { fetchers.push(fork { worker(far, replies, host); let _ = done.send(true) }) }
         let service = fork { attend(orders, replies, pages, host) }
@@ -584,7 +589,7 @@ fn run(move g: Shared, move perf: mdow.perf.Perf, opt: Options, fonts: Fonts, mo
         let speaker: Vec<std.tasks.Task<(), std.tasks.NoError>> = []
         let status: Option<u8> = .None
         while status.is_none() {
-            status = drive(mut d, mut r, jobs, far, orders, replies, looks, spoken, gongs, mut script, signals, !speaker.is_empty())
+            status = drive(mut d, mut r, jobs, far, orders, replies, looks, saves, spoken, gongs, mut script, signals, !speaker.is_empty())
             if status.is_none() {
                 speaker.push(fork { converse(spoken, gongs, replies, host) })
                 d.speech.post(spoken, gongs)
@@ -595,6 +600,9 @@ fn run(move g: Shared, move perf: mdow.perf.Perf, opt: Options, fonts: Fonts, mo
         jobs.close()
         far.close()
         orders.close()
+        if d.shared.prefs.unsaved() is .Some(s) { let _ = saves.send(move s) }
+        saves.close()
+        saver.join_ok()
         // Everything is saved, so the next launch may take the name: no need to wait for the agents.
         if door is .Some(o) { o.ring() }
         desktop.leave(over, bells)
@@ -606,6 +614,7 @@ fn run(move g: Shared, move perf: mdow.perf.Perf, opt: Options, fonts: Fonts, mo
         let _ = hear(mut d, replies)
         d.quitting = true
         d.greet()
+        if d.shared.prefs.unsaved() is .Some(s) { s.write() }
         if move door is .Some(o) { o.close() }
         // The agents end first. A worker still waiting on the network is left behind, as Rune's
         // `fast_exit` leaves it: whatever it would bring, there's no loop to save it.
@@ -627,6 +636,7 @@ fn run(move g: Shared, move perf: mdow.perf.Perf, opt: Options, fonts: Fonts, mo
     orders.release()
     replies.release()
     done.release()
+    saves.release()
     code
 }
 
