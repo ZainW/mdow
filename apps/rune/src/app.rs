@@ -286,7 +286,7 @@ pub struct QuickOpen {
     pub notion_only: bool,
     /// Notion's titles as they were when the query last changed, so no result moves by itself.
     pub titles: Arc<notion::library::Library>,
-    /// What was known of the recents then, for the same reason.
+    /// What the results go by, so that a key finds the list that was drawn.
     pub recents: Arc<recents::Known>,
     /// The query changed, and Notion hasn't been asked for it yet.
     asking: bool,
@@ -303,7 +303,7 @@ impl QuickOpen {
         notion::list();
         let titles = notion::titles();
         if !notion_only {
-            recents::look(&prefs::get().recents);
+            recents::look(&prefs::get().recents, recents::ALL);
         }
         let recents = recents::known();
         QuickOpen { query, selected: 0, notion_only, titles, recents, asking: false, ask_at: None }
@@ -442,6 +442,8 @@ pub struct App {
     /// The recents shown in the page or the sidebar when the disk was last asked about them, and
     /// whether this window was in front.
     looked: Option<(bool, Vec<PathBuf>)>,
+    /// How many of them those show.
+    looked_for: usize,
     recents_revision: u64,
     saved_session: Vec<PathBuf>,
 }
@@ -513,6 +515,7 @@ impl App {
             actions_done: 0,
             menu_recents: Vec::new(),
             looked: None,
+            looked_for: 0,
             recents_revision: 0,
             saved_session: Vec::new(),
         };
@@ -654,7 +657,7 @@ impl App {
             self.refresh_find();
             changed = true;
         }
-        changed |= self.sync_recents();
+        changed |= self.sync_recents(tx);
         if self.prefs.font_size() != self.assets_font {
             self.assets_font = self.prefs.font_size();
             self.assets_dirty = true;
@@ -734,20 +737,26 @@ impl App {
 
     /// Asks what the recents are now as they come into view or change, and as the window comes
     /// forward: files are deleted in other apps.
-    fn sync_recents(&mut self) -> bool {
+    fn sync_recents(&mut self, tx: &mut Tx) -> bool {
         let listed = self.sidebar_shown() && self.prefs.sidebar_mode == SidebarMode::Recents;
         let shown = listed || self.tab().panes.iter().any(|p| p.doc.is_none());
         let looked = self.looked.as_ref().map(|(front, paths)| (*front, &paths[..]));
         let now =
             (shown && self.panel.is_none()).then_some((self.focused, &self.prefs.recents[..]));
-        if looked != now {
+        let enough = if listed { recents::ALL } else { crate::welcome::CARDS };
+        if looked != now || self.looked_for != enough {
             self.looked = now.map(|(front, paths)| (front, paths.to_vec()));
+            self.looked_for = enough;
             if let Some((_, paths)) = &self.looked {
-                recents::look(paths);
+                recents::look(paths, enough);
             }
         }
         let revision = recents::revision();
-        std::mem::replace(&mut self.recents_revision, revision) != revision
+        let news = std::mem::replace(&mut self.recents_revision, revision) != revision;
+        if news {
+            crate::quick_open::answered(self, tx);
+        }
+        news
     }
 
     /// Keeps the Notion pages in front current, and shows what was read of them.

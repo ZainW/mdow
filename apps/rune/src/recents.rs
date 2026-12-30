@@ -3,6 +3,7 @@
 
 use crate::files;
 use std::collections::HashMap;
+use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
@@ -15,7 +16,7 @@ pub enum Kind {
 }
 
 /// The last answers.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq)]
 pub struct Known(HashMap<PathBuf, Kind>);
 
 impl Known {
@@ -39,28 +40,42 @@ fn on_disk(path: &Path) -> Kind {
 /// drawn next is right; a share gets no more of anyone's time than this.
 const WAIT: Duration = Duration::from_millis(4);
 
+pub const ALL: usize = usize::MAX;
+
 #[derive(Default)]
 struct State {
     known: Arc<Known>,
     /// Bumped when an answer isn't what `known` had.
     revision: u64,
-    /// Asked for while the thread was busy with the ones before.
-    wanted: Option<Vec<PathBuf>>,
+    /// What to ask about next. Left here while nothing's `asking` if the thread died.
+    wanted: Option<Wanted>,
     asking: bool,
 }
 
+/// These, until `enough` of them are there.
+struct Wanted {
+    paths: Vec<PathBuf>,
+    enough: usize,
+}
+
 type Disk = Box<dyn Fn(&Path) -> Kind + Send + Sync>;
+type Start = fn(Box<dyn FnOnce() + Send>) -> std::io::Result<()>;
+
+fn on_a_thread(work: Box<dyn FnOnce() + Send>) -> std::io::Result<()> {
+    std::thread::Builder::new().name("mdow-recents".into()).spawn(work).map(drop)
+}
 
 struct Recents {
     state: Mutex<State>,
     done: Condvar,
     disk: Disk,
     wait: Duration,
+    start: Start,
 }
 
 impl Recents {
-    fn new(disk: Disk, wait: Duration) -> Arc<Recents> {
-        Arc::new(Recents { state: Default::default(), done: Condvar::new(), disk, wait })
+    fn new(disk: Disk, wait: Duration, start: Start) -> Arc<Recents> {
+        Arc::new(Recents { state: Default::default(), done: Condvar::new(), disk, wait, start })
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -68,21 +83,26 @@ impl Recents {
     }
 
     /// Whether a thread began for `paths`. There's one at a time: a busy one goes on to them.
-    fn ask(self: &Arc<Self>, paths: &[PathBuf]) -> bool {
+    fn ask(self: &Arc<Self>, paths: &[PathBuf], enough: usize) -> bool {
         let mut st = self.lock();
-        st.wanted = Some(paths.to_vec());
+        let enough = st.wanted.take().map_or(enough, |before| before.enough.max(enough));
+        st.wanted = Some(Wanted { paths: paths.to_vec(), enough });
         Arc::make_mut(&mut st.known).0.retain(|path, _| paths.contains(path));
         if std::mem::replace(&mut st.asking, true) {
             return false;
         }
+        drop(st);
         let me = self.clone();
-        std::thread::spawn(move || me.answer());
+        if (self.start)(Box::new(move || me.answer())).is_err() {
+            self.answer();
+            return false;
+        }
         true
     }
 
-    fn look(self: &Arc<Self>, paths: &[PathBuf]) {
+    fn look(self: &Arc<Self>, paths: &[PathBuf], enough: usize) {
         // A thread that was busy may be stuck: it isn't waited for again.
-        if self.ask(paths) {
+        if self.ask(paths, enough) {
             let _ = self.done.wait_timeout_while(self.lock(), self.wait, |st| st.asking);
         }
     }
@@ -100,26 +120,55 @@ impl Recents {
 
     fn answer(&self) {
         let mut st = self.lock();
-        while let Some(paths) = st.wanted.take() {
+        while let Some(wanted) = st.wanted.take() {
             drop(st);
-            // Each answer counts as it comes: the next may never.
-            for path in &paths {
-                self.note(path, (self.disk)(path));
-            }
+            let asked = std::panic::catch_unwind(AssertUnwindSafe(|| self.ask_disk(&wanted)));
             st = self.lock();
+            if asked.is_err() {
+                st.wanted.get_or_insert(wanted);
+                crate::windows::wake_all();
+                break;
+            }
         }
         st.asking = false;
         self.done.notify_all();
+    }
+
+    fn ask_disk(&self, wanted: &Wanted) {
+        let mut there = 0;
+        // Each answer counts as it comes: the next may never.
+        for path in &wanted.paths {
+            if there == wanted.enough {
+                break;
+            }
+            let kind = (self.disk)(path);
+            there += usize::from(kind != Kind::Gone);
+            self.note(path, kind);
+        }
+    }
+
+    fn revision(&self) -> u64 {
+        let mut st = self.lock();
+        // The thread died: this one asks.
+        if !st.asking
+            && let Some(wanted) = st.wanted.take()
+        {
+            drop(st);
+            self.ask_disk(&wanted);
+            st = self.lock();
+        }
+        st.revision
     }
 }
 
 #[cfg(not(test))]
 static SHARED: std::sync::LazyLock<Arc<Recents>> =
-    std::sync::LazyLock::new(|| Recents::new(Box::new(on_disk), WAIT));
+    std::sync::LazyLock::new(|| Recents::new(Box::new(on_disk), WAIT, on_a_thread));
 // Tests run in parallel, each on its own thread, so each has its own.
 #[cfg(test)]
 thread_local! {
-    static SHARED: std::cell::RefCell<Arc<Recents>> = std::cell::RefCell::new(Recents::new(Box::new(on_disk), WAIT));
+    static SHARED: std::cell::RefCell<Arc<Recents>> =
+        std::cell::RefCell::new(Recents::new(Box::new(on_disk), WAIT, on_a_thread));
 }
 
 fn shared() -> Arc<Recents> {
@@ -129,17 +178,18 @@ fn shared() -> Arc<Recents> {
     SHARED.with_borrow(Arc::clone)
 }
 
-/// Asks again what each of `paths` is, and waits a moment for the answers.
-pub fn look(paths: &[PathBuf]) {
+/// Asks again what each of `paths` is, until `enough` of them are there, and waits a moment for
+/// the answers.
+pub fn look(paths: &[PathBuf], enough: usize) {
     if !paths.is_empty() {
-        shared().look(paths);
+        shared().look(paths, enough);
     }
 }
 
-/// The same without the wait: `known` has the answers once they're in.
+/// Asks about all of `paths` without the wait.
 pub fn ask(paths: &[PathBuf]) {
     if !paths.is_empty() {
-        shared().ask(paths);
+        shared().ask(paths, ALL);
     }
 }
 
@@ -154,7 +204,7 @@ pub fn known() -> Arc<Known> {
 }
 
 pub fn revision() -> u64 {
-    shared().lock().revision
+    shared().revision()
 }
 
 #[cfg(test)]
@@ -210,7 +260,7 @@ mod tests {
     }
 
     fn serve(disk: impl Fn(&Path) -> Kind + Send + Sync + 'static, wait: Duration) {
-        SHARED.set(Recents::new(Box::new(disk), wait));
+        SHARED.set(Recents::new(Box::new(disk), wait, on_a_thread));
     }
 
     fn all_answered() {
@@ -282,12 +332,10 @@ mod tests {
             all_answered();
             rt.frame(1.0 / 60.0);
             let (names, selected) = rows(&rt);
-            assert_eq!(
-                (&names[..3], &*selected),
-                (&["a.md", "b.md", "c.md"].map(String::from)[..], "c.md")
-            );
+            assert_eq!(names[..2], ["a.md", "c.md"], "gone, with no key pressed");
+            assert_eq!(selected, "c.md", "still highlighted, a row higher");
             key(&mut rt, Key::Text(".md".into()));
-            assert_eq!(rows(&rt).0, ["a.md", "c.md"], "gone once something's typed");
+            assert_eq!(rows(&rt).0, ["a.md", "c.md"]);
             key(&mut rt, Key::Backspace);
             key(&mut rt, Key::Down);
             assert_eq!(rows(&rt).1, "c.md");
@@ -350,9 +398,9 @@ mod tests {
         disk.hold(false);
         all_answered();
         rt.frame(1.0 / 60.0);
-        assert_eq!(rows(&rt).0, ["a.md", "b.md"], "no row moves by itself");
-        key(&mut rt, Key::Text("d".into()));
-        assert_eq!(rows(&rt).0, ["b.md"]);
+        // The row that left fades out.
+        rt.frame(1.0);
+        assert_eq!(rows(&rt), (vec!["b.md".into()], "b.md".into()));
     }
 
     #[test]
@@ -392,6 +440,186 @@ mod tests {
         quick_open(&mut rt);
         assert_eq!(rows(&rt).0[..2], ["notes.txt", "a.md"]);
         disk.hold(false);
+    }
+
+    #[test]
+    fn the_empty_tab_asks_only_until_it_has_its_cards() {
+        let names: Vec<String> = (0..30).map(|i| format!("{i}.md")).collect();
+        let recents = share(&names.iter().map(String::as_str).collect::<Vec<_>>());
+        let disk = Share::held();
+        *disk.gone.lock().unwrap() = share(&["1.md", "4.md"]);
+        disk.hold(false);
+        let mut rt = window(vec![], &recents, SidebarMode::Outline);
+        all_answered();
+        rt.frame(1.0 / 60.0);
+        rt.frame(1.0);
+        let cards = ["0.md", "2.md", "3.md", "5.md", "6.md", "7.md"];
+        assert_eq!(labels(&rt, "welcome-recent-"), cards);
+        assert_eq!(disk.asked(), 8, "two were gone");
+        // The Recents list shows every one.
+        rt.update(|s, _| s.prefs.sidebar_mode = SidebarMode::Recents);
+        rt.frame(1.0 / 60.0);
+        all_answered();
+        assert_eq!(disk.asked(), 8 + 30);
+    }
+
+    #[test]
+    fn the_empty_tab_does_not_cut_quick_opens_question_short() {
+        let names: Vec<String> = (0..30).map(|i| format!("{i}.md")).collect();
+        let recents = share(&names.iter().map(String::as_str).collect::<Vec<_>>());
+        let disk = Share::held();
+        *disk.gone.lock().unwrap() = share(&["29.md"]);
+        let mut rt = window(vec![], &recents, SidebarMode::Outline);
+        disk.reached();
+        // Both wait for the thread: Quick Open's question, then the empty tab's behind it.
+        quick_open(&mut rt);
+        rt.update(|s, _| s.focused = !s.focused);
+        rt.frame(1.0 / 60.0);
+        disk.hold(false);
+        all_answered();
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rows(&rt).0[28..30], ["28.md", "Open…"]);
+    }
+
+    #[test]
+    fn a_recent_gone_since_the_last_answer_opens_as_not_found() {
+        let dir = crate::tests::TempDir::new("recents");
+        let paths = ["a.md", "b.md"].map(|name| dir.join(name));
+        paths.iter().for_each(|path| std::fs::write(path, "").unwrap());
+        serve(on_disk, Duration::from_secs(60));
+        let mut rt = window(vec![], &paths, SidebarMode::Outline);
+        quick_open(&mut rt);
+        std::fs::remove_file(&paths[0]).unwrap();
+        assert_eq!(rows(&rt).1, "a.md");
+        key(&mut rt, Key::Enter);
+        let doc = rt.state.tab().pane().doc.as_ref().unwrap();
+        assert_eq!((&doc.path, doc.error), (&paths[0], Some(files::ErrorKind::NotFound)));
+        quick_open(&mut rt);
+        assert_eq!(rows(&rt).0[..2], ["b.md", "Open…"]);
+    }
+
+    #[test]
+    fn without_a_thread_the_window_asks() {
+        let me = std::thread::current().id();
+        let starts: [Start; 2] = [|_| Err(std::io::ErrorKind::WouldBlock.into()), on_a_thread];
+        for start in starts {
+            // Any other thread dies of its first question.
+            let disk = move |path: &Path| {
+                assert_eq!(std::thread::current().id(), me);
+                if path.ends_with("a.md") { Kind::Gone } else { Kind::File }
+            };
+            SHARED.set(Recents::new(Box::new(disk), Duration::ZERO, start));
+            let mut rt = window(vec![], &share(&["a.md", "b.md"]), SidebarMode::Outline);
+            for typed in ["", "m"] {
+                if typed.is_empty() {
+                    quick_open(&mut rt);
+                } else {
+                    key(&mut rt, Key::Text(typed.into()));
+                }
+                all_answered();
+                rt.frame(1.0 / 60.0);
+                assert_eq!(rows(&rt).0[0], "b.md");
+            }
+        }
+    }
+
+    /// Random recents, with files, folders and nothing coming and going under them. Once the
+    /// answers are in, everything shown is what asking the disk while drawing gives.
+    #[test]
+    fn once_answered_the_lists_are_those_of_the_disk_now() {
+        let mut seed = 0x10d0_u64;
+        let mut random = move |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n as u64) as usize
+        };
+        let dir = crate::tests::TempDir::new("recents");
+        let ends = ["md", "txt", "html", "d"];
+        let paths: Vec<PathBuf> = (0..16)
+            .map(|i| dir.join(format!("{}{i}.{}", ["note", "plan"][i % 2], ends[i / 4])))
+            .collect();
+        let gate = Share::held();
+        let share = gate.clone();
+        let disk = move |path: &Path| {
+            share.answer(path);
+            on_disk(path)
+        };
+        serve(disk, Duration::ZERO);
+        let mut rt = window(vec![], &[], SidebarMode::Outline);
+        let (mut kept, mut moved) = (0, 0);
+        for round in 0..150 {
+            gate.hold(random(2) == 0);
+            for _ in 0..random(4) {
+                let path = &paths[random(paths.len())];
+                let _ = std::fs::remove_file(path);
+                let _ = std::fs::remove_dir(path);
+                match random(3) {
+                    0 => std::fs::write(path, "").unwrap(),
+                    1 => std::fs::create_dir(path).unwrap(),
+                    _ => {}
+                }
+            }
+            if random(3) == 0 {
+                let mut recents = paths.clone();
+                (1..recents.len()).for_each(|i| recents.swap(i, random(i + 1)));
+                recents.truncate(random(paths.len() + 1));
+                rt.update(|s, _| s.prefs = prefs::update(|p| p.recents = recents));
+            }
+            let mode = [SidebarMode::Outline, SidebarMode::Recents][random(2)];
+            rt.update(|s, _| (s.focused, s.prefs.sidebar_mode) = (!s.focused, mode));
+            // Each of these asks.
+            match random(3) {
+                _ if rt.state.quick_open.is_none() => quick_open(&mut rt),
+                0 => quick_open(&mut rt),
+                1 => key(&mut rt, Key::Backspace),
+                _ => key(&mut rt, Key::Text(["n", "p", ".", "1", "t"][random(5)].into())),
+            }
+            if rt.state.quick_open.as_ref().unwrap().query.text.is_empty() {
+                quick_open(&mut rt);
+            }
+            (0..random(4)).for_each(|_| key(&mut rt, Key::Down));
+            let highlighted = |rt: &Runtime<App>| {
+                let q = rt.state.quick_open.as_ref().unwrap();
+                let list = crate::quick_open::items(&rt.state, &q.query.text);
+                (q.selected, list.get(q.selected).map(|item| item.action.clone()))
+            };
+            let (row, on) = highlighted(&rt);
+
+            gate.hold(false);
+            all_answered();
+            rt.frame(1.0 / 60.0);
+            rt.frame(1.0);
+
+            let recents = rt.state.prefs.recents.clone();
+            let list = |rt: &Runtime<App>| {
+                let query = &rt.state.quick_open.as_ref().unwrap().query.text;
+                let list = crate::quick_open::items(&rt.state, query);
+                list.into_iter().map(|item| (item.title, item.action)).collect::<Vec<_>>()
+            };
+            let shown = list(&rt);
+            let (now, still) = highlighted(&rt);
+            if shown.iter().any(|(_, action)| Some(action) == on.as_ref()) {
+                assert_eq!(still, on, "round {round}");
+                kept += 1;
+                moved += usize::from(now != row);
+            }
+            let is_file =
+                |p: &PathBuf| (p.clone(), if p.is_file() { Kind::File } else { Kind::Gone });
+            let asked = Arc::new(Known(recents.iter().map(is_file).collect()));
+            rt.update(|s, _| s.quick_open.as_mut().unwrap().recents = asked);
+            assert_eq!(shown, list(&rt), "round {round}");
+            rt.update(|s, _| s.quick_open.as_mut().unwrap().recents = known());
+
+            let there = recents.iter().filter(|p| p.exists()).take(6);
+            let there: Vec<String> = there.map(|p| files::display_name(p)).collect();
+            assert_eq!(labels(&rt, "welcome-recent-"), there, "round {round}");
+            if mode == SidebarMode::Recents {
+                let known = known();
+                assert!(recents.iter().all(|p| (known.kind(p) == Kind::Folder) == p.is_dir()));
+            }
+        }
+        assert!(kept > 60 && moved > 5, "{kept} kept, {moved} moved");
     }
 
     #[test]
