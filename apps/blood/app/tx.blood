@@ -11,7 +11,8 @@ pub enum Effect {
     Announce(str)
     /// Give the element with this key the keyboard, with its focus ring or without.
     Focus(str, bool)
-    /// The same, once the element shows: something closing over it is still in the way.
+    /// The same, once a frame has shown what the handler changed: until then the key may be another
+    /// element's that is leaving, or something closing over it is still in the way.
     FocusWhenShown(str, bool)
     Blur
     /// Give the keyboard back to what had it before a menu or a sheet took it, if it's still there.
