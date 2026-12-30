@@ -530,6 +530,10 @@ fn everything_is_looked_at_again_when_the_watcher_missed_changes() {
     let mut rt = runtime(Vec::new());
     rt.update(|s, _| s.set_folder(&dir));
     rt.frame(1.0 / 60.0);
+    rt.update(|s, tx| {
+        s.run(Cmd::NewTab, tx);
+        s.select_tab(0, tx);
+    });
     let blocks = |rt: &Runtime<App>| rt.state.tab().pane().doc.as_ref().unwrap().doc.blocks.len();
     let before = blocks(&rt);
     let readme = std::fs::File::create(dir.join("README.md")).unwrap();
@@ -537,10 +541,12 @@ fn everything_is_looked_at_again_when_the_watcher_missed_changes() {
     // Not the time it was first written, however quick this was.
     readme.set_modified(std::time::SystemTime::UNIX_EPOCH).unwrap();
     std::fs::write(dir.join("late.md"), "").unwrap();
+    let scans = crate::files::SCANS.get();
     rt.state.watcher.missed = true;
     for _ in 0..60 {
         rt.frame(1.0 / 60.0);
     }
+    assert_eq!(crate::files::SCANS.get() - scans, 1, "once for both tabs");
     let late = crate::files::normalize(&dir.join("late.md"));
     assert!(rt.state.tab().scan.as_ref().unwrap().lists_document(&late));
     assert!(blocks(&rt) < before);
@@ -601,9 +607,142 @@ fn a_deleted_file_leaves_the_folder() {
     rt.update(|s, _| s.set_folder(&folder));
     assert!(rt.state.tab().scan.as_ref().unwrap().lists_document(&gone));
     std::fs::remove_file(&gone).unwrap();
-    let mut changed = false;
-    rt.update(|s, tx| changed = s.handle_changes(std::slice::from_ref(&gone), tx));
-    assert!(changed);
+    change(&mut rt, &gone);
+    rt.frame(0.12);
+    assert!(!rt.state.tab().scan.as_ref().unwrap().lists_document(&gone));
+}
+
+/// `path` came, went or was written to, as the watcher tells it.
+fn change(rt: &mut Runtime<App>, path: &Path) {
+    rt.update(|s, tx| {
+        s.handle_changes(&[path.to_path_buf()], tx);
+    });
+}
+
+fn add(rt: &mut Runtime<App>, path: &Path) {
+    std::fs::write(path, "# New\n").unwrap();
+    change(rt, path);
+}
+
+#[test]
+fn a_change_scans_each_folder_once_however_many_tabs_show_it() {
+    let dir = fixture();
+    let scans = || crate::files::SCANS.get();
+    let mut rt = runtime(Vec::new());
+    rt.update(|s, tx| {
+        s.set_folder(&dir);
+        s.run(Cmd::NewTab, tx);
+        s.run(Cmd::NewTab, tx);
+        s.set_folder(&dir.join("guide"));
+        s.run(Cmd::NewTab, tx);
+    });
+    rt.frame(1.0 / 60.0);
+    let lists = |rt: &Runtime<App>, path: &Path| -> Vec<bool> {
+        rt.state.tabs.iter().map(|t| t.scan.as_ref().unwrap().lists_document(path)).collect()
+    };
+    let (top, deep) = (dir.join("new.md"), dir.join("guide/new.md"));
+    let before = scans();
+    add(&mut rt, &top);
+    rt.frame(0.12);
+    assert_eq!(lists(&rt, &top), [true, true, false, false]);
+    assert_eq!(scans() - before, 1);
+
+    // In both folders, one inside the other.
+    let before = scans();
+    add(&mut rt, &deep);
+    rt.frame(0.12);
+    assert_eq!(lists(&rt, &deep), [true; 4]);
+    assert_eq!(scans() - before, 2);
+
+    // Reload reads it at once, for every tab on it.
+    std::fs::remove_file(&deep).unwrap();
+    let before = scans();
+    rt.update(|s, tx| s.run(Cmd::Reload, tx));
+    assert_eq!(lists(&rt, &deep), [true, true, false, false]);
+    assert_eq!(scans() - before, 1);
+}
+
+#[test]
+fn files_that_come_together_are_scanned_together() {
+    let dir = fixture();
+    let scans = || crate::files::SCANS.get();
+    let mut rt = runtime(Vec::new());
+    rt.update(|s, _| s.set_folder(&dir));
+    rt.frame(1.0 / 60.0);
+    let listed = |rt: &Runtime<App>| rt.state.tab().scan.as_ref().unwrap().clone();
+    let path = |i: usize| dir.join(format!("new-{i}.md"));
+    let before = scans();
+    for i in 0..20 {
+        add(&mut rt, &path(i));
+        rt.frame(0.01);
+    }
+    assert_eq!(scans(), before, "it waits for them to stop");
+    assert!(rt.next_wake().unwrap().as_secs_f64() <= 0.1, "and looks without another change");
+    rt.frame(0.12);
+    assert!((0..20).all(|i| listed(&rt).lists_document(&path(i))));
+    assert_eq!(scans() - before, 1);
+
+    // Ones that keep coming show as they do, about every second.
+    let before = scans();
+    for i in 20..80 {
+        add(&mut rt, &path(i));
+        rt.frame(0.05);
+        assert!(i < 45 || listed(&rt).lists_document(&path(i - 24)));
+    }
+    rt.frame(0.12);
+    assert!(listed(&rt).lists_document(&path(79)));
+    assert!((3..=4).contains(&(scans() - before)), "{}", scans() - before);
+}
+
+#[test]
+fn a_tab_coming_forward_shows_what_changed_behind_it() {
+    let dir = fixture();
+    let id = |p: &str| crate::files::tree_id(&dir.join(p));
+    let mut rt = runtime(Vec::new());
+    rt.update(|s, _| s.set_folder(&dir));
+    rt.frame(1.0 / 60.0);
+    rt.click(&id("guide"));
+    let first = format!("t-{}", rt.state.tabs[0].id);
+    rt.update(|s, tx| s.run(Cmd::NewTab, tx));
+    rt.frame(1.0 / 60.0);
+
+    add(&mut rt, &dir.join("guide/new.md"));
+    rt.frame(0.12);
+    assert!(rt.find(&id("guide/new.md")).is_none(), "this tab's folder is closed");
+    rt.click(&first);
+    let model = &rt.state.tab().files.model;
+    assert!(model.is_expanded(&id("guide")) && model.is_selected(&id("README.md")));
+    assert!(rt.find(&id("guide/new.md")).is_some());
+
+    // The folder goes while the tab is behind, under a filter.
+    rt.update(|s, tx| {
+        s.run(Cmd::NewTab, tx);
+        s.files_filter.replace_text("new");
+    });
+    rt.frame(1.0 / 60.0);
+    std::fs::remove_dir_all(dir.join("guide")).unwrap();
+    change(&mut rt, &dir.join("guide"));
+    add(&mut rt, &dir.join("newer.md"));
+    rt.frame(0.12);
+    rt.click(&first);
+    let model = &rt.state.tab().files.model;
+    assert!(model.is_filtering() && !model.contains(&id("guide")));
+    assert!(rt.find(&id("newer.md")).is_some() && rt.find(&id("README.md")).is_none());
+}
+
+#[test]
+fn a_folder_opened_again_is_the_same_in_every_tab() {
+    let dir = fixture();
+    let mut rt = runtime(Vec::new());
+    let new = dir.join("new.md");
+    rt.update(|s, tx| {
+        s.set_folder(&dir);
+        s.run(Cmd::NewTab, tx);
+        std::fs::write(&new, "").unwrap();
+        s.set_folder(&dir);
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.tabs.iter().all(|t| t.scan.as_ref().unwrap().lists_document(&new)));
 }
 
 #[test]
@@ -2107,6 +2246,83 @@ fn bench_poll() {
     eprintln!("poll: median {:?}, worst {:?}", times[times.len() / 2], times[times.len() - 1]);
 }
 
+/// How long files coming and going in a big folder hold the window up, with it open in one tab and
+/// in a dozen: one at a time, then 200 made 10 ms apart. It writes in the folder: give it a copy.
+/// `MDOW_BENCH_DIR=/tmp/docs cargo test --release bench_changes -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn bench_changes() {
+    const FRAME: f64 = 1.0 / 60.0;
+    let dir = PathBuf::from(std::env::var("MDOW_BENCH_DIR").expect("MDOW_BENCH_DIR=folder"));
+    let new = dir.join("bench-changes");
+    std::fs::create_dir_all(&new).unwrap();
+    for tabs in [1, 12] {
+        let mut rt = runtime(Vec::new());
+        rt.update(|s, tx| {
+            s.set_folder(&dir);
+            for _ in 1..tabs {
+                s.run(Cmd::NewTab, tx);
+            }
+        });
+        rt.frame(FRAME);
+        let mut step = |now: f64, changes: &[PathBuf]| {
+            let mut took = 0.0;
+            rt.update_if(|s, tx| {
+                let began = std::time::Instant::now();
+                if !changes.is_empty() {
+                    s.handle_changes(changes, tx);
+                }
+                s.poll(now, tx);
+                took = began.elapsed().as_secs_f64();
+                false
+            });
+            took
+        };
+        let mut now = 1.0;
+        let mut times = Vec::new();
+        for i in 0..20 {
+            let path = new.join("one.md");
+            let done = if i % 2 == 0 {
+                std::fs::write(&path, "# New\n")
+            } else {
+                std::fs::remove_file(&path)
+            };
+            done.unwrap();
+            let mut took = step(now, &[path]);
+            for _ in 0..30 {
+                now += FRAME;
+                took += step(now, &[]);
+            }
+            times.push(took * 1000.0);
+        }
+        times.sort_by(f64::total_cmp);
+        let (start, mut made, mut total, mut worst) = (now, 0, 0.0, 0.0f64);
+        while now < start + 4.0 {
+            let until = (((now - start) / 0.01) as usize + 1).min(200);
+            let paths: Vec<_> = (made..until).map(|i| new.join(format!("{i}.md"))).collect();
+            for path in &paths {
+                std::fs::write(path, "# New\n").unwrap();
+            }
+            made = until;
+            let took = step(now, &paths);
+            total += took;
+            worst = worst.max(took);
+            now += took.max(FRAME);
+        }
+        for i in 0..made {
+            std::fs::remove_file(new.join(format!("{i}.md"))).unwrap();
+        }
+        eprintln!(
+            "{tabs:>2} tabs: a file {:.1} ms, best {:.1}; 200 in 2 s {:.0} ms, worst frame {:.1}",
+            times[10],
+            times[0],
+            total * 1000.0,
+            worst * 1000.0
+        );
+    }
+    std::fs::remove_dir(&new).unwrap();
+}
+
 /// How long scanning a big folder takes, and filtering Quick Open's files over it.
 /// `MDOW_BENCH_DIR=~/.cargo/registry/src cargo test --release bench_folder -- --ignored --nocapture`
 #[test]
@@ -2129,7 +2345,7 @@ fn bench_folder() {
         times[2]
     );
     let mut app = App::new("bench".into(), Vec::new());
-    app.tab_mut().scan = Some(scan);
+    app.tab_mut().scan = Some(scan.into());
     for query in ["", "r", "readme", "srcmd", "zzzq"] {
         let mut times = Vec::new();
         let mut n = 0;
