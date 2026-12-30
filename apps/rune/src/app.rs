@@ -390,7 +390,7 @@ struct Reload {
 pub(crate) struct Rescan {
     pub folder: PathBuf,
     changed: HashSet<PathBuf>,
-    /// Some changes were missed, so it's scanned whatever these are.
+    /// Some changes were missed, or may be, so it's scanned whatever these are.
     missed: bool,
     due: f64,
     since: f64,
@@ -1015,7 +1015,10 @@ impl App {
         let changes: Vec<PathBuf> = changes.iter().map(|c| real(c)).collect();
         let mut seen = HashSet::new();
         let mut found = Vec::new();
-        for folder in self.tabs.iter().filter_map(|t| t.folder.as_deref()) {
+        for tab in &self.tabs {
+            let (Some(folder), Some(scan)) = (tab.folder.as_deref(), tab.scan.as_ref()) else {
+                continue;
+            };
             if !seen.insert(folder) {
                 continue;
             }
@@ -1027,10 +1030,13 @@ impl App {
                 .map(|rel| folder.join(rel))
                 .collect();
             if !paths.is_empty() {
-                found.push((folder.to_path_buf(), paths));
+                let scanning =
+                    self.rescans.iter().any(|r| r.folder == folder && r.running.is_some());
+                let swapped = paths.iter().any(|p| scan.may_be_swapped(folder, p, scanning));
+                found.push((folder.to_path_buf(), paths, swapped));
             }
         }
-        for (folder, paths) in found {
+        for (folder, paths, swapped) in found {
             // An edit leaves the listing as it was, but not what search finds.
             let tab = self.tab();
             if tab.folder.as_ref() == Some(&folder)
@@ -1039,7 +1045,9 @@ impl App {
             {
                 self.folder_search.rescan();
             }
-            self.rescan(folder, tx).changed.extend(paths);
+            let r = self.rescan(folder, tx);
+            r.changed.extend(paths);
+            r.missed |= swapped;
         }
         if !self.prefs.reload_on_change {
             return;

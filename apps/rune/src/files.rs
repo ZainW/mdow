@@ -126,8 +126,7 @@ impl Scan {
     /// scan would list. An edit to a listed document doesn't, so a file being written to over and
     /// over doesn't rescan its folder each time.
     pub fn changed_by(&self, root: &Path, path: &Path) -> bool {
-        let Ok(rel) = path.strip_prefix(root) else { return false };
-        if rel.components().any(|c| skip(&c.as_os_str().to_string_lossy())) {
+        if skipped(root, path) {
             return false;
         }
         // A folder's name can have a dot in it, so it's told from a document by what it is.
@@ -137,6 +136,16 @@ impl Scan {
             (is_document(path) && path.is_file()).then_some(false)
         };
         now != self.listed.get(path).copied()
+    }
+
+    /// Whether `path`, which changed, may be a folder that another takes the place of before a
+    /// thread looks at it: the thread would find a folder where one is listed. One that's gone may
+    /// be, and with a scan under way, one that only that scan has seen.
+    pub fn may_be_swapped(&self, root: &Path, path: &Path, scanning: bool) -> bool {
+        match self.listed.get(path) {
+            Some(dir) => *dir && !path.is_dir(),
+            None => scanning && !is_document(path) && !skipped(root, path),
+        }
     }
 
     pub fn lists_document(&self, path: &Path) -> bool {
@@ -153,6 +162,12 @@ const MAX_DIRS: usize = 20_000;
 
 fn skip(name: &str) -> bool {
     name.starts_with('.') || IGNORED_DIRS.contains(&name)
+}
+
+/// Whether a scan of `root` leaves `path` out, by the names on the way to it.
+fn skipped(root: &Path, path: &Path) -> bool {
+    path.strip_prefix(root)
+        .map_or(true, |rel| rel.components().any(|c| skip(&c.as_os_str().to_string_lossy())))
 }
 
 struct Walk {

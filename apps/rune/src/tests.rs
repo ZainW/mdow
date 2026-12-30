@@ -795,6 +795,50 @@ fn a_scan_that_has_no_thread_or_panics_on_it_is_done_here() {
     }
 }
 
+#[test]
+fn a_folder_swapped_before_a_thread_looks_shows_what_is_in_it_now() {
+    let dir = fixture();
+    let guide = dir.join("guide");
+    let open = || {
+        let mut rt = runtime(Vec::new());
+        rt.update(|s, _| s.set_folder(&dir));
+        rt.frame(1.0 / 60.0);
+        rt
+    };
+    // Only the folder is named, as when one's moved away and another in.
+    let swap = |rt: &mut Runtime<App>, folder: &Path, name: &str| {
+        if folder.exists() {
+            std::fs::remove_dir_all(folder).unwrap();
+            change(rt, folder);
+        }
+        std::fs::create_dir(folder).unwrap();
+        std::fs::write(folder.join(name), "").unwrap();
+        change(rt, folder);
+    };
+    let lists = |rt: &Runtime<App>, path: PathBuf| {
+        rt.state.tab().scan.as_ref().unwrap().lists_document(&path)
+    };
+    let mut rt = open();
+    swap(&mut rt, &guide, "other.md");
+    settle(&mut rt);
+    assert!(lists(&rt, guide.join("other.md")) && !lists(&rt, guide.join("intro.md")));
+
+    // One that only the scan under way has seen.
+    let mut rt = open();
+    let new = dir.join("new");
+    swap(&mut rt, &new, "first.md");
+    rt.frame(0.12);
+    let (send, held) = std::sync::mpsc::channel();
+    rt.state.rescans[0].running = Some(held);
+    let first = crate::files::scan_folder(&crate::files::normalize(&dir));
+    swap(&mut rt, &new, "second.md");
+    send.send(Some(first)).unwrap();
+    rt.frame(0.0);
+    assert!(lists(&rt, new.join("first.md")));
+    settle(&mut rt);
+    assert!(lists(&rt, new.join("second.md")) && !lists(&rt, new.join("first.md")));
+}
+
 /// Every row of a Files tree, open or not.
 fn rows(m: &rune_kit::TreeModel<crate::files::FileEntry>, at: Option<&str>) -> Vec<String> {
     m.children(at).flat_map(|id| [vec![id.to_owned()], rows(m, Some(id))].concat()).collect()
