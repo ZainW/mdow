@@ -139,6 +139,9 @@ pub struct Media {
     coming: HashSet<String>,
     /// A picture came with too few pixels, `fit` having grown: request them again.
     pub short: bool,
+    /// `let_go` has gone through the documents for pictures and for files since they changed, so
+    /// what's here is theirs.
+    swept: [bool; 2],
     /// The picture opened large, while it's loaded whole beside the page's smaller one.
     opened: Option<String>,
     /// Remote files as they came, so that none is fetched twice.
@@ -174,6 +177,7 @@ impl Default for Media {
             fit: f32::INFINITY,
             coming: HashSet::new(),
             short: false,
+            swept: [false; 2],
             opened: None,
             fetched: Default::default(),
             resident: rune::Image::is_resident,
@@ -293,8 +297,13 @@ impl Media {
     }
 
     /// Once pictures take more than `PICTURES_LIMIT`, or their files more than `FILES_LIMIT`,
-    /// forgets those that aren't `shown` in an open document and have finished loading.
-    pub fn let_go(&mut self, shown: impl FnOnce() -> HashSet<String>) {
+    /// forgets those that aren't `shown` in an open document. To be called when the documents
+    /// `changed` and when something has landed. `shown` goes through all the documents, so it
+    /// isn't asked again while only their own pictures come.
+    pub fn let_go(&mut self, changed: bool, shown: impl FnOnce() -> HashSet<String>) {
+        if changed {
+            self.swept = [false; 2];
+        }
         let bytes = |asset: &Asset| match asset {
             Asset::Ready(image, _) => image.decoded_bytes(),
             _ => 0,
@@ -302,17 +311,27 @@ impl Media {
         let mut fetched = self.fetched.lock().unwrap();
         let pictures = self.assets.values().map(bytes).sum::<usize>() > PICTURES_LIMIT;
         let files = fetched.values().map(|file| file.len()).sum::<usize>() > FILES_LIMIT;
-        if !pictures && !files {
+        if !(pictures && !self.swept[0] || files && !self.swept[1]) {
             return;
         }
         let shown = shown();
-        if pictures {
-            self.assets
-                .retain(|k, a| !is_picture(k) || shown.contains(k) || matches!(a, Asset::Pending));
-        }
+        // Those still on their way are dropped as they land.
+        let goes = |a: &Asset| pictures || matches!(a, Asset::Pending);
+        self.assets.retain(|k, a| !is_picture(k) || shown.contains(k) || !goes(a));
         if files {
             fetched.retain(|k, _| shown.contains(k));
         }
+        self.swept = [self.swept[0] || pictures, self.swept[1] || files];
+    }
+
+    /// Drops what has landed as `key`, and its file, if it was let go on its way.
+    fn unwanted(&mut self, key: &str) -> bool {
+        let unwanted = !self.assets.contains_key(key);
+        if unwanted {
+            self.coming.remove(key);
+            self.fetched.lock().unwrap().remove(key);
+        }
+        unwanted
     }
 
     /// Loads the picture opened large whole, if the page's is smaller, and lets go of the one
@@ -467,6 +486,9 @@ impl Media {
             // A request made before setup couldn't submit to Rune on its worker.
             match done.submit(self.cache.as_deref()) {
                 Done::Image(key, image, size) => {
+                    if self.unwanted(&key) {
+                        continue;
+                    }
                     self.coming.remove(&key);
                     self.assets.insert(key, Asset::Ready(image, size));
                 }
@@ -490,8 +512,7 @@ impl Media {
                 still.push((key, image));
                 continue;
             };
-            if !self.assets.contains_key(&key) {
-                self.coming.remove(&key);
+            if self.unwanted(&key) {
                 continue;
             }
             let page = key.strip_prefix("large:").unwrap_or(&key);
@@ -828,12 +849,48 @@ mod tests {
         let mut left = |here: &[ImageSrc], shown: &[ImageSrc]| {
             here.iter().for_each(|src| media.request_image(src));
             land(&mut media);
-            media.let_go(|| shown.iter().map(image_key).collect());
+            media.let_go(true, || shown.iter().map(image_key).collect());
             photos.iter().filter(|src| held(&media, src).is_some()).count()
         };
         assert_eq!(left(&photos[..3], &[]), 3, "there's room for a few");
         assert_eq!(left(&photos, &photos), 8, "a document keeps all of its own");
         assert_eq!(left(&[], &photos[..5]), 5);
+    }
+
+    #[test]
+    fn documents_are_gone_through_once_however_many_pictures_land() {
+        let dir = TempDir::new("walks");
+        // About 10 MB each, decoded: the first 8 are more than the limit.
+        let photos: Vec<ImageSrc> = (0..12)
+            .map(|n| {
+                let path = dir.join(format!("{n}.jpg"));
+                std::fs::write(&path, jpeg(1600, 1200, 1, n)).unwrap();
+                ImageSrc::File(path)
+            })
+            .collect();
+        let mut media = Media::default();
+        media.setup(Arc::new(|| {}));
+        let mut walks = 0;
+        // The document open has the first 8 photos.
+        let mut go = |media: &mut Media, asked: &[ImageSrc]| {
+            asked.iter().for_each(|src| media.request_image(src));
+            let mut changed = true;
+            while changed || media.loading() {
+                media.let_go(changed, || {
+                    walks += 1;
+                    photos[..8].iter().map(image_key).collect()
+                });
+                changed = false;
+                while !media.poll() && media.loading() {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+            }
+            (walks, photos.iter().filter(|src| held(media, src).is_some()).count())
+        };
+        assert_eq!(go(&mut media, &photos[..8]), (1, 8));
+        // The rest are of a document that's closed before they come.
+        assert_eq!(go(&mut media, &photos[8..]), (2, 8));
+        assert!(media.coming.is_empty());
     }
 
     /// A server answering each path with the file `answer` gives, if any: its address, and how
@@ -887,7 +944,7 @@ mod tests {
         photos.iter().for_each(|src| media.request_image(src));
         media.fit = 1440.0;
         all(&mut media, [1600, 1200]);
-        media.let_go(HashSet::new);
+        media.let_go(true, HashSet::new);
         assert!(photos.iter().all(|src| held(&media, src).is_none()), "they're let go");
         all(&mut media, [1600, 1200]);
         media.open(Some(&photos[0]));
@@ -912,11 +969,12 @@ mod tests {
         let mut read = |d: usize| {
             let shown: Vec<_> =
                 (d * 4..d * 4 + 4).map(|n| ImageSrc::Remote(format!("{address}/{n}"))).collect();
-            media.let_go(|| shown.iter().map(image_key).collect());
+            shown.iter().for_each(|src| media.request_image(src));
+            media.let_go(true, || shown.iter().map(image_key).collect());
+            land(&mut media);
+            media.let_go(false, || shown.iter().map(image_key).collect());
             let kept = media.fetched.lock().unwrap().values().map(|f| f.len()).sum::<usize>();
             assert!(kept <= FILES_LIMIT, "{kept}");
-            shown.iter().for_each(|src| media.request_image(src));
-            land(&mut media);
             assert!(shown.iter().all(|src| held(&media, src).is_some()));
         };
         (0..12).for_each(&mut read);
@@ -925,6 +983,18 @@ mod tests {
         assert_eq!(asked(), 48, "the last few are still here");
         read(0);
         assert_eq!(asked(), 52);
+
+        // A document with more than the limit is open, and another closed before its photos come.
+        let photos: Vec<_> =
+            (100..124).map(|n| ImageSrc::Remote(format!("{address}/{n}"))).collect();
+        let shown = || photos[..20].iter().map(image_key).collect();
+        photos[..20].iter().for_each(|src| media.request_image(src));
+        land(&mut media);
+        photos[20..].iter().for_each(|src| media.request_image(src));
+        media.let_go(true, shown);
+        land(&mut media);
+        media.let_go(false, shown);
+        assert_eq!(media.fetched.lock().unwrap().keys().cloned().collect::<HashSet<_>>(), shown());
 
         let portal = ImageSrc::Remote(format!("{address}/portal"));
         media.request_image(&portal);
@@ -981,6 +1051,7 @@ mod tests {
             // Document `d` shows files `d` to `d + 3`.
             let mut open = [true, false, false, false, false];
             let mut large = None;
+            let (mut before, mut changes, mut walks) = (Vec::new(), 0, 0);
             // How wide each was last loaded: unless it's opened anew or its file changes, each load
             // is for more pixels than the one before.
             let mut asked = [0; FILES];
@@ -1012,10 +1083,9 @@ mod tests {
                 loop {
                     let had: Vec<_> =
                         shown.iter().filter(|i| held(&media, &src[**i]).is_some()).collect();
+                    let landed = media.poll();
                     if last {
                         land(&mut media);
-                    } else {
-                        media.poll();
                     }
                     let again = std::mem::take(&mut media.short);
                     // The app asks once more only when one came too small.
@@ -1041,7 +1111,15 @@ mod tests {
                         }
                     }
                     media.open(large.filter(|i| shown.contains(i)).map(|i| &src[i]));
-                    media.let_go(|| shown.iter().map(|i| image_key(&src[*i])).collect());
+                    let moved = before != shown;
+                    if moved || landed || last {
+                        before.clone_from(&shown);
+                        changes += moved as usize;
+                        media.let_go(moved, || {
+                            walks += 1;
+                            shown.iter().map(|i| image_key(&src[*i])).collect()
+                        });
+                    }
                     assert!(had.iter().all(|i| held(&media, &src[**i]).is_some()), "{seed}: gone");
                     let landing = media.working + media.decoding.len();
                     assert_eq!(media.coming.len(), landing, "{seed}: one is loaded twice at once");
@@ -1055,6 +1133,15 @@ mod tests {
                     continue;
                 }
                 assert!(!media.assets.values().any(|a| matches!(a, Asset::Pending)), "{seed}");
+                assert!(walks <= changes, "{seed}: {walks} walks for {changes} changes");
+                let here: Vec<_> =
+                    (0..FILES).filter_map(|i| Some((i, media.get(&image_key(&src[i]))?))).collect();
+                let bytes = |a: &Asset| {
+                    if let Asset::Ready(image, _) = a { image.decoded_bytes() } else { 0 }
+                };
+                let all = here.iter().map(|(_, a)| bytes(a)).sum::<usize>();
+                let theirs = here.iter().all(|(i, a)| bytes(a) == 0 || shown.contains(i));
+                assert!(all <= PICTURES_LIMIT || theirs, "{seed}: {all} bytes are kept");
                 for &i in &shown {
                     let Some(file) = files[i] else { continue };
                     // A remote one that failed isn't fetched again.

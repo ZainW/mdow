@@ -1241,6 +1241,28 @@ fn closing_a_document_lets_its_pictures_go() {
 }
 
 #[test]
+fn a_document_opened_in_anothers_place_lets_its_pictures_go_as_its_own_come() {
+    let dir = fixture();
+    // Three of about 10 MB each, decoded: there's room for one document's, not for two.
+    for (name, photos) in [("a.md", 0..3), ("b.md", 3..6)] {
+        let mut doc = String::new();
+        for n in photos {
+            std::fs::write(dir.join(format!("{n}.jpg")), jpeg(1600, 1200, 1, n)).unwrap();
+            doc += &format!("![{n}]({n}.jpg)\n\n");
+        }
+        std::fs::write(dir.join(name), doc).unwrap();
+    }
+    let mut rt = with_media(dir.join("a.md"), (1100.0, 800.0), 2.0);
+    let held = |s: &App, photos: std::ops::Range<u8>| {
+        photos.filter(|n| picture(s, &dir.join(format!("{n}.jpg"))).is_some()).count()
+    };
+    until(&mut rt, "the first one's load", |s| held(s, 0..3) == 3);
+    rt.update(|s, _| s.show(&dir.join("b.md")));
+    until(&mut rt, "the second one's load", |s| held(s, 3..6) == 3);
+    assert_eq!(held(&rt.state, 0..3), 0);
+}
+
+#[test]
 fn pictures_far_down_the_page_are_stops_too() {
     use crate::zoom::Zoomed;
     use rune::{Key, KeyEvent, Mods};

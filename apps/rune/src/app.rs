@@ -650,9 +650,8 @@ impl App {
             self.assets_font = self.prefs.font_size();
             self.assets_dirty = true;
         }
-        if self.media.poll() {
-            changed = true;
-        }
+        let landed = self.media.poll();
+        changed |= landed;
         // A theme change (the setting, the system's, or `omarchy theme set`) redraws the window
         // and the diagrams and formulas in it.
         if crate::omarchy::revision() != self.theme_revision {
@@ -687,10 +686,12 @@ impl App {
         if !self.reloads.is_empty() && self.reload_changed(tx) {
             changed = true;
         }
-        if self.watch_dirty {
-            self.watch_dirty = false;
+        let moved = std::mem::take(&mut self.watch_dirty);
+        if moved {
             self.update_watches();
-            self.let_pictures_go();
+        }
+        if moved || landed {
+            self.let_pictures_go(moved);
         }
         changed |= self.copy.poll(now);
         if self.poll_toast(tx) {
@@ -939,10 +940,10 @@ impl App {
         self.media.retain(&keys.collect());
     }
 
-    fn let_pictures_go(&mut self) {
+    fn let_pictures_go(&mut self, changed: bool) {
         let st = self.read_style();
         let docs = self.tabs.iter().flat_map(|t| &t.panes).filter_map(|p| p.doc.as_ref());
-        self.media.let_go(|| {
+        self.media.let_go(changed, || {
             let mut shown = Vec::new();
             docs.flat_map(|d| &d.doc.blocks)
                 .for_each(|b| reader::blocks::wanted(b, &st, &mut shown));
@@ -1101,6 +1102,7 @@ impl App {
             if self.zoomed.is_some_and(|z| !crate::zoom::shows(self, z)) {
                 self.zoomed = None;
             }
+            self.let_pictures_go(true);
             self.refresh_find();
             tx.set_title(self.window_title());
         }
@@ -1583,6 +1585,7 @@ impl App {
             crate::webview::reload(&self.key, id);
         }
         self.assets_dirty = true;
+        self.let_pictures_go(true);
         self.refresh_find();
     }
 
