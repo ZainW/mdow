@@ -14,6 +14,7 @@ use std::io::Read;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
+use ureq::http::Uri;
 
 /// Pixels per point for everything this module rasterises.
 pub const SCALE: f32 = 2.0;
@@ -102,33 +103,52 @@ impl Pool {
 /// When a remote picture's server last sent something, or was asked.
 type Heard = Arc<Mutex<Instant>>;
 
-/// The remote pictures waiting to be fetched, by their keys, and the servers of those that are.
+/// A remote picture waiting to be fetched.
+struct Waiting {
+    key: String,
+    /// See `server`.
+    server: u64,
+    heard: Heard,
+    job: Job,
+}
+
+/// The remote pictures waiting to be fetched, and the servers of those that are.
 #[derive(Default)]
 struct Queue {
-    waiting: Vec<(String, Heard, Job)>,
-    fetching: Vec<(String, Heard)>,
+    waiting: Vec<Waiting>,
+    fetching: Vec<(u64, Heard)>,
+    /// How many of those waiting were looked at to find the next, in all.
+    #[cfg(test)]
+    looked: usize,
 }
 
 impl Queue {
     /// The first picture whose server isn't busy, which is now being fetched.
-    fn next(&mut self, patience: Duration) -> Option<(String, Heard, Job)> {
+    fn next(&mut self, patience: Duration) -> Option<Waiting> {
         if self.waiting.is_empty() || self.fetching.len() >= REMOTE_THREADS {
             return None;
         }
-        let all: Vec<&str> = self.fetching.iter().map(|(host, _)| host.as_str()).collect();
+        let all: Vec<u64> = self.fetching.iter().map(|(server, _)| *server).collect();
         let sending = self.fetching.iter().filter(|(_, h)| h.lock().unwrap().elapsed() < patience);
-        let sending: Vec<&str> = sending.map(|(host, _)| host.as_str()).collect();
+        let sending: Vec<u64> = sending.map(|(server, _)| *server).collect();
         if sending.len() >= REMOTE_AT_ONCE {
             return None;
         }
-        let of = |hosts: &[&str], host: &str| hosts.iter().filter(|h| **h == host).count();
+        let of = |servers: &[u64], server: u64| servers.iter().filter(|s| **s == server).count();
         let mut busy = all.clone();
-        busy.retain(|host| of(&sending, host) >= PER_HOST || of(&all, host) >= HOST_THREADS);
-        let at = self.waiting.iter().position(|(key, ..)| !busy.contains(&host(key)))?;
-        let (key, heard, job) = self.waiting.remove(at);
-        *heard.lock().unwrap() = Instant::now();
-        self.fetching.push((host(&key).to_string(), heard.clone()));
-        Some((key, heard, job))
+        busy.retain(|s| of(&sending, *s) >= PER_HOST || of(&all, *s) >= HOST_THREADS);
+        busy.sort_unstable();
+        busy.dedup();
+        let at = self.waiting.iter().position(|picture| !busy.contains(&picture.server));
+        #[cfg(test)]
+        {
+            self.looked += at.map_or(self.waiting.len(), |at| at + 1);
+        }
+        let at = at?;
+        let next = self.waiting.remove(at);
+        *next.heard.lock().unwrap() = Instant::now();
+        self.fetching.push((next.server, next.heard.clone()));
+        Some(next)
     }
 
     fn done(&mut self, heard: &Heard) {
@@ -143,32 +163,27 @@ struct Remote {
 }
 
 impl Remote {
-    fn run(&self, key: String, heard: Heard, job: Job) {
-        self.queue.lock().unwrap().waiting.push((key, heard, job));
-        self.fill();
-    }
-
     /// Starts on the pictures that may be fetched now. A server that falls silent makes room for
     /// others without any thread ending, so this is called again while some wait.
     fn fill(&self) {
         let patience = self.patience;
         loop {
             let Some(first) = self.queue.lock().unwrap().next(patience) else { return };
-            let (give, take) = channel::<(String, Heard, Job)>();
+            let (give, take) = channel::<Waiting>();
             let queue = self.queue.clone();
             let thread = std::thread::Builder::new().name("mdow-remote".into()).spawn(move || {
                 let mut next = take.recv().ok();
-                while let Some((_, heard, job)) = next {
-                    job();
+                while let Some(picture) = next {
+                    (picture.job)();
                     let mut queue = queue.lock().unwrap();
-                    queue.done(&heard);
+                    queue.done(&picture.heard);
                     next = queue.next(patience);
                 }
             });
             if thread.is_err() {
                 // It waits for a thread that's running, or for the next `poll`.
                 let mut queue = self.queue.lock().unwrap();
-                queue.done(&first.1);
+                queue.done(&first.heard);
                 queue.waiting.insert(0, first);
                 return;
             }
@@ -177,9 +192,12 @@ impl Remote {
     }
 }
 
-/// The server in a remote picture's address or key.
-fn host(url: &str) -> &str {
-    url.split('/').nth(2).unwrap_or_default()
+/// The server `url` is on, however it's written: by its scheme, host and port, read as ureq does.
+fn server(url: &str) -> u64 {
+    let uri = url.parse::<Uri>().unwrap_or_default();
+    let standard = if uri.scheme_str() == Some("https") { 443 } else { 80 };
+    let host = uri.host().unwrap_or_default().to_ascii_lowercase();
+    hash((uri.scheme_str(), host, uri.port_u16().unwrap_or(standard)))
 }
 
 pub struct Media {
@@ -318,13 +336,21 @@ impl Media {
         }
     }
 
-    /// Fetches the remote pictures still waiting in the order of `keys`.
-    pub fn sort(&mut self, keys: &[String]) {
+    /// Fetches the remote pictures still waiting, in the order of `keys`.
+    pub fn fetch_in_order(&mut self, keys: &[String]) {
         let mut queue = self.remote.queue.lock().unwrap();
         if !queue.waiting.is_empty() {
             let place: HashMap<_, _> = keys.iter().enumerate().rev().map(|(i, k)| (k, i)).collect();
-            queue.waiting.sort_by_key(|(key, ..)| place.get(key).copied().unwrap_or(usize::MAX));
+            let place = |p: &Waiting| place.get(&p.key).copied().unwrap_or(usize::MAX);
+            queue.waiting.sort_by_cached_key(place);
         }
+        drop(queue);
+        self.remote.fill();
+    }
+
+    #[cfg(test)]
+    pub fn looked(&self) -> usize {
+        self.remote.queue.lock().unwrap().looked
     }
 
     /// While remote pictures wait for others, when to `poll` again though nothing lands: a server
@@ -376,6 +402,12 @@ impl Media {
     }
 
     pub fn request_image(&mut self, src: &ImageSrc) {
+        self.queue_image(src);
+        self.remote.fill();
+    }
+
+    /// Requests one of many pictures: a remote one waits for `fetch_in_order`.
+    pub fn queue_image(&mut self, src: &ImageSrc) {
         let key = image_key(src);
         if !self.start(&key) {
             return;
@@ -392,14 +424,15 @@ impl Media {
                 });
             }
             ImageSrc::Remote(url) => {
-                let (agent, of) = (self.agent.clone(), key.clone());
+                let (agent, server, of) = (self.agent.clone(), server(&url), key.clone());
                 let heard = Arc::new(Mutex::new(Instant::now()));
                 let last = heard.clone();
                 let job = self.job(move || match fetch(&agent, &url, &last) {
                     Ok(bytes) => decode(key, bytes, None),
                     Err(e) => Done::Failed(key, e.to_string()),
                 });
-                self.remote.run(of, heard, job);
+                let picture = Waiting { key: of, server, heard, job };
+                self.remote.queue.lock().unwrap().waiting.push(picture);
             }
         }
     }
@@ -826,6 +859,32 @@ mod tests {
     }
 
     #[test]
+    fn a_server_is_the_same_however_its_addresses_are_written() {
+        let same = |a: &str, b: &str| assert_eq!(server(a), server(b), "{a} and {b}");
+        same("http://a.test/1.png", "http://a.test?pic=1");
+        same("http://a.test/1.png", "http://A.Test:80/2.png");
+        same("https://a.test/1.png", "https://me:secret@a.test:443/2.png?at=b.test");
+        same("http://[::1]:8080/1.png", "http://[::1]:8080?pic=1");
+        let other = |a: &str, b: &str| assert_ne!(server(a), server(b), "{a} and {b}");
+        other("http://a.test/1.png", "https://a.test/1.png");
+        other("http://a.test/1.png", "http://a.test:8080/1.png");
+        other("http://a.test/1.png", "http://a.test@b.test/1.png");
+        other("http://[::1]/1.png", "http://[::2]/1.png");
+
+        let silent = stalling();
+        let mut media = started(SILENCE, SILENCE);
+        let at = silent.url.strip_prefix("http://").unwrap();
+        for i in 0..PER_HOST {
+            for url in [format!("http://{at}?stall={i}"), format!("http://u{i}@{at}/stall")] {
+                media.request_image(&ImageSrc::Remote(url));
+            }
+        }
+        until(&mut media, "it's asked", |_| silent.asked() >= PER_HOST);
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(silent.asked(), PER_HOST);
+    }
+
+    #[test]
     fn what_the_page_wants_first_is_fetched_first() {
         let (open, gate) = channel::<()>();
         let gate = Mutex::new(gate);
@@ -837,7 +896,7 @@ mod tests {
         let all: Vec<_> = (0..PER_HOST + 10).map(|i| server.picture(i)).collect();
         all.iter().for_each(|src| media.request_image(src));
         until(&mut media, "as many as may are asked for", |_| server.asked() == PER_HOST);
-        media.sort(&[image_key(&all[PER_HOST + 9]), image_key(&all[PER_HOST + 4])]);
+        media.fetch_in_order(&[image_key(&all[PER_HOST + 9]), image_key(&all[PER_HOST + 4])]);
         for (n, wanted) in [(1, 9), (2, 4), (3, 0)] {
             open.send(()).unwrap();
             until(&mut media, "the next is", |_| server.asked() == PER_HOST + n);

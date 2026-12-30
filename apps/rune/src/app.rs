@@ -910,7 +910,7 @@ impl App {
             match w {
                 // Still on its way from Notion.
                 Wanted::Image(doc::ImageSrc::File(path)) if notion::awaits(path) => {}
-                Wanted::Image(src) => self.media.request_image(src),
+                Wanted::Image(src) => self.media.queue_image(src),
                 Wanted::Math(tex, size) => self.media.request_math(tex, &p, *size),
                 Wanted::InlineMath(tex, size) => self.media.request_inline_math(tex, &p, *size),
             }
@@ -919,7 +919,7 @@ impl App {
         let keys =
             palettes.into_iter().flatten().flat_map(|id| wanted.iter().map(move |w| w.key(id)));
         let keys: Vec<String> = keys.collect();
-        self.media.sort(&keys);
+        self.media.fetch_in_order(&keys);
         self.media.retain(&keys.into_iter().collect());
     }
 
@@ -1162,6 +1162,8 @@ impl App {
     pub fn open_in_front(&mut self, path: &Path, new_tab: bool, tx: &mut Tx) {
         let pane = self.tab().pane().id;
         self.open_document(pane, path, None, new_tab, tx);
+        // One that's there already stays as it is, but for the pictures it lacks.
+        self.retry_pictures(self.tab().pane().id);
     }
 
     /// The tab a newly opened document goes in: an empty current tab, else (with "open in
@@ -1185,13 +1187,13 @@ impl App {
     /// shows its README, which may be the next path).
     fn open_or_select(&mut self, path: &Path) {
         let path = files::normalize(path);
-        if let Some(ti) = self
-            .tabs
-            .iter()
-            .position(|t| t.panes.iter().any(|pane| pane.path() == Some(path.as_path())))
+        let mut panes =
+            self.tabs.iter().enumerate().flat_map(|(ti, t)| t.panes.iter().map(move |p| (ti, p)));
+        if let Some((ti, id)) =
+            panes.find(|(_, p)| p.path() == Some(path.as_path())).map(|(ti, p)| (ti, p.id))
         {
             self.active = ti;
-            self.retry_pictures(self.tab().pane().id);
+            self.retry_pictures(id);
             return;
         }
         if path.is_dir() {

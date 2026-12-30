@@ -1237,6 +1237,77 @@ fn opening_or_reloading_a_document_tries_its_failed_pictures_again() {
 }
 
 #[test]
+fn opening_a_document_thats_showing_tries_its_pictures_again_and_leaves_its_place() {
+    let server = Server::new(|_, _, stream| answer(stream, "503 Busy", "", 40));
+    let dir = fixture();
+    let [a, b] = ["a", "b"].map(|name| {
+        let path = dir.join(format!("{name}.md"));
+        let text = format!("![Picture]({}/{name}.svg)\n\n", server.url) + &"Line\n\n".repeat(200);
+        std::fs::write(&path, text).unwrap();
+        path
+    });
+    let mut rt = runtime(vec![a.clone()]);
+    rt.update(|s, _| s.media.setup(Arc::new(|| {})));
+    let asked = |rt: &mut Runtime<App>| {
+        let began = std::time::Instant::now();
+        rt.frame(1.0 / 60.0);
+        while rt.state.media.loading() {
+            assert!(began.elapsed().as_secs() < 10, "they fail");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            rt.frame(1.0 / 60.0);
+        }
+        let asked = std::mem::take(&mut *server.asked.lock().unwrap());
+        let path = |head: &String| head.split(' ').nth(1).unwrap().to_string();
+        asked.iter().map(path).collect::<Vec<_>>()
+    };
+    rt.update(|s, tx| s.open_in_front(&b, false, tx));
+    asked(&mut rt);
+
+    // From Quick Open or the Files sidebar, scrolled down and with a page to go back to.
+    let pane = rt.state.tab().pane().id;
+    rt.update(|_, tx| tx.scroll_to_instant(crate::reader::scroll_key(pane), 0.0, 2000.0));
+    assert_eq!(asked(&mut rt), [""; 0]);
+    let place = |rt: &Runtime<App>| {
+        let pane = rt.state.tab().pane();
+        (pane.visible.clone(), pane.back.len(), pane.forward.len())
+    };
+    let before = place(&rt);
+    assert!(before.0.start > 10 && before.1 == 1, "{before:?}");
+    rt.update(|s, tx| s.open_in_front(&b, false, tx));
+    assert_eq!(asked(&mut rt), ["/b.svg"]);
+    assert_eq!(place(&rt), before);
+
+    // From the file manager, in the half of a split that doesn't have the keyboard.
+    rt.update(|s, _| s.open_split_of(&a));
+    asked(&mut rt);
+    assert_eq!(current(&rt), Some(a));
+    rt.update(|s, tx| s.open_paths(&[b], tx));
+    assert_eq!(asked(&mut rt), ["/b.svg"]);
+}
+
+#[test]
+fn a_page_of_many_remote_pictures_is_looked_through_once_not_for_each() {
+    const MANY: usize = 2000;
+    let server = Server::new(|_, _, _| {
+        std::thread::sleep(std::time::Duration::from_secs(60));
+        false
+    });
+    let dir = fixture();
+    let text: String = (0..MANY).map(|i| format!("![]({}/{i}.svg) ", server.url)).collect();
+    std::fs::write(dir.join("many.md"), text).unwrap();
+    let mut rt = runtime(Vec::new());
+    rt.update(|s, tx| {
+        s.media.setup(Arc::new(|| {}));
+        s.open_in_front(&dir.join("many.md"), false, tx);
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.media.loading());
+    // Once as they're started, and once each frame.
+    let looked = rt.state.media.looked();
+    assert!((MANY..20 * MANY).contains(&looked), "{looked}");
+}
+
+#[test]
 fn a_document_opened_again_gets_the_pictures_a_dropped_line_left_out() {
     use crate::media::{Asset, image_key};
     let up = Arc::new(std::sync::atomic::AtomicBool::new(false));
