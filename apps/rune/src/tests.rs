@@ -1574,6 +1574,8 @@ fn a_reload_keeps_the_line_being_read_wherever_it_moves_to() {
     let write = |rt: &mut Runtime<App>, text: String| {
         std::fs::write(&path, text).unwrap();
         rt.update(|s, tx| {
+            // However long this machine took over the last one.
+            s.tab_mut().panes[0].doc.as_mut().unwrap().rest = 0.0;
             s.handle_changes(std::slice::from_ref(&path), tx);
         });
         for dt in [0.12, 0.05, 0.05, 0.02] {
@@ -1672,6 +1674,8 @@ fn a_save_in_two_steps_keeps_the_document_and_its_place() {
     };
     let change = |rt: &mut Runtime<App>| {
         rt.update(|s, tx| {
+            // However long this machine took over the last one.
+            s.tab_mut().panes[0].doc.as_mut().unwrap().rest = 0.0;
             s.handle_changes(std::slice::from_ref(&path), tx);
         });
     };
@@ -1924,6 +1928,67 @@ fn an_html_page_written_again_and_again_is_not_started_over_faster() {
     }
     rt.frame(0.12);
     assert_eq!(crate::webview::take_reloaded().len(), 1);
+}
+
+#[test]
+fn an_html_page_written_in_the_same_tick_of_the_disks_clock_still_shows() {
+    let dir = fixture();
+    let page = crate::files::normalize(&dir.join("page.html"));
+    let write = |text: &str, at: std::time::SystemTime| {
+        std::fs::write(&page, text).unwrap();
+        std::fs::File::options().write(true).open(&page).unwrap().set_modified(at).unwrap();
+    };
+    let now = std::time::SystemTime::now();
+    write("<p>One</p>", now);
+    let mut rt = runtime(vec![page.clone()]);
+    rt.state.tab_mut().panes[0].doc.as_mut().unwrap().html = true;
+    let _ = crate::webview::take_reloaded();
+    let mut change = |path: &Path| {
+        rt.update(|s, tx| {
+            s.handle_changes(&[path.to_path_buf()], tx);
+        });
+        rt.frame(0.05);
+        assert!(crate::webview::take_reloaded().is_empty(), "no faster than it was");
+        rt.frame(0.06);
+        crate::webview::take_reloaded().len()
+    };
+    write("<p>Two</p>", now);
+    assert_eq!(change(&page), 1, "as long, and written at the same time");
+    assert_eq!(change(page.parent().unwrap()), 0, "only its folder changed");
+}
+
+#[test]
+fn find_looks_again_only_when_its_own_document_reloads() {
+    let dir = fixture();
+    let (path, mut rt) = long_runtime(&dir, 100);
+    let other = crate::files::normalize(&dir.join("other.md"));
+    std::fs::write(&other, paragraphs(5)).unwrap();
+    rt.update(|s, tx| {
+        s.open_in_front(&other, true, tx);
+        s.run(Cmd::SelectTab(0), tx);
+        s.run(Cmd::Find, tx);
+        s.find.as_mut().unwrap().query.replace_text("Paragraph");
+        s.find_changed(tx);
+    });
+    // The recents changed, which looks again too.
+    rt.frame(0.02);
+    let matches = |rt: &Runtime<App>| rt.state.find.as_ref().unwrap().matches.len();
+    assert_eq!(matches(&rt), 100);
+    let mut write = |path: &PathBuf, n: usize| {
+        std::fs::write(path, paragraphs(n)).unwrap();
+        // Only looking again finds any.
+        let find = rt.state.find.as_mut().unwrap();
+        (find.matches, find.current) = (Vec::new(), None);
+        rt.update(|s, tx| {
+            s.handle_changes(std::slice::from_ref(path), tx);
+        });
+        rt.frame(0.12);
+        let shows = rt.state.tabs.iter().filter_map(|t| t.pane().doc.as_ref());
+        assert!(shows.into_iter().any(|d| d.path == *path && d.doc.blocks.len() == n));
+        matches(&rt)
+    };
+    assert_eq!(write(&other, 6), 0);
+    assert_eq!(write(&path, 101), 101);
 }
 
 #[test]
@@ -2585,6 +2650,15 @@ fn a_document_changed_while_it_was_being_read_shows_at_once() {
         crate::reader::plain_text(&doc.doc)
     };
     assert_eq!((text(0), text(1)), ("Now.".into(), "It is now.".into()));
+
+    let versions = |rt: &Runtime<App>| -> Vec<u64> {
+        rt.state.tabs.iter().map(|t| t.pane().doc.as_ref().unwrap().version).collect()
+    };
+    let loaded = versions(&rt);
+    for _ in 0..4 {
+        rt.frame(0.4);
+    }
+    assert_eq!(versions(&rt), loaded, "one load did for both tabs");
 }
 
 #[test]

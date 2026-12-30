@@ -762,6 +762,8 @@ impl App {
                 let names = doc.path.ancestors().chain(real.ancestors());
                 if names.filter_map(Path::file_name).any(|n| self.changed_unread.contains(n)) {
                     let (path, now) = (doc.path.clone(), self.clock);
+                    // Another tab's copy may be waiting to reload: this one does for both.
+                    self.reloads.retain(|r| r.path != path);
                     self.reloads.push(Reload {
                         path,
                         due: now,
@@ -1338,9 +1340,8 @@ impl App {
                 (rest, page) = (rest.min(d.rest), page || d.html);
             }
             // A web view starts a page over each time, so it isn't given one faster either.
-            let quick = r.named && !page;
             let mut look = r.due;
-            if quick && !r.doubted && !selecting {
+            if r.named && !page && !r.doubted && !selecting {
                 look = (look - RELOAD_WAIT + RELOAD_LOOK).min(r.since + RELOAD_WAIT);
             }
             let look = if rest.is_finite() { look.max(rest) } else { look };
@@ -1352,7 +1353,7 @@ impl App {
             let started = std::time::Instant::now();
             let stamp = stamp(&r.path);
             let recent = |at: SystemTime| at.elapsed().map_or(true, |t| t < STAMP_DOUBT);
-            let doubt = stamp.0.is_none_or(|at| quick && recent(at));
+            let doubt = stamp.0.is_none_or(|at| r.named && recent(at));
             let stale: Vec<u64> = self
                 .tabs
                 .iter()
@@ -1382,6 +1383,7 @@ impl App {
             }
             // Loaded once for all the panes that show it.
             let loaded = LoadedDoc::from_text(r.path.clone(), 0, stamp, &text);
+            let found = self.find.as_ref().is_some_and(|f| stale.contains(&f.pane));
             for id in stale {
                 self.hold_place(id, tx);
                 let version = self.id();
@@ -1403,7 +1405,9 @@ impl App {
                     crate::webview::reload(&self.key, id);
                 }
             }
-            self.refresh_find();
+            if found {
+                self.refresh_find();
+            }
             let took = started.elapsed().as_secs_f64();
             let docs = self.tabs.iter_mut().flat_map(|t| &mut t.panes);
             for doc in docs.filter_map(|p| p.doc.as_mut()).filter(|d| d.path == r.path) {
