@@ -173,7 +173,7 @@ priv fn sized(lw: f32, lh: f32) -> Sized {
 /// links to in files (`linked.blood`) when it's a file itself, in `dir`.
 priv fn raster(move key: str, data: [u8], dir: Option<str>) -> Landed needs { std.sys.Fs, std.sys.Env } {
     match draw_in(data, dir) {
-        .Ok((w, h, rgba, size)) => .Raster { key, w, h, rgba, size, motion: .None }
+        .Ok((w, h, rgba, size)) => .Raster { key, w, h, rgba, size, motion: .None, less: false }
         .Err(e) => .Failed(move key, move e)
     }
 }

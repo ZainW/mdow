@@ -1637,10 +1637,17 @@ static bool frame_shown(const UiGpu *g, const Frame *f) {
     return true;
 }
 
+// Leaves the last frame on the screen. The memory an upload went through is freed only when the
+// card is asked what it has finished, and no frame drawn after this one may come to ask.
+static bool leave_shown(UiGpu *g) {
+    if (!g->warm && g->device) wgpuDevicePoll(g->device, false, NULL);
+    return g->window.again(g->window.ctx);
+}
+
 bool ui_gpu_show_again(UiGpu *g) {
     if (!g || !g->kept.shown || g->post_next) return false;
     if (g->kept.atlas_age != ui_text_atlas_age(g->text) || ui_text_atlas_spent(g->text)) return false;
-    return g->window.again(g->window.ctx);
+    return leave_shown(g);
 }
 
 static void keep_frame(UiGpu *g, const Frame *f, bool shown) {
@@ -1711,7 +1718,7 @@ uint64_t ui_gpu_render_scene(
         return 0;
     }
     g->last = frame;
-    if (frame_shown(g, &frame) && g->window.again(g->window.ctx)) return 1u;
+    if (frame_shown(g, &frame) && leave_shown(g)) return 1u;
     g->has_painted = false;
     uint64_t us = g->warm ? paint_window(g, &frame) : 0u;
     if (us == 0u) us = !g->warm || take_over(g) ? draw_frame(g, &frame) : 0u;

@@ -8316,6 +8316,63 @@ int main(void) {
     }
 }
 
+test "a Linux frame like the last one isn't drawn, but the card is asked what it has finished" {
+    if std.os.target_os() != 0 { return }
+    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let .Some(cflags) = pkg_flags("--cflags")? else { return }
+        let .Some(libs) = pkg_flags("--libs")? else { return }
+        if !std.sys.Fs.exists("pkg/bgpu-native/include/webgpu/webgpu.h")? { return }
+        let td = std.r#test.TempDir.with_prefix("ui_linux_skipped_frame")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let src = td.join("skipped.c")?
+        let bin = td.join("skipped")?
+        std.sys.write_text(src, r##"#define _POSIX_C_SOURCE 200809L
+#include <assert.h>
+#include <webgpu/webgpu.h>
+#include <webgpu/wgpu.h>
+
+static int polls, kept;
+static WGPUBool device_poll(WGPUDevice d, WGPUBool wait, const WGPUSubmissionIndex *at) { (void)d; (void)at; assert(!wait); polls++; return 1; }
+#define wgpuDevicePoll device_poll
+#include "pkg/ui/linux/wgpu_linux.c"
+
+static bool again(void *ctx) { (void)ctx; kept++; return true; }
+
+int main(void) {
+    // A window whose card has drawn an empty frame. There's no card behind it: drawing would crash.
+    UiGpu *g = new_gpu();
+    assert(g && make_lists(g));
+    g->width_pt = g->height_pt = g->px_w = g->px_h = 32u;
+    g->scale = 1.0f;
+    g->max_dim = UI_MAX_IMAGE_DIM;
+    g->surface_ok = true;
+    g->device = (WGPUDevice)g;
+    g->window.again = again;
+    Frame frame;
+    assert(prepare_frame(g, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, 0.0f, &frame));
+    keep_frame(g, &frame, true);
+    assert(polls == 0 && kept == 0);
+    assert(ui_gpu_render_scene(g, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, 0.0f) == 1u);
+    assert(kept == 1 && polls == 1);
+    assert(ui_gpu_show_again(g));
+    assert(kept == 2 && polls == 2);
+    return 0;
+}
+"##)?
+        // Nothing here draws, so it links without a graphics library.
+        let argv: Vec<str> = [cc_bin(), "-std=c23", "-pthread", "-I.", "-isystem", "pkg/bgpu-native/include", "-no-pie", "-Wl,--unresolved-symbols=ignore-all"]
+        for f in cflags { argv.push(f.clone()) }
+        argv.push(src)
+        argv.push("pkg/ui/linux/text_linux.c")
+        for f in libs { argv.push(f.clone()) }
+        for a in ["-lm", "-o", bin.clone()] { argv.push(a.clone()) }
+        assert_built(run(argv)?)
+        let ran = run([bin])?
+        assert ran.stderr == ""
+        assert ran.status is .Code(0)
+    }
+}
+
 test "a Linux image as large as the device allows draws, and a larger or refused one is turned away" {
     if std.os.target_os() != 0 { return }
     provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
