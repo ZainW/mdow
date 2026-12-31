@@ -348,7 +348,15 @@ pub struct Store {
     /// Where they're saved. A headless run (snapshots, scripts, tests) has nowhere: it starts from
     /// the defaults, so it's repeatable, and leaves the real file alone.
     priv file: Option<str> = .None
+    /// A change waits for `unsaved` instead of being saved at once.
+    priv waits: bool = false
+    /// The settings last read from the file or given out to be saved, and their revision.
+    priv kept: Prefs = Prefs {}
+    priv kept_revision: u64 = 1
 }
+
+/// Settings on their way to the disk.
+pub struct Save { priv file: str, priv prefs: Prefs }
 
 pub fn Store.open(headless: bool) -> Store needs { std.sys.Env, std.sys.Fs } {
     if headless { return Store {} }
@@ -363,7 +371,7 @@ priv fn load(file: str) -> Store needs { std.sys.Fs } {
         std.Malformed { .. } => Prefs {}
         std.json.Bad { .. } => Prefs {}
     }
-    Store { prefs, file: .Some(file.clone()) }
+    Store { kept: prefs.clone(), prefs, file: .Some(file.clone()) }
 }
 
 /// The settings as they stand.
@@ -372,16 +380,39 @@ pub fn Store.get(s: Store) -> Prefs { s.prefs.clone() }
 /// Bumped by each change, for a window to tell that its copy is old.
 pub fn Store.revision(s: Store) -> u64 { s.revision }
 
-/// Changes the settings, saves them and bumps the revision every window watches. A failure to save
-/// leaves them as changed for this run.
+/// From now on a change is saved by whoever takes it from `unsaved`: the disk may need far longer
+/// than a frame.
+pub fn Store.save_later(mut s: Store) { s.waits = true }
+
+/// The settings to save, unless they're as they were the last time. Several changes make one save.
+pub fn Store.unsaved(mut s: Store) -> Option<Save> {
+    if s.revision == s.kept_revision { return .None }
+    s.kept_revision = s.revision
+    let .Some(file) = s.file else { return .None }
+    if s.prefs == s.kept { return .None }
+    s.kept = s.prefs.clone()
+    .Some(Save { file: file.clone(), prefs: s.prefs.clone() })
+}
+
+/// A failure leaves the settings as changed for this run; the next change saves them all.
+pub fn Save.write(s: Save) needs { std.sys.Fs } { let _ = try save(s.file, write(s.prefs)) }
+
+/// Saves what comes until `saves` is closed. Of several that wait, only the newest.
+pub fn keep(saves: std.sync.Channel<Save>) needs { std.sys.Fs } {
+    loop {
+        let s = saves.recv() catch { std.sync.ChannelClosed {} => return }
+        while saves.try_recv() is .Ok(newer) { s = move newer }
+        s.write()
+    }
+}
+
+/// Changes the settings, saves them (see `save_later`) and bumps the revision every window watches.
 pub fn Store.update(mut s: Store, change: (mut Prefs) -> ()) -> Prefs needs { std.sys.Fs } {
     let before = s.prefs.clone()
     change(mut s.prefs)
     if s.prefs != before {
         s.revision += 1
-        if s.file is .Some(file) {
-            let _ = try save(file, write(s.prefs))
-        }
+        if !s.waits && s.unsaved() is .Some(now) { now.write() }
     }
     s.prefs.clone()
 }

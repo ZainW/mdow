@@ -9,6 +9,7 @@ pub enum Job {
     Companion(u64, companion.Job)
     /// Work every window shares.
     Notion(notion.Job)
+    Recents(data.recents.Job)
 }
 
 pub enum Landed {
@@ -16,6 +17,7 @@ pub enum Landed {
     Search(u64, data.search.Landed)
     Companion(u64, companion.Landed)
     Notion(notion.Landed)
+    Recents(data.recents.Landed)
 }
 
 /// Takes what the desk's windows have asked for since the last call.
@@ -32,6 +34,8 @@ fn Desk.jobs(mut d: Desk) -> Vec<Job> {
     }
     let shared = std.mem.take(mut d.shared.notion.jobs)
     for j in move shared { out.push(.Notion(move j)) }
+    let recents = std.mem.take(mut d.shared.recents.jobs)
+    for j in move recents { out.push(.Recents(move j)) }
     out
 }
 
@@ -42,9 +46,17 @@ fn Desk.land(mut d: Desk, move l: Landed) needs { std.sys.Fs } {
             d.windows[i].media.land(move l)
             d.windows[i].assets_dirty = true
         }
-        .Search(id, l) => if d.find(id) is .Some(i) { d.windows[i].folder_search.land(move l) }
+        .Search(id, l) => if d.find(id) is .Some(i) {
+            // It may have gone since the last poll: what waits doesn't start then.
+            if !d.windows[i].search_shown() {
+                let folder = d.windows[i].tab().folder.clone()
+                d.windows[i].folder_search.poll_hidden(folder)
+            }
+            d.windows[i].folder_search.land(move l)
+        }
         .Companion(id, l) => if d.find(id) is .Some(i) { d.windows[i].companion.land(move l) }
         .Notion(l) => d.shared.notion.land(move l)
+        .Recents(l) => d.shared.recents.land(move l)
     }
 }
 
@@ -86,6 +98,7 @@ pub layer Work.Real: Work needs { std.sys.Fs, std.sys.Clock, media.Works, notion
                 notion.run(move j, mut said)
                 for l in move said { out.push(.Notion(move l)) }
             }
+            .Recents(j) => out.push(.Recents(data.recents.run(j)))
             .Companion(_, _) => {}
         }
     }

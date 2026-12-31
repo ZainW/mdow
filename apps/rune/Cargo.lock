@@ -541,7 +541,6 @@ dependencies = [
  "comrak",
  "htmd",
  "latex-rust",
- "libc",
  "memchr",
  "objc2",
  "objc2-app-kit",

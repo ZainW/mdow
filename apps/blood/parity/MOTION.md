@@ -68,7 +68,7 @@ Springs are seconds, in / out, with no bounce unless one is named. Rust paths ar
 | `<details>` | `reader/blocks.rs:424` | opens at once, text out .24 | `reader/blocks.blood`, `FOLDS` | yes |
 | Text size | `app.rs` | at once | `app/commands.blood` | yes |
 | Wheel, Page Down, End, arrows, overscroll | Rune's scroll | see `page-down`, `page-end`, `line-held`, `wheel-end` | `kit/rows.blood`, `GLIDE` | yes |
-| Scroll bar | `kit-core scroll_bar/style.rs:29` | .14 / .28 | `kit/page.blood`, `BAR_FADE` | yes |
+| Scroll bar | `kit-core scroll_bar/style.rs:29`, `bar.rs` | fade .14 / .28, widen .12, hold 750 ms, hover hit delay 140 ms, track page 90 % after 300 ms then every 60 ms | `kit/bar.blood`, `BAR_FADE`, `BAR_WIDEN`, `BAR_HOLD`, `REVEAL_DELAY`, `PAGE_DELAY`, `PAGE_EVERY` | yes; rows and plain `kit.scrolled` areas share the bar and its state |
 | Caret | Rune | .5 s, starts again at any key, over the letters | `app/frame.blood`, `BLINK` | yes |
 | A reply being written | `companion/view.rs:1306`, `runtime motion/reveal_phase.rs:182` | a word .18 s, 5.5 to 20 ms apart | `kit/reveal.blood`, `REVEAL` | yes, for an answer in one piece; pieces by tests |
 | Spinner | `kit-core feedback/radar.rs:17` | a turn 1.8 s, 30 steps a second | `kit/controls.blood`, `spinner` | yes |

@@ -36,7 +36,7 @@ priv fn Rig.accessible(r: Rig) -> str {
 }
 
 test "a pasted token connects and disconnecting asks for one again" {
-    provide { std.sys.Host, ui.WindowHost, TestNotionSettings, Work.Real, secrets.Store.Memory } {
+    provide { std.sys.Host, ui.WindowHost, TestNotionSettings, Work.Real, secrets.Store.Memory, tls.Disabled } {
         let temp = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move temp)
         let env = std.sys.EnvMap.from([("TMPDIR", temp.path().clone())])?
@@ -89,7 +89,7 @@ test "a pasted token connects and disconnecting asks for one again" {
 }
 
 test "a token the keychain cannot keep lasts for the run and says so" {
-    provide { std.sys.Host, ui.WindowHost, TestNotionSettings, Work.Real, secrets.Store.Memory } {
+    provide { std.sys.Host, ui.WindowHost, TestNotionSettings, Work.Real, secrets.Store.Memory, tls.Disabled } {
         let temp = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move temp)
         let env = std.sys.EnvMap.from([("TMPDIR", temp.path().clone())])?

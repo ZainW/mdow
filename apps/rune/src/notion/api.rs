@@ -195,29 +195,33 @@ impl Api {
         Entry::from_json(&page).ok_or(Error::Missing)
     }
 
-    /// A page's text. Notion leaves parts out of a very long one, and those are asked for after.
-    pub fn markdown(&self, way: &Way, id: &str) -> Result<String, Error> {
-        let get = |id: &str| {
-            let page =
-                self.call(way, &format!("/v1/pages/{id}/markdown?markdown_version=v2"), None)?;
-            let text = page.get("markdown").and_then(Value::as_str).ok_or(Error::Missing)?;
-            Ok((text.to_string(), page))
-        };
-        let (mut text, page) = get(id)?;
+    /// A page's text, and the parts Notion left out of it, as it does of a very long one. They're
+    /// asked for with [`Api::complete`].
+    pub fn markdown(&self, way: &Way, id: &str) -> Result<(String, Vec<String>), Error> {
+        let page = self.call(way, &format!("/v1/pages/{id}/markdown?markdown_version=v2"), None)?;
+        let text = page.get("markdown").and_then(Value::as_str).ok_or(Error::Missing)?;
         let left_out = page.get("unknown_block_ids").and_then(Value::as_array);
+        let left_out = left_out.into_iter().flatten().filter_map(Value::as_str);
+        Ok((text.into(), left_out.take(MAX_LEFT_OUT).map(str::to_string).collect()))
+    }
+
+    /// Puts the parts that were `left_out` in `text`.
+    pub fn complete(&self, way: &Way, text: &mut String, left_out: &[String]) {
         // The same list has what the token's owner can't see, so not every one has an answer.
-        for block in left_out.into_iter().flatten().filter_map(Value::as_str).take(MAX_LEFT_OUT) {
-            if let Some(at) = left_out_at(&text, block)
-                && let Ok((part, _)) = get(block)
+        for block in left_out {
+            if let Some(at) = left_out_at(text, block)
+                && let Ok((part, _)) = self.markdown(way, block)
             {
                 text.replace_range(at, &part);
             }
         }
-        Ok(text)
     }
 
     /// A picture's bytes, from a link that needs no token.
     pub fn picture(&self, url: &str) -> Option<Vec<u8>> {
+        // The tests' servers have no certificate.
+        #[cfg(test)]
+        let url = &url.replace("https://127.0.0.1:", "http://127.0.0.1:");
         let config = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(60)));
         let response = ureq::Agent::new_with_config(config.build()).get(url).call().ok()?;
         response.into_body().with_config().limit(MAX_BYTES).read_to_vec().ok()

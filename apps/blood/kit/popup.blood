@@ -3,6 +3,7 @@ namespace kit
 pub struct PopupItem {
     pub id: str = ""
     pub title: str = ""
+    /// The system's picture for it, by Apple's name, where the system draws the menu.
     pub symbol: str = ""
     pub separator: bool = false
     pub enabled: bool = true
@@ -21,7 +22,12 @@ pub fn PopupItem.line() -> PopupItem { PopupItem { separator: true } }
 pub struct PopupMenu {
     pub items: Vec<PopupItem> = []
     pub state: MenuState = MenuState {}
+    /// A system's own menu opens with its ticked item over what it hangs from.
+    pub covers: bool = false
 }
+
+/// What it hangs from: a rect, or a point.
+pub fn PopupMenu.from(menu_: PopupMenu) -> ui.Rect { menu_.state.anchor }
 
 pub fn PopupMenu.new() -> PopupMenu { PopupMenu {} }
 
@@ -94,24 +100,13 @@ priv fn popup_level(items: [PopupItem], from: u64) -> Vec<MenuItem> {
     for i in 0..items.len() {
         let item: view PopupItem = items[i]
         rows.push(MenuItem {
-            id: n.to_u32(), title: item.title.clone(), icon: popup_symbol(item.symbol)
-            rule: item.separator, enabled: item.enabled, tickable: ticks && item.symbol.is_empty(), ticked: item.ticked
+            id: n.to_u32(), title: item.title.clone(), icon: .None
+            rule: item.separator, enabled: item.enabled, tickable: ticks, ticked: item.ticked
             sub: popup_level(item.sub, n + 1)
         })
         n += 1 + popup_size(item.sub)
     }
     move rows
-}
-
-priv fn popup_symbol(symbol: str) -> Option<Icon> {
-    match symbol {
-        "folder" => .Some(kit.icons.FOLDER)
-        "doc.on.clipboard" | "link" => .Some(kit.icons.COPY)
-        "pencil" | "square.and.pencil" => .Some(kit.companion.icons.PENCIL)
-        "arrow.clockwise" => .Some(kit.companion.icons.UNDO)
-        "rectangle.split.2x1" => .Some(kit.icons.SIDEBAR)
-        _ => .None
-    }
 }
 
 /// Menu at the model's anchor, last in the root stack.

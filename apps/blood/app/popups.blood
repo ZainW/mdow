@@ -1,5 +1,5 @@
-/// The pop-up menus: a document's, a file's, and More Actions. Linux draws none of its own, so
-/// the window does.
+/// The pop-up menus: a document's, a file's, and More Actions. A Mac opens them as its own
+/// (`mdow.mac`). Linux draws none, so the window does.
 namespace mdow.popups
 
 /// What a menu was opened on, for the item picked in it.
@@ -20,15 +20,17 @@ pub enum About {
 pub struct Popup {
     pub menu: kit.PopupMenu
     pub about: About
+    /// The system was asked to open it.
+    pub asked: bool = false
 }
 
-fn item(id: str, title: str) -> kit.PopupItem { kit.PopupItem.new(id, title) }
+fn item(id: str, title: str, symbol: str = "") -> kit.PopupItem { kit.PopupItem { symbol: symbol.clone(), ..kit.PopupItem.new(id, title) } }
 
 /// The document's context menu, at the pointer: copying the selection or the code block under it.
 pub fn reader(g: mdow.Shared, mut s: mdow.App, code: Option<str>, at: ui.Rect) {
     let selected: Option<str> = if data.space.trim(s.selection.text()).is_empty() { .None } else { .Some(s.selection.text().to_owned()) }
     let menu = kit.PopupMenu.at(at.x, at.y)
-    if code.is_some() { menu.push(item("code", "Copy Code Block")) }
+    if code.is_some() { menu.push(item("code", "Copy Code Block", "doc.on.doc")) }
     if selected.is_some() {
         menu.push(item("copy", "Copy"))
         // The dictionary is the Mac's, and so is the voice.
@@ -91,21 +93,21 @@ pub fn file(g: mdow.Shared, mut s: mdow.App, path: str, recent: bool, at: ui.Rec
 pub fn more(g: mdow.Shared, mut s: mdow.App, at: ui.Rect) {
     let menu = kit.PopupMenu.under(at)
     if s.notion_page(g).is_some() {
-        menu.push(item("finder", "Open in Notion"))
-        menu.push(item("copy", "Copy Link"))
+        menu.push(item("finder", "Open in Notion", "arrow.up.right.square"))
+        menu.push(item("copy", "Copy Link", "link"))
     } else {
-        menu.push(item("editor", "Open in Editor"))
-        menu.push(item("finder", data.platform.SHOW_IN_FILES))
-        menu.push(item("copy", "Copy Path"))
+        menu.push(item("editor", "Open in Editor", "square.and.pencil"))
+        menu.push(item("finder", data.platform.SHOW_IN_FILES, "folder"))
+        menu.push(item("copy", "Copy Path", "doc.on.clipboard"))
     }
-    if data.platform.MAC { menu.push(item("share", "Share…")) }
+    if data.platform.MAC { menu.push(item("share", "Share…", "square.and.arrow.up")) }
     menu.push(kit.PopupItem.line())
-    menu.push(item("split", if s.tab().panes.len() > 1 { "Close Split View" } else { "Split View" }))
-    menu.push(item("reload", "Reload"))
+    menu.push(item("split", if s.tab().panes.len() > 1 { "Close Split View" } else { "Split View" }, "rectangle.split.2x1"))
+    menu.push(item("reload", "Reload", "arrow.clockwise"))
     if data.platform.MAC {
         menu.push(kit.PopupItem.line())
-        menu.push(item("pdf", "Export as PDF…"))
-        menu.push(item("print", "Print…"))
+        menu.push(item("pdf", "Export as PDF…", "doc.richtext"))
+        menu.push(item("print", "Print…", "printer"))
     }
     s.popup = .Some(Popup { menu: move menu, about: .More })
 }
