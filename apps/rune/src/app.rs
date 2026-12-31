@@ -322,6 +322,8 @@ pub struct QuickOpen {
 
 /// How long typing pauses before Notion is asked.
 const ASK_WAIT: f64 = 0.25;
+/// Wakes a window whose remote pictures wait for a server that may have fallen silent.
+const REMOTE_WAKE: rune::WakeKey = rune::WakeKey::new(1);
 
 impl QuickOpen {
     pub fn new(query: &str, notion_only: bool) -> QuickOpen {
@@ -514,6 +516,14 @@ thread_local! {
 }
 
 const SQUEEZED_CARD: f32 = 280.0;
+
+/// What the pictures of `docs` are kept under.
+fn pictures_in(docs: &[Arc<Doc>], st: &reader::blocks::ReadStyle) -> HashSet<String> {
+    let mut wanted = Vec::new();
+    let blocks = docs.iter().flat_map(|doc| &doc.blocks);
+    blocks.for_each(|b| reader::blocks::wanted(b, st, &mut wanted));
+    wanted.iter().map(|w| w.key(0)).collect()
+}
 
 impl App {
     pub fn new(key: String, paths: Vec<PathBuf>) -> App {
@@ -725,6 +735,7 @@ impl App {
         }
         let landed = self.media.poll();
         changed |= landed;
+        self.assets_dirty |= std::mem::take(&mut self.media.again);
         // A theme change (the setting, the system's, or `omarchy theme set`) redraws the window
         // and the diagrams and formulas in it.
         if crate::omarchy::revision() != self.theme_revision {
@@ -748,6 +759,10 @@ impl App {
         if self.assets_dirty || self.assets_fit != self.picture_fit() {
             self.assets_dirty = false;
             self.request_assets();
+        }
+        if let Some(wait) = self.media.poll_in() {
+            // Keyed, so each replaces the last, and none follows once nothing waits.
+            tx.wake_after_key(REMOTE_WAKE, wait);
         }
         let mut changes = self.watcher.changes();
         if std::mem::take(&mut self.watcher.missed) {
@@ -1020,12 +1035,14 @@ impl App {
         use reader::blocks::Wanted;
         let (p, st) = (self.palette(), self.read_style());
         let mut wanted = Vec::new();
-        for tab in &self.tabs {
-            for pane in &tab.panes {
-                if let Some(d) = &pane.doc {
-                    for b in &d.doc.blocks[near(&pane.visible, d.doc.blocks.len())] {
-                        reader::blocks::wanted(b, &st, &mut wanted);
-                    }
+        // The tab in front first, and in each document what's on screen, then what's below it.
+        let (behind, front) = self.tabs.split_at(self.front());
+        for pane in front.iter().chain(behind).flat_map(|tab| &tab.panes) {
+            if let Some(d) = &pane.doc {
+                let near = near(&pane.visible, d.doc.blocks.len());
+                let top = pane.visible.start.clamp(near.start, near.end);
+                for b in d.doc.blocks[top..near.end].iter().chain(&d.doc.blocks[near.start..top]) {
+                    reader::blocks::wanted(b, &st, &mut wanted);
                 }
             }
         }
@@ -1044,7 +1061,7 @@ impl App {
                 Wanted::Image(_) if self.assets_fit.is_infinite() => {}
                 // Still on its way from Notion.
                 Wanted::Image(doc::ImageSrc::File(path)) if notion::awaits(path) => {}
-                Wanted::Image(src) => self.media.request_image(src),
+                Wanted::Image(src) => self.media.queue_image(src),
                 Wanted::Math(tex, size) => self.media.request_math(tex, &p, *size),
                 Wanted::InlineMath(tex, size) => self.media.request_inline_math(tex, &p, *size),
             }
@@ -1052,7 +1069,20 @@ impl App {
         let palettes = [Some(p.id), self.media.before];
         let keys =
             palettes.into_iter().flatten().flat_map(|id| wanted.iter().map(move |w| w.key(id)));
-        self.media.retain(&keys.collect());
+        let keys: Vec<String> = keys.collect();
+        self.media.fetch_in_order(&keys);
+        self.media.retain(&keys.into_iter().collect());
+    }
+
+    /// Has the pictures of pane `id`'s document that couldn't be fetched tried again, as it's
+    /// opened or reloaded.
+    fn retry_pictures(&mut self, id: u64) {
+        let st = self.read_style();
+        let Some(doc) = self.pane(id).and_then(|p| Some(p.doc.as_ref()?.doc.clone())) else {
+            return;
+        };
+        self.media.retry_remote(|| pictures_in(&[doc], &st));
+        self.assets_dirty = true;
     }
 
     fn let_pictures_go(&mut self, changed: bool) {
@@ -1411,6 +1441,8 @@ impl App {
     pub fn open_in_front(&mut self, path: &Path, new_tab: bool, tx: &mut Tx) {
         let pane = self.tab().pane().id;
         self.open_document(pane, path, None, new_tab, tx);
+        // One that's there already stays as it is, but for the pictures it lacks.
+        self.retry_pictures(self.tab().pane().id);
     }
 
     /// The tab a newly opened document goes in: an empty current tab, else (with "open in
@@ -1434,12 +1466,13 @@ impl App {
     /// shows its README, which may be the next path).
     fn open_or_select(&mut self, path: &Path) {
         let path = files::normalize(path);
-        if let Some(ti) = self
-            .tabs
-            .iter()
-            .position(|t| t.panes.iter().any(|pane| pane.path() == Some(path.as_path())))
+        let mut panes =
+            self.tabs.iter().enumerate().flat_map(|(ti, t)| t.panes.iter().map(move |p| (ti, p)));
+        if let Some((ti, id)) =
+            panes.find(|(_, p)| p.path() == Some(path.as_path())).map(|(ti, p)| (ti, p.id))
         {
             self.active = ti;
+            self.retry_pictures(id);
             return;
         }
         if path.is_dir() {
@@ -1502,7 +1535,7 @@ impl App {
             self.prefs = prefs::update(|p| p.note_recent(&path));
             recents::opened(&path);
         }
-        self.assets_dirty = true;
+        self.retry_pictures(id);
         self.watch_dirty = true;
         self.refresh_find();
     }
@@ -1653,6 +1686,10 @@ impl App {
         if i < self.tabs.len() {
             crate::perf::mark(format!("switch to tab {}", i + 1));
             self.active = i;
+            let st = self.read_style();
+            let panes = self.tabs[i].panes.iter();
+            let docs: Vec<_> = panes.filter_map(|p| Some(p.doc.as_ref()?.doc.clone())).collect();
+            self.media.shown_again(|| pictures_in(&docs, &st));
             self.close_find();
             tx.set_title(self.window_title());
         }
@@ -1820,7 +1857,7 @@ impl App {
         if html {
             crate::webview::reload(&self.key, id);
         }
-        self.assets_dirty = true;
+        self.retry_pictures(id);
         self.let_pictures_go(true);
         self.refresh_find();
     }
@@ -1958,7 +1995,7 @@ impl App {
         pane.visible = 0..0;
         pane.place = vec![rune::ScrollAnchor::new(reader::row_key(id, loc.row as u32), loc.offset)];
         self.find_origin = loc.row;
-        self.assets_dirty = true;
+        self.retry_pictures(id);
         self.watch_dirty = true;
         self.refresh_find();
         tx.instant();
