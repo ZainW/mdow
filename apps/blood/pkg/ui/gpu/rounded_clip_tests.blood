@@ -1,5 +1,5 @@
 /// Regression tests for the 32-byte rounded-rect `ClipRect` ABI, conservative nested clip
-/// intersection, rounded-clip pointer hit-testing, `build-shaders.sh --check`, iOS flag masking,
+/// intersection, rounded-clip pointer hit-testing, iOS flag masking,
 /// `tools/ui-preview/build.sh` companion-package staging, and live headless Metal clipping.
 namespace ui.rounded_clip_tests
 
@@ -938,60 +938,6 @@ test "bordered scroll endpoints and sticky list rows inset by border_w" {
     assert wl.slab.laid.target[r1b].y == 26.0
 }
 
-test "build-shaders.sh reports FAILED on stderr when a check fails" {
-    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
-        let td = std.r#test.TempDir.with_prefix("ui_shader_parity_fail")?
-        defer std.r#test.TempDir.close_quiet(move td)
-        let dir = td.path()
-        let fail_script = r##"set -eu
-d="$1/ui"
-mkdir -p "$d/linux" "$d/mac" "$d/win"
-cp pkg/ui/build-shaders.sh "$d/build-shaders.sh"
-cp pkg/ui/linux/shaders.wgsl.inc "$d/linux/shaders.wgsl.inc"
-cp pkg/ui/mac/shaders.metal.inc "$d/mac/shaders.metal.inc"
-cp pkg/ui/mac/ui_types.metal.inc "$d/mac/ui_types.metal.inc"
-cp pkg/ui/win/shaders.hlsl "$d/win/shaders.hlsl"
-: > "$d/ui_clips.h"
-echo 'exit 0' > "$d/mac/build-metallib.sh"
-echo 'exit 0' > "$d/win/build-dxil.sh"
-exec sh "$d/build-shaders.sh" --check
-"##
-        let failed = run_cmd(["sh", "-c", fail_script, "sh", dir])?
-        assert !(failed.status is .Code { code: 0 })
-        assert !failed.stdout.contains("shader-parity: ok")
-        assert failed.stderr.contains("shader-parity: FAILED")
-    }
-}
-
-test "build-metallib.sh --check falls back to sha256sum and errors without a hash tool" {
-    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
-        let td = std.r#test.TempDir.with_prefix("ui_metallib_hash")?
-        defer std.r#test.TempDir.close_quiet(move td)
-        let dir = td.path()
-        let hash_script = r##"set -eu
-bin="$1/bin-$2"
-mkdir -p "$bin"
-sh_bin=$(command -v sh)
-for t in cat cmp dirname sed printf; do
-    p=$(command -v "$t" || true)
-    case "$p" in /*) ln -sf "$p" "$bin/$t" ;; esac
-done
-if [ "$2" = "sha256sum" ]; then
-    s=$(command -v sha256sum || true)
-    case "$s" in /*) ln -sf "$s" "$bin/sha256sum" ;; *) echo SKIP; exit 0 ;; esac
-fi
-PATH="$bin" exec "$sh_bin" pkg/ui/mac/build-metallib.sh --check
-"##
-        let missing = run_cmd(["sh", "-c", hash_script.clone(), "sh", dir.clone(), "none"])?
-        assert !(missing.status is .Code { code: 0 })
-        assert missing.stderr.contains("need shasum or sha256sum")
-        assert !missing.stderr.contains("Stale Metal library")
-
-        let fallback = run_cmd(["sh", "-c", hash_script, "sh", dir, "sha256sum"])?
-        assert fallback.status is .Code { code: 0 }
-    }
-}
-
 namespace ui.engine
 
 @budget(max_heap_allocs: 0)
@@ -1148,4 +1094,64 @@ test "clip index operations perform zero heap allocations" {
     exercise_clip_index_zero_alloc(
         mut index, mut tiny_index, mut clips, mut tiny_clips, mut full_clips,
     )
+}
+
+priv fn run_cmd(argv: Vec<str>) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command(argv[0u64])
+    for i in 1..argv.len() { std.sys.arg(mut cmd, argv[i]) }
+    std.sys.Process.run_status(cmd)?
+}
+
+test "build-shaders.sh reports FAILED on stderr when a check fails" {
+    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let td = std.r#test.TempDir.with_prefix("ui_shader_parity_fail")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let dir = td.path()
+        let fail_script = r##"set -eu
+d="$1/ui"
+mkdir -p "$d/linux" "$d/mac" "$d/win"
+cp pkg/ui/build-shaders.sh "$d/build-shaders.sh"
+cp pkg/ui/linux/shaders.wgsl.inc "$d/linux/shaders.wgsl.inc"
+cp pkg/ui/mac/shaders.metal.inc "$d/mac/shaders.metal.inc"
+cp pkg/ui/mac/ui_types.metal.inc "$d/mac/ui_types.metal.inc"
+cp pkg/ui/win/shaders.hlsl "$d/win/shaders.hlsl"
+: > "$d/ui_clips.h"
+echo 'exit 0' > "$d/mac/build-metallib.sh"
+echo 'exit 0' > "$d/win/build-dxil.sh"
+exec sh "$d/build-shaders.sh" --check
+"##
+        let failed = run_cmd(["sh", "-c", fail_script, "sh", dir])?
+        assert !(failed.status is .Code { code: 0 })
+        assert !failed.stdout.contains("shader-parity: ok")
+        assert failed.stderr.contains("shader-parity: FAILED")
+    }
+}
+
+test "build-metallib.sh --check falls back to sha256sum and errors without a hash tool" {
+    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let td = std.r#test.TempDir.with_prefix("ui_metallib_hash")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let dir = td.path()
+        let hash_script = r##"set -eu
+bin="$1/bin-$2"
+mkdir -p "$bin"
+sh_bin=$(command -v sh)
+for t in cat cmp dirname sed printf; do
+    p=$(command -v "$t" || true)
+    case "$p" in /*) ln -sf "$p" "$bin/$t" ;; esac
+done
+if [ "$2" = "sha256sum" ]; then
+    s=$(command -v sha256sum || true)
+    case "$s" in /*) ln -sf "$s" "$bin/sha256sum" ;; *) echo SKIP; exit 0 ;; esac
+fi
+PATH="$bin" exec "$sh_bin" pkg/ui/mac/build-metallib.sh --check
+"##
+        let missing = run_cmd(["sh", "-c", hash_script.clone(), "sh", dir.clone(), "none"])?
+        assert !(missing.status is .Code { code: 0 })
+        assert missing.stderr.contains("need shasum or sha256sum")
+        assert !missing.stderr.contains("Stale Metal library")
+
+        let fallback = run_cmd(["sh", "-c", hash_script, "sh", dir, "sha256sum"])?
+        assert fallback.status is .Code { code: 0 }
+    }
 }

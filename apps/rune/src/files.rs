@@ -514,11 +514,11 @@ pub fn display_name(path: &Path) -> String {
         .unwrap_or_else(|| path.display().to_string())
 }
 
-/// The icon a folder or document is listed with.
-pub fn glyph(path: &Path) -> &'static rune::Icon {
+/// The icon a recent folder or document is listed with.
+pub fn glyph(path: &Path, kind: crate::recents::Kind) -> &'static rune::Icon {
     if crate::notion::page_id(path).is_some() {
         &crate::icons::NOTION
-    } else if path.is_dir() {
+    } else if kind == crate::recents::Kind::Folder {
         &crate::icons::FOLDER
     } else {
         &crate::icons::DOC

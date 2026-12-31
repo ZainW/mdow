@@ -194,3 +194,87 @@ test "a_cut_title_shows_its_tip_over_its_words_alone" {
         assert !r.side_tip(whole.x + 60.0, whole.y + 18.0)
     }
 }
+
+test "a faded quick-open bar lets a click through to the row under it" {
+    provide { std.sys.Host, ui.WindowHost, SidebarWork } {
+        let r = sidebar_rig([])?
+        defer r.close()
+        r.side_msg(.Run(.QuickOpen))
+        r.frame(1.0 / 60.0)
+        r.frame(1.0 / 60.0)
+        assert r.state().quick_open.is_some()
+        assert !r.state().bars.quick_open.shown
+        let row = r.side_rect("qo-0")
+        let x = row.x + row.w - 4.0
+        let y = row.y + row.h / 2.0
+        r.pointer_move(x, y)
+        r.pointer_down(x, y)
+        r.pointer_up(x, y)
+        r.frame(1.0 / 60.0)
+        assert r.state().quick_open.is_none()
+    }
+}
+
+
+test "the quick-open bar shows, follows and fades" {
+    provide { std.sys.Host, ui.WindowHost, SidebarWork } {
+        let r = sidebar_rig([])?
+        defer r.close()
+        r.side_msg(.Run(.QuickOpen))
+        r.frame(1.0 / 60.0)
+        r.frame(1.0 / 60.0)
+        let list = r.side_rect("quick-open-list")
+        let b = r.state().bars.quick_open
+        assert b.total > b.view && b.view > 100.0 && !b.shown
+        r.wheel(list.x + list.w * 0.5, list.y + list.h * 0.5, 0.0, 120.0)
+        r.frame(1.0 / 60.0)
+        let b = r.state().bars.quick_open
+        assert b.shown && b.offset > 0.0
+        let .Some(id) = element(r.scene, "quick-open-list") else { assert false; return }
+        assert std.f32.abs(b.offset - r.scene.scroll_of(id)) < 0.5
+        let .Some(thumb) = r.presented("quick-open-list-frame/bar/visual/track/thumb") else { assert false; return }
+        // Near the edge reveals without widening; anywhere on the bar's strip it widens.
+        r.pointer_move(list.x + list.w - 17.0, thumb.y + thumb.h * 0.5)
+        r.frame(0.3)
+        let .Some(thin) = r.presented("quick-open-list-frame/bar/visual/track/thumb") else { assert false; return }
+        assert std.f32.abs(thin.w - 6.0) < 0.2
+        r.pointer_move(list.x + list.w - 7.0, if thumb.y > list.y + 40.0 { list.y + 10.0 } else { list.y + list.h - 10.0 })
+        r.frame(0.3)
+        let .Some(wide) = r.presented("quick-open-list-frame/bar/visual/track/thumb") else { assert false; return }
+        assert std.f32.abs(wide.w - 10.0) < 0.2
+        r.pointer_move(list.x + 10.0, list.y + 10.0)
+        r.frame(0.1)
+        assert r.state().bars.quick_open.shown
+        r.frame(0.8)
+        assert !r.state().bars.quick_open.shown
+    }
+}
+
+test "dragging the quick-open bar and paging with it leave the field its keys" {
+    provide { std.sys.Host, ui.WindowHost, SidebarWork } {
+        let r = sidebar_rig([])?
+        defer r.close()
+        r.side_msg(.Run(.QuickOpen))
+        for _ in 0..3 { r.frame(1.0 / 60.0) }
+        let list = r.side_rect("quick-open-list")
+        r.wheel(list.x + list.w * 0.5, list.y + list.h * 0.5, 0.0, 40.0)
+        r.frame(1.0 / 60.0)
+        let had = r.scene.focused()
+        assert !had.is_none()
+        let x = list.x + list.w - 7.0
+        let .Some(thumb) = r.presented("quick-open-list-frame/bar/visual/track/thumb") else { assert false; return }
+        r.pointer_down(x, thumb.y + 4.0)
+        assert r.state().bars.quick_open.held
+        r.pointer_move(x, thumb.y + 30.0)
+        r.pointer_up(x, thumb.y + 30.0)
+        r.frame(1.0 / 60.0)
+        assert r.state().bars.quick_open.offset > 40.0 && r.scene.focused() == had
+        r.pointer_down(x, list.y + list.h - 6.0)
+        r.pointer_up(x, list.y + list.h - 6.0)
+        r.frame(1.0 / 60.0)
+        assert r.scene.focused() == had
+        r.key(.Escape, ui.Mods {})
+        r.frame(1.0 / 60.0)
+        assert r.state().quick_open.is_none()
+    }
+}

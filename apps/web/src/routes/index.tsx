@@ -9,7 +9,6 @@ import { Memo } from '~/components/landing/memo'
 import { Receipt } from '~/components/landing/receipt'
 import { Ways } from '~/components/landing/ways'
 import { getReleases } from '~/lib/changelog'
-import { latestRelease } from '~/lib/latest-release'
 import {
   absoluteUrl,
   canonical,
@@ -21,19 +20,14 @@ import {
 } from '~/lib/seo'
 
 const loadHomeData = createServerFn({ method: 'GET' }).handler(async () => {
-  const { release, confirmed } = await latestRelease()
+  setResponseHeader('Cache-Control', 'public, max-age=600, s-maxage=600')
 
-  setResponseHeader(
-    'Cache-Control',
-    confirmed ? 'public, max-age=600, s-maxage=600' : 'public, max-age=30, s-maxage=30',
-  )
-
-  return { release, version: getReleases()[0]?.version }
+  return { version: getReleases()[0]?.version }
 })
 
 export const Route = createFileRoute('/')({
   loader: () => loadHomeData(),
-  head: ({ loaderData }) => ({
+  head: () => ({
     meta: seo({
       title: SITE_TITLE,
       description: SITE_DESCRIPTION,
@@ -52,7 +46,6 @@ export const Route = createFileRoute('/')({
             'A native, GPU-rendered markdown reader for macOS, Windows and Linux, with a companion that runs Claude Code, Codex, Cursor or OpenCode.',
           applicationCategory: 'UtilitiesApplication',
           operatingSystem: 'macOS, Windows, Linux',
-          softwareVersion: loaderData?.release.version,
           downloadUrl: absoluteUrl('/download'),
           isAccessibleForFree: true,
           license: 'https://opensource.org/license/mit',
@@ -84,17 +77,17 @@ export const Route = createFileRoute('/')({
 })
 
 function HomePage() {
-  const { release, version } = Route.useLoaderData()
+  const { version } = Route.useLoaderData()
 
   return (
     <>
-      <Hero release={release} />
+      <Hero />
       <Memo />
       <Depth />
       <Ways />
       <Ask />
       <Receipt version={version} />
-      <ClearDesk release={release} />
+      <ClearDesk />
     </>
   )
 }

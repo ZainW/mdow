@@ -1,6 +1,6 @@
 /// Settings kept through a crash, and through two windows changing them.
 ///
-/// The crash is tried on the real `Store.update`, cut before and after each thing it does to the
+/// The crash is tried on the real `Store.update` and `Save.write`, cut before and after each thing it does to the
 /// disk, and the disk then loses power in each of the ways Blood's simulated one knows: every cut,
 /// but only a sample of what a real disk may leave.
 /// The windows are proved: two of them, whose copies may be as old as they like, over every order
@@ -31,6 +31,19 @@ priv layer Saves: std.sim.CutSweepTarget needs { std.sys.Fs } {
     fn verify() -> bool fails { std.sys.IoError } { whole() }
 }
 
+/// As the app saves: what several changes come to, by the thread that saves.
+priv layer Waits: std.sim.CutSweepTarget needs { std.sys.Fs } {
+    fn setup() fails { std.sys.IoError } { start()? }
+    fn run() fails { std.sys.IoError } {
+        let s = load(FILE)
+        s.save_later()
+        let _ = s.update { mut p => p.zoom_out() }
+        let _ = s.update { mut p => p.zoom = 1.25 }
+        if s.unsaved() is .Some(save) { save.write() }
+    }
+    fn verify() -> bool fails { std.sys.IoError } { whole() }
+}
+
 /// Writes over the file as it is.
 priv layer Overwrites: std.sim.CutSweepTarget needs { std.sys.Fs } {
     fn setup() fails { std.sys.IoError } { start()? }
@@ -45,6 +58,8 @@ priv layer Overwrites: std.sim.CutSweepTarget needs { std.sys.Fs } {
 test "a crash while settings are saved leaves the old ones or the new" {
     let sweep = provide { std.sim.SimDisk, std.sys.SimFs, Saves } { std.sim.sim_fs_cut_sweep()? }
     assert sweep.baseline() && sweep.edges() >= 3 && sweep.passed()
+    let waited = provide { std.sim.SimDisk, std.sys.SimFs, Waits } { std.sim.sim_fs_cut_sweep()? }
+    assert waited.baseline() && waited.edges() == sweep.edges() && waited.passed()
 }
 
 test "the crash check catches a file that's written over" {

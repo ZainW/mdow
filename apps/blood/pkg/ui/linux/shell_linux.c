@@ -13,8 +13,10 @@
 
 // GIO retains callbacks on its backend threads. Keep the library mapped.
 uint64_t blood_ui_interface_setting(const uint8_t *key, size_t n, uint8_t *out, size_t cap) {
+    bool boolean = n == 17 && !memcmp(key, "overlay-scrolling", 17);
     const char *name = n == 12 && !memcmp(key, "color-scheme", 12) ? "color-scheme" :
-                       n == 9 && !memcmp(key, "gtk-theme", 9) ? "gtk-theme" : NULL;
+                       n == 9 && !memcmp(key, "gtk-theme", 9) ? "gtk-theme" :
+                       boolean ? "overlay-scrolling" : NULL;
     if (!name) return 0;
     void *gio = dlopen("libgio-2.0.so.0", RTLD_LOCAL | RTLD_LAZY | RTLD_NODELETE);
     if (!gio) return 0;
@@ -23,22 +25,25 @@ uint64_t blood_ui_interface_setting(const uint8_t *key, size_t n, uint8_t *out, 
     int (*has)(void *, const char *) = dlsym(gio, "g_settings_schema_has_key");
     void *(*create)(void *, void *, const char *) = dlsym(gio, "g_settings_new_full");
     char *(*get)(void *, const char *) = dlsym(gio, "g_settings_get_string");
+    int (*get_bool)(void *, const char *) = dlsym(gio, "g_settings_get_boolean");
     void (*drop_schema)(void *) = dlsym(gio, "g_settings_schema_unref");
     void (*drop_object)(void *) = dlsym(gio, "g_object_unref");
     void (*release)(void *) = dlsym(gio, "g_free");
     size_t len = 0;
-    if (source && lookup && has && create && get && drop_schema && drop_object && release) {
+    if (source && lookup && has && create && (boolean ? get_bool != NULL : get != NULL) && drop_schema && drop_object && release) {
         void *db = source();
         void *schema = db ? lookup(db, "org.gnome.desktop.interface", 1) : NULL;
         // g_settings_new aborts on a missing schema; check the key first too.
         void *settings = schema && has(schema, name) ? create(schema, NULL, NULL) : NULL;
         if (schema) drop_schema(schema);
         if (settings) {
-            char *value = get(settings, name);
+            char *value = NULL;
+            if (boolean) value = get_bool(settings, name) ? "true" : "false";
+            else value = get(settings, name);
             if (value) {
                 len = strlen(value);
                 if (len && len <= cap) memcpy(out, value, len);
-                release(value);
+                if (!boolean) release(value);
             }
             drop_object(settings);
         }
@@ -2886,6 +2891,18 @@ uint64_t blood_ui_font_features(uint64_t host, uint64_t face, const uint8_t *fea
     if (!s || !s->gpu || face > 255u) return 0uLL;
     return ui_gpu_face_features(s->gpu, (uint32_t)face, features, features_len) ? 1uLL : 0uLL;
 }
+uint64_t blood_ui_show_alert(
+    uint64_t host,
+    const uint8_t *title, uint64_t title_len,
+    const uint8_t *message, uint64_t message_len,
+    const uint8_t *confirm, uint64_t confirm_len,
+    const uint8_t *cancel, uint64_t cancel_len,
+    uint64_t flags
+) {
+    (void)host; (void)title; (void)title_len; (void)message; (void)message_len;
+    (void)confirm; (void)confirm_len; (void)cancel; (void)cancel_len; (void)flags;
+    return 0uLL;
+}
 void blood_ui_wait(uint64_t wait_ms) {
     if (wait_ms == 0uLL || tl_linux_in_live_cb) return;
     int timeout = wait_ms > 2000uLL ? 2000 : (int)wait_ms;
@@ -3238,6 +3255,18 @@ uint64_t blood_ui_paint_apart(uint64_t host, uint64_t next_milli) { (void)host; 
 uint64_t blood_ui_unwatch_fd(uint64_t watch) { (void)watch; return 0u; }
 uint64_t blood_ui_font_features(uint64_t host, uint64_t face, const uint8_t *features, uint64_t features_len) {
     (void)host; (void)face; (void)features; (void)features_len; return 0uLL;
+}
+uint64_t blood_ui_show_alert(
+    uint64_t host,
+    const uint8_t *title, uint64_t title_len,
+    const uint8_t *message, uint64_t message_len,
+    const uint8_t *confirm, uint64_t confirm_len,
+    const uint8_t *cancel, uint64_t cancel_len,
+    uint64_t flags
+) {
+    (void)host; (void)title; (void)title_len; (void)message; (void)message_len;
+    (void)confirm; (void)confirm_len; (void)cancel; (void)cancel_len; (void)flags;
+    return 0uLL;
 }
 void blood_ui_wait(uint64_t wait_ms) { (void)wait_ms; }
 void blood_ui_raise(uint64_t host, const uint8_t *token, uint64_t len) {
