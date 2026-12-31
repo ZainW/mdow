@@ -1,0 +1,315 @@
+/// A folder is scanned once for all its tabs, and no tab shows an older one.
+namespace mdow
+
+/// Notes each folder that's read.
+priv layer Read(folders: std.sync.Channel<str>): std.sys.Fs needs { std.sys.Fs } {
+    fn list(dir: str) -> Vec<std.sys.DirEntry> fails { std.sys.IoError } {
+        let _ = folders.send(dir.clone())
+        std.sys.Fs.list(dir)?
+    }
+    ..
+}
+
+/// How often each of `of` was read since the last time.
+priv fn scans(folders: std.sync.Channel<str>, of: [str]) -> Vec<u64> {
+    let out: Vec<u64> = [0u64 for _ in of]
+    while folders.try_recv() is .Ok(dir) { if of.find_index({ f => f == dir }) is .Some(i) { out[i] += 1 } }
+    out
+}
+
+/// A window with nothing around it.
+priv struct Bare { g: Shared, s: App, now: f64 = 0.0 }
+
+priv fn Bare.open(folder: str) -> Bare needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let g = Shared.open(true, false)
+    let s = App.new(mut g, 7, [])
+    s.watcher.close()
+    s.watcher = data.watch.Watcher.off()
+    s.set_folder(mut g, folder)
+    let b = Bare { g, s }
+    let _ = b.turn(0.0)
+    b
+}
+
+/// One turn of the loop, `secs` later. When it wants the next.
+priv fn Bare.turn(mut b: Bare, secs: f64) -> f64 needs { std.sys.Fs } {
+    b.now += secs
+    let tx = Tx { now: b.now }
+    let _ = b.s.poll(mut b.g, b.now, mut tx)
+    let next = std.f64.INFINITY
+    for e in tx.effects { if e is .WakeAt(at) { next = std.num.min(next, at - b.now) } }
+    next
+}
+
+priv fn Bare.run(mut b: Bare, move cmd: Cmd) needs { std.sys.Fs } {
+    let tx = Tx { now: b.now }
+    b.s.run(mut b.g, move cmd, mut tx)
+}
+
+/// `path` came, went or was written to, as the watcher tells it.
+priv fn Bare.told(mut b: Bare, path: str) needs { std.sys.Fs } {
+    let tx = Tx { now: b.now }
+    b.s.handle_changes([path.clone()], mut tx)
+}
+
+priv fn Bare.add(mut b: Bare, path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.write_text(path, "# New\n")?
+    b.told(path)
+}
+
+/// Whether each tab's scan lists `path`.
+priv fn Bare.lists(b: Bare, path: str) -> Vec<bool> { [t.scan is .Some(scan) && scan.lists_document(path) for t in b.s.tabs] }
+
+test "a change scans each folder once however many tabs show it" {
+    let folders = std.sync.Channel.unbounded<str>()
+    defer folders.release()
+    provide { std.sys.Host } { provide { Read(folders) } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        sidebar_fixture(temp.path())?
+        let top = data.files.normalize(temp.path())
+        let guide = "$top/guide"
+        let both = [top.clone(), guide.clone()]
+        let b = Bare.open(top)
+        b.run(.NewTab)
+        b.run(.NewTab)
+        b.s.set_folder(mut b.g, guide)
+        b.run(.NewTab)
+        let _ = b.turn(0.0)
+        let _ = scans(folders, both)
+        b.add("$top/new.md")?
+        let _ = b.turn(0.12)
+        assert b.lists("$top/new.md") == [true, true, false, false]
+        // Reading the one above reads the one in it.
+        assert scans(folders, both) == [1, 1]
+        b.add("$guide/new.md")?
+        let _ = b.turn(0.12)
+        assert b.lists("$guide/new.md") == [true, true, true, true]
+        assert scans(folders, both) == [1, 2]
+        // Reload reads it at once, for every tab on it, with what waited in it.
+        for name in ["one.md", "two.md"] {
+            b.add("$guide/$name")?
+            b.run(.Reload)
+            assert b.lists("$guide/$name") == [false, false, true, true]
+            let _ = b.turn(0.12)
+            let _ = b.turn(1.0)
+            assert b.lists("$guide/$name") == [true, true, true, true]
+            assert scans(folders, both) == [1, 2]
+        }
+        // Opening it again does too.
+        b.add("$guide/three.md")?
+        b.s.set_folder(mut b.g, guide)
+        assert b.lists("$guide/three.md") == [false, false, true, true]
+        let _ = b.turn(1.2)
+        assert scans(folders, both) == [1, 2]
+    } }
+}
+
+test "files that come together are scanned together" {
+    let folders = std.sync.Channel.unbounded<str>()
+    defer folders.release()
+    provide { std.sys.Host } { provide { Read(folders) } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        sidebar_fixture(temp.path())?
+        let top = data.files.normalize(temp.path())
+        let b = Bare.open(top)
+        let _ = scans(folders, [top.clone()])
+        for i in 0u64..20u64 {
+            b.add("$top/new-$i.md")?
+            let next = b.turn(0.01)
+            assert next <= 0.1
+        }
+        // It waits for them to stop, and looks without another change.
+        assert scans(folders, [top.clone()]) == [0]
+        let _ = b.turn(0.12)
+        for i in 0u64..20u64 { assert b.lists("$top/new-$i.md") == [true] }
+        assert scans(folders, [top.clone()]) == [1]
+        // Ones that keep coming show as they do, about every second.
+        for i in 20u64..80u64 {
+            b.add("$top/new-$i.md")?
+            let _ = b.turn(0.05)
+            assert i < 45 || b.lists("$top/new-${i - 24}.md") == [true]
+        }
+        let _ = b.turn(0.12)
+        assert b.lists("$top/new-79.md") == [true]
+        let n = scans(folders, [top.clone()])[0]
+        assert n == 3 || n == 4
+    } }
+}
+
+test "a tab that comes forward shows what changed behind it" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        sidebar_fixture(temp.path())?
+        let top = data.files.normalize(temp.path())
+        let guide = "$top/guide"
+        let b = Bare.open(top)
+        let tx = Tx {}
+        let i = b.s.tab().files.model.place(guide) ?? 99
+        mdow.sidebar.on(mut b.g, mut b.s, .File(i), mut tx)
+        assert b.s.tab().files.model.is_expanded(guide)
+        b.run(.NewTab)
+        let _ = b.turn(0.0)
+        // Twice, as the open folder has to last through both.
+        for name in ["one.md", "two.md"] {
+            b.add("$guide/$name")?
+            let _ = b.turn(0.12)
+            assert b.s.tab().files.model.contains("$guide/$name") && !b.s.tab().files.model.is_expanded(guide)
+            assert b.s.tabs[0].files.model.paths().is_empty()
+        }
+        b.s.select_tab(0)
+        assert b.s.tab().files.model.is_expanded(guide) && b.s.tab().files.model.is_selected("$top/README.md")
+        assert b.s.tab().files.model.visible_row("$guide/two.md").is_some()
+        // The folder goes while the tab is behind, under a filter.
+        b.s.select_tab(1)
+        b.s.files_filter.replace_text("new")
+        let _ = b.turn(0.0)
+        std.sys.Fs.remove_tree(guide)?
+        b.told(guide)
+        b.add("$top/newer.md")?
+        let _ = b.turn(0.12)
+        b.s.select_tab(0)
+        assert b.s.tab().files.model.is_filtering() && !b.s.tab().files.model.contains(guide)
+        assert b.s.tab().files.model.visible_row("$top/newer.md").is_some()
+        assert b.s.tab().files.model.visible_row("$top/README.md").is_none()
+        // A key that comes before the next frame is for the new tree.
+        b.s.files_filter.replace_text("")
+        b.run(.NewTab)
+        mdow.sidebar.on(mut b.g, mut b.s, .TreeKey(.Down), mut tx)
+        assert b.s.tab().files.model.has_cursor()
+    }
+}
+
+test "a folder that is scanned again is searched again" {
+    provide { std.sys.Host, ui.WindowHost, SidebarWork } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        sidebar_fixture(temp.path())?
+        let r = sidebar_rig([])?
+        defer r.close()
+        r.side_folder(temp.path())
+        r.side_msg(.Run(.FindInFolder))
+        r.desk.windows[0].search_query.replace_text("needle")
+        r.found_all()
+        assert r.state().folder_search.results is .Some(found) && found.total == 0
+        // Still waiting to be scanned as the folder is opened.
+        let new = temp.join("new.md")?
+        std.sys.write_text(new, "A needle.\n")?
+        r.update { mut _, mut s, mut tx => s.handle_changes([new.clone()], mut tx) }
+        r.side_folder(temp.path())
+        r.side_msg(.Run(.FindInFolder))
+        r.found_all()
+        assert r.state().folder_search.results is .Some(found) && found.total == 1
+        // One that comes while the search is open is found without asking again.
+        let new = temp.join("newer.md")?
+        std.sys.write_text(new, "A needle.\n")?
+        r.update { mut _, mut s, mut tx => s.handle_changes([new.clone()], mut tx) }
+        let total: u64 = 1
+        for _ in 0..300 {
+            r.frame(1.0 / 60.0)
+            if r.state().folder_search.results is .Some(found) { total = found.total }
+            if total == 2 { return }
+        }
+        assert false
+    }
+}
+
+priv fn Rig.found_all(mut r: Rig) needs { ui.WindowHost, std.sys.Fs, Work } {
+    for _ in 0..300 {
+        r.frame(1.0 / 60.0)
+        if r.state().folder_search.results.is_some() && !r.state().folder_search.running { return }
+    }
+    assert false
+}
+
+/// The rows of a tree made of `scan` alone.
+priv fn rows(scan: data.files.Scan) -> Vec<str> {
+    let t = mdow.sidebar.FilesTree.empty()
+    t.make(scan.tree)
+    t.model.paths()
+}
+
+priv fn exists(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? false }
+
+/// Tabs over shared, nested and separate folders come, go and take turns while files change. The
+/// tree a tab has is always its scan's, or none, and the front one always has it. Once it's quiet
+/// each is the disk's, as when every change was scanned for at once in every tab.
+priv fn wander(mut t: std.Tape) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { std.sys.IoError } {
+    let temp = std.r#test.TempDir.new()?
+    defer std.r#test.TempDir.close_quiet(move temp)
+    let top = data.files.normalize(temp.path())
+    let folders = ["$top/a", "$top/a/x", "$top/b"]
+    for f in folders { std.sys.Fs.make_dir_all(f)? }
+    let b = Bare.open(folders[0])
+    for _ in 0u64..60u64 {
+        let folder = folders[t.pick(3)].clone()
+        let place = "$folder${["", "/p", "/p/q", "/r"][t.pick(4)]}"
+        let doc = "$place/${["1.md", "2.md", "3.md"][t.pick(3)]}"
+        let tab = t.pick(b.s.tabs.len())
+        match t.pick(12) {
+            0 => b.run(.NewTab)
+            1 => b.s.set_folder(mut b.g, folder)
+            2 => if b.s.tabs.len() > 1 { let tx = Tx { now: b.now }; b.s.close_tab(b.g, tab, mut tx) }
+            3 => b.run(.Reload)
+            4 | 5 => b.s.select_tab(tab)
+            6 | 7 => if exists(doc) { std.sys.Fs.remove(doc)?; b.told(doc) }
+            8 => if place != folder && exists(place) { std.sys.Fs.remove_tree(place)?; b.told(place) }
+            _ => {
+                // The watcher names the first folder that's new.
+                let new = doc.clone()
+                let up = place.clone()
+                while !exists(up) { new = up.clone(); up = data.paths.parent(up) ?? "/" }
+                std.sys.Fs.make_dir_all(place)?
+                std.sys.write_text(doc, "")?
+                b.told(new)
+            }
+        }
+        let waits: [f64; 3] = [0.0, 0.03, 0.12]
+        let _ = b.turn(waits[t.pick(3)])
+        for i in 0..b.s.tabs.len() {
+            let .Some(scan) = b.s.tabs[i].scan else { return false }
+            let shown = b.s.tabs[i].files.model.paths()
+            if shown != rows(scan) && !(shown.is_empty() && i != b.s.front()) { return false }
+        }
+        if t.pick(8) == 0 {
+            let _ = b.turn(1.1)
+            let active = b.s.active
+            for i in 0..b.s.tabs.len() {
+                b.s.select_tab(i)
+                let disk = data.files.scan_folder(b.s.tab().folder.clone() ?? "")
+                if b.s.tab().files.model.paths() != rows(disk) { return false }
+            }
+            b.s.select_tab(active)
+        }
+    }
+    b.s.watcher.close()
+    true
+}
+
+test "whatever happens each tab lists what is on the disk" (seed: u64) {
+    provide { std.sys.Host } {
+        verify.property(.{ name: "folder scans", seed, trials: 20 }) { mut t => (try wander(mut t)).ok() ?? false }
+    }
+}
+
+test "changes that were missed scan a folder once for all its tabs" {
+    let folders = std.sync.Channel.unbounded<str>()
+    defer folders.release()
+    provide { std.sys.Host } { provide { Read(folders) } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        sidebar_fixture(temp.path())?
+        let top = data.files.normalize(temp.path())
+        let b = Bare.open(top)
+        while b.s.tabs.len() < 12 { b.run(.NewTab) }
+        let _ = b.turn(0.0)
+        let _ = scans(folders, [top.clone()])
+        b.s.watcher.lost()
+        let _ = b.turn(0.12)
+        let _ = b.turn(1.0)
+        let n = scans(folders, [top.clone()])
+        assert n == [1]
+    } }
+}

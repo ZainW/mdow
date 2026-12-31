@@ -141,7 +141,7 @@ fn follow<Msg>(mut v: ui.View<Msg>, l: kit.Rows, sel: kit.Selection, look: kit.R
             v.tell(send(.Selection(.Drag { from, to, x: sel.x, y: sel.y })))
         }
     }
-    if !sel.held && sel.read != sel.serial {
+    if sel.unread() {
         let text = copied(span, l.len(), pieces)
         let row: Option<u32> = if span is .Some((lo, _)) && lo.row < l.len() { .Some(l.names[lo.row]) } else { .None }
         v.tell(send(.Selection(.Read { serial: sel.serial, text: move text, row })))

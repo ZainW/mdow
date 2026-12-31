@@ -1421,7 +1421,7 @@ fn change_card(s: &App, change: &ChangePart, p: &Palette, k: &Kit) -> El {
     }
 
     let mut c = col().child(head);
-    for file in &change.files {
+    for (i, file) in change.files.iter().enumerate() {
         c = c.child(hairline(p));
         if change.files.len() > 1 {
             c = c.child(
@@ -1434,7 +1434,14 @@ fn change_card(s: &App, change: &ChangePart, p: &Palette, k: &Kit) -> El {
             );
         }
         let key = format!("{}:{}", change.tool_call_id, file.path);
-        c = c.child(diff(s, &key, file, settled, p));
+        let open = s.companion.diff_open.get(&key).copied().unwrap_or(!settled);
+        // A long edit is thousands of rows: kept as they are until something in them changes, not
+        // read and built again at each key in the message box. An edit can hold a document twice.
+        let version = (&file.patch, open, file.status == FileStatus::Deleted, p.id);
+        c = c.child(rune::memo(format!("companion-diff-{i}-{key}"), version, || {
+            // The memo's key would make it a group to a screen reader.
+            diff(&key, file, open, p).role("none")
+        }));
     }
     if let Some(error) = change.error.as_ref().filter(|_| change.status == ChangeStatus::Failed) {
         c = c.child(hairline(p)).child(
@@ -1498,8 +1505,9 @@ fn status_label(change: &ChangePart, p: &Palette) -> Option<El> {
 /// Lines a long diff shows before "Show All".
 const PREVIEW_LINES: usize = 14;
 
-/// A unified diff, long ones cut to a preview so the conversation stays readable.
-fn diff(s: &App, key: &str, file: &FileChange, collapsed_by_default: bool, p: &Palette) -> El {
+/// A unified diff, long ones cut to a preview unless `open` so the conversation stays readable.
+/// What it reads is in its memo's version.
+fn diff(key: &str, file: &FileChange, open: bool, p: &Palette) -> El {
     let mut hunks: Vec<_> =
         headless::diff::parse(&file.patch).into_iter().flat_map(|f| f.hunks).collect();
     hunks.retain(|h| !h.lines.is_empty());
@@ -1515,8 +1523,7 @@ fn diff(s: &App, key: &str, file: &FileChange, collapsed_by_default: bool, p: &P
             .child(text(note).font(theme::ui(11.5, 400.0)).color(p.secondary).padding(10.0));
     }
     let total: usize = hunks.iter().map(|h| h.lines.len()).sum();
-    let show_all = s.companion.diff_open.get(key).copied().unwrap_or(!collapsed_by_default)
-        || total <= PREVIEW_LINES;
+    let show_all = open || total <= PREVIEW_LINES;
     let font = theme::mono(11.0, 400.0).lh(16.0);
     let mut c = col().w_full().fill(p.well).py(4.0).selection_group(true);
     let mut remaining = if show_all { usize::MAX } else { PREVIEW_LINES };
@@ -2341,6 +2348,83 @@ mod tests {
             assert!(rt.find(button).is_none(), "{button} goes once pressed");
             assert!(rt.state.companion.composer.focused, "after {button}");
         }
+    }
+
+    /// A window with an edit of `lines` added lines waiting.
+    fn editing(lines: usize) -> rune::Runtime<App> {
+        let mut rt = window();
+        rt.update(|s, _| edit_file(s, |f| f.patch = added("line", lines)));
+        rt.frame(1.0);
+        rt
+    }
+
+    fn added(word: &str, lines: usize) -> String {
+        let body: String = (1..=lines).map(|i| format!("+{word} {i}\n")).collect();
+        format!("--- README.md\n+++ README.md\n@@ -0,0 +1,{lines} @@\n{body}")
+    }
+
+    fn edit_file(s: &mut App, f: impl FnOnce(&mut FileChange)) {
+        let parts = s.companion.conversation.messages.iter_mut().flat_map(|m| &mut m.parts);
+        let file = parts.filter_map(|p| match p {
+            Part::Change(c) => c.files.first_mut(),
+            _ => None,
+        });
+        f(file.last().unwrap());
+    }
+
+    /// The edit's lines that start with `word`, as they're drawn.
+    fn drawn(rt: &rune::Runtime<App>, word: &str) -> Vec<rune::ElementInfo> {
+        let line = |e: &rune::ElementInfo| e.text.as_deref().is_some_and(|t| t.starts_with(word));
+        rt.elements().into_iter().filter(|e| !e.exiting && line(e)).collect()
+    }
+
+    #[test]
+    fn a_key_in_the_message_box_keeps_an_open_edit_as_it_was_built() {
+        let mut rt = editing(200);
+        let built = |rt: &rune::Runtime<App>| {
+            let lines = drawn(rt, "line ");
+            assert_eq!(lines.len(), 200);
+            lines[0].memo.clone().expect("the edit is kept between builds")
+        };
+        let before = built(&rt);
+        rt.update(|s, _| s.companion.composer.text = "a".into());
+        rt.frame(1.0);
+        assert_eq!(built(&rt), before);
+    }
+
+    #[test]
+    fn a_kept_edit_adds_nothing_to_what_a_screen_reader_hears() {
+        let rt = editing(20);
+        let tree = rt.accessibility_json().to_string();
+        assert!(tree.contains("Added: line 20"));
+        assert!(!tree.contains("companion-diff-0-"), "the edit's box isn't a group of its own");
+    }
+
+    #[test]
+    fn a_kept_edit_still_shows_what_changes_in_it() {
+        let mut rt = editing(50);
+        assert_eq!(drawn(&rt, "line ").len(), 50);
+        for shown in [PREVIEW_LINES, 50] {
+            rt.click("companion-diff-more-e1:/README.md");
+            rt.frame(1.0);
+            assert_eq!(drawn(&rt, "line ").len(), shown);
+        }
+        rt.update(|s, _| edit_file(s, |f| f.patch = added("other", 50)));
+        rt.frame(1.0);
+        assert_eq!((drawn(&rt, "line ").len(), drawn(&rt, "other ").len()), (0, 50));
+        let color = |rt: &rune::Runtime<App>| drawn(rt, "other ")[0].text_color;
+        let light = color(&rt);
+        rt.update(|s, _| s.prefs.appearance = crate::prefs::Appearance::Dark);
+        rt.frame(1.0);
+        assert_ne!(color(&rt), light, "in the new theme's colours");
+        rt.update(|s, _| {
+            edit_file(s, |f| (f.patch, f.status) = (String::new(), FileStatus::Modified))
+        });
+        rt.frame(1.0);
+        assert_eq!(drawn(&rt, "No preview").len(), 1);
+        rt.update(|s, _| edit_file(s, |f| f.status = FileStatus::Deleted));
+        rt.frame(1.0);
+        assert_eq!(drawn(&rt, "Deletes this").len(), 1);
     }
 
     #[test]

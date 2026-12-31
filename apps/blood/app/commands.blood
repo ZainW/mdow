@@ -245,9 +245,9 @@ pub fn App.run(mut s: App, mut g: Shared, move cmd: Cmd, mut tx: Tx) needs { std
             s.prefs = g.prefs.update { mut p => p.appearance = if dark { .Light } else { .Dark } }
         }
         .FullScreen => tx.push(.Mac(.FullScreen))
-        .Print => if s.here().doc is .Some(d) && d.error.is_none() { tx.push(.Mac(.Print(.None))) }
+        .Print => if s.document_here() is .Some(d) && d.error.is_none() { tx.push(.Mac(.Print(.None))) }
         .ExportPdf => {
-            let .Some(d) = s.here().doc else { return }
+            let .Some(d) = s.document_here() else { return }
             if d.error.is_some() { return }
             let name = data.files.display_name(d.path)
             if (try name.rfind(".")) is .Ok(dot) && dot > 0 { name = name[..dot].clone() }
@@ -267,7 +267,7 @@ pub fn App.run(mut s: App, mut g: Shared, move cmd: Cmd, mut tx: Tx) needs { std
         .StartSpeaking => {
             // The selection, else the whole document.
             let text = s.selection.text().to_owned()
-            if data.space.trim(text).is_empty() { text = if s.here().doc is .Some(d) { reader.plain_text(d.doc) } else { "" } }
+            if data.space.trim(text).is_empty() { text = if s.document_here() is .Some(d) { reader.plain_text(d.doc) } else { "" } }
             if !text.is_empty() { tx.push(.Mac(.Speak(move text))) }
         }
         .StopSpeaking => tx.push(.Mac(.Hush))
@@ -342,6 +342,7 @@ priv fn App.reload_pane(mut s: App, mut g: Shared, id: u64) needs { std.sys.Fs }
     }
     s.hold_place(id)
     s.assets_dirty = true
+    s.media.reread()
     s.refresh_find()
 }
 

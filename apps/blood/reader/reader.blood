@@ -176,7 +176,7 @@ pub fn measure(prefs: data.prefs.Prefs, width: f32) -> (f32, f32) {
 }
 
 /// `Prefs::column_width`: it grows with the text so lines keep their length when zoomed.
-priv fn column_width(prefs: data.prefs.Prefs, available: f32) -> f32 {
+pub fn column_width(prefs: data.prefs.Prefs, available: f32) -> f32 {
     let .Some(points) = prefs.reading_width.points() else { return available }
     std.num.min(available, points * prefs.text_size * prefs.zoom / 16.0)
 }

@@ -110,15 +110,14 @@ test "skips binary and cancels" {
         // A search whose query is replaced while a worker has it goes no further.
         let f = FolderSearch {}
         assert f.poll(.Some(root.clone()), "word", false, { => paths.clone() })
-        for _ in 0..2 {
-            let jobs = std.mem.take(mut f.jobs)
-            assert jobs.len() == 1
-            for j in move jobs {
-                let out: Vec<Landed> = []
-                run(move j, mut out)
-                if out[0] is .Searched(_) { assert f.poll(.Some(root.clone()), "", false, { => paths.clone() }) }
-                for l in move out { f.land(move l) }
-            }
+        let jobs = std.mem.take(mut f.jobs)
+        assert jobs.len() == 1
+        for j in move jobs {
+            let out: Vec<Landed> = []
+            run(move j, mut out)
+            assert out[0] is .Searched(_)
+            assert f.poll(.Some(root.clone()), "", false, { => paths.clone() })
+            for l in move out { f.land(move l) }
         }
         assert f.jobs.is_empty() && f.results.is_none() && !f.running
     }
@@ -194,7 +193,7 @@ test "a newer search replaces the one running" {
 }
 
 test "a search finishing late leaves the newer one's results" {
-    let f = FolderSearch { generation: 2, asked: .Some(("/d", "b")), cache: .None }
+    let f = FolderSearch { generation: 2, asked: .Some(("/d", "b")) }
     let newer = begin(2, [], "b", Cache {})
     newer.results.total = 1
     f.land(.Searched(move newer))
@@ -202,25 +201,195 @@ test "a search finishing late leaves the newer one's results" {
     assert f.results == .Some(Results { total: 1 })
 }
 
-test "typing waits out its last pause and keeps what was read" {
+/// The jobs asked for, taken out.
+priv fn taken(mut f: FolderSearch) -> Vec<Job> { std.mem.take(mut f.jobs) }
+
+/// Does one job, and hands back what came of it.
+priv fn finish_job(mut f: FolderSearch, move j: Job) needs { std.sys.Fs, std.sys.Clock } {
+    // Nobody waits for a pause here.
+    if j is .Pause(generation) { f.land(.Paused(generation)); return }
+    let out: Vec<Landed> = []
+    run(move j, mut out)
+    for l in move out { f.land(move l) }
+}
+
+test "a key is searched at once, and a change after a pause" {
     provide { std.sys.Host } {
         let dir = std.r#test.TempDir.with_prefix("mdow-search")?
         let root = dir.path().clone()
         defer std.r#test.TempDir.close_quiet(move dir)
         let paths = folder(root, [("a.md", "word")])?
         let f = FolderSearch {}
-        for q in ["w", "wo", "wor", "word"] { assert f.poll(.Some(root.clone()), q, false, { => paths.clone() }) }
-        // No more workers than that wait at once.
-        assert f.jobs.len() == MAX_PAUSES
+        for q in ["w", "wo"] {
+            assert f.poll(.Some(root.clone()), q, false, { => paths.clone() })
+            assert f.jobs.len() == 1 && f.jobs[0] is .Search(_)
+            settle(mut f)
+        }
+        assert f.live_query(.Some(root.clone()), "wo").is_some()
+        assert f.cache.kept.len() == 1
+        // Many changes hold no more workers than that.
+        for _ in 0..4 {
+            f.rescan()
+            assert f.poll(.Some(root.clone()), "wo", false, { => paths.clone() })
+        }
+        assert f.jobs.len() == MAX_PAUSES && f.jobs[0] is .Pause(_) && f.jobs[1] is .Pause(_)
+        // A key typed while a change waits isn't held up by it.
+        let pauses = taken(mut f)
+        assert f.poll(.Some(root.clone()), "wor", false, { => paths.clone() })
         settle(mut f)
-        assert f.poll(.Some(root.clone()), "word", false, { => [] }) && !f.running
-        assert f.live_query(.Some(root.clone()), "word").is_some()
-        let .Some(cache) = f.cache else { assert false; return }
-        assert cache.kept.len() == 1
+        assert f.live_query(.Some(root.clone()), "wor").is_some() && !f.running
+        for j in move pauses { finish_job(mut f, move j) }
+        assert f.jobs.is_empty()
         // Another folder's documents aren't these.
-        assert f.poll(.Some("/elsewhere"), "word", false, { => [] })
-        let .Some(none) = f.cache else { assert false; return }
-        assert none.kept.is_empty()
+        assert f.poll(.Some("/elsewhere"), "wor", false, { => [] })
+        assert f.cache.kept.is_empty()
+    }
+}
+
+test "a search that waits when the panel is hidden starts once it's shown" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("mdow-search")?
+        let root = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let paths = folder(root, [("a.md", "word")])?
+        let f = FolderSearch {}
+        assert f.poll(.Some(root.clone()), "word", false, { => paths.clone() })
+        settle(mut f)
+        std.sys.write_text(paths[0], "word word")?
+        f.rescan()
+        assert f.poll(.Some(root.clone()), "word", false, { => paths.clone() })
+        let pauses = taken(mut f)
+        f.poll_hidden(.Some(root.clone()))
+        for j in move pauses { finish_job(mut f, move j) }
+        assert f.jobs.is_empty() && !f.running
+        assert f.results is .Some(r) && r.total == 1
+        assert f.poll(.Some(root.clone()), "word", false, { => paths.clone() })
+        settle(mut f)
+        assert !f.running && f.results is .Some(r) && r.total == 2
+    }
+}
+
+test "of the searches waiting for their turn only the last runs" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("mdow-search")?
+        let root = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let paths = folder(root, [("a.md", "word"), ("b.md", "word"), ("c.md", "word")])?
+        let f = FolderSearch {}
+        assert f.poll(.Some(root.clone()), "wo", false, { => [] })
+        let held = taken(mut f)
+        for (q, path) in [("wor", paths[0].clone()), ("word", paths[1].clone()), ("ord", paths[2].clone())] {
+            assert f.poll(.Some(root.clone()), q, false, { => [path.clone()] })
+        }
+        assert f.jobs.is_empty() && f.running && f.results.is_none()
+        for j in move held { finish_job(mut f, move j) }
+        settle(mut f)
+        assert f.live_query(.Some(root.clone()), "ord").is_some() && !f.running
+        assert f.results is .Some(r) && r.total == 1
+        // The others read nothing.
+        assert f.cache.kept.len() == 1 && f.cache.kept.contains(paths[2])
+    }
+}
+
+test "a search that hangs holds one worker, and no other folder's search" {
+    provide { std.sys.Host } {
+        let (one, two) = (std.r#test.TempDir.with_prefix("mdow-search")?, std.r#test.TempDir.with_prefix("mdow-search")?)
+        let (gone, root) = (one.path().clone(), two.path().clone())
+        defer std.r#test.TempDir.close_quiet(move one)
+        defer std.r#test.TempDir.close_quiet(move two)
+        let (theirs, paths) = (folder(gone, [("a.md", "word")])?, folder(root, [("b.md", "word")])?)
+        let f = FolderSearch {}
+        assert f.poll(.Some(gone.clone()), "word", false, { => theirs.clone() })
+        let held = taken(mut f)
+        assert held.len() == 1
+        for _ in 0..3 {
+            assert f.poll(.Some(root.clone()), "word", false, { => paths.clone() })
+            settle(mut f)
+            assert !f.running && f.results is .Some(r) && r.files[0].path == paths[0]
+            // Back in the first, whose turn hasn't ended.
+            assert f.poll(.Some(gone.clone()), "word", false, { => theirs.clone() })
+            assert f.jobs.is_empty() && f.running
+        }
+        // It answers after all, with texts from before the folder was left.
+        for j in move held { finish_job(mut f, move j) }
+        assert f.jobs.len() == 1 && f.jobs[0] is .Search(s) && s.cache.kept.is_empty()
+        settle(mut f)
+        assert !f.running && f.results is .Some(r) && r.files[0].path == theirs[0]
+    }
+}
+
+test "the spinner shows once a search takes a while" {
+    provide { std.sys.Host } {
+        let f = FolderSearch {}
+        assert f.poll_spinner(1.0) == (false, .None)
+        assert f.poll(.Some("/d"), "word", false, { => ["/d/a.md"] })
+        assert f.poll_spinner(2.0) == (false, .Some(2.0 + SPIN_AFTER))
+        // Another key doesn't put it off.
+        assert f.poll(.Some("/d"), "words", false, { => ["/d/a.md"] })
+        assert f.poll_spinner(2.05) == (false, .Some(2.0 + SPIN_AFTER)) && !f.spins
+        assert f.poll_spinner(2.2) == (true, .None) && f.spins
+        assert f.poll(.Some("/d"), "", false, { => [] })
+        assert f.poll_spinner(2.3) == (true, .None) && !f.spins
+    }
+}
+
+priv const WORDS: [str; 4] = ["one needle", "a needle and a needle", "a thread of thirty", "nothing"]
+priv fn finish_any(mut f: FolderSearch, mut out: Vec<Job>, mut t: std.Tape) needs { std.sys.Fs, std.sys.Clock } {
+    if out.is_empty() { return }
+    if (try out.remove(t.pick(out.len()))) is .Ok(j) { finish_job(mut f, move j) }
+}
+
+priv const TYPED: [str; 6] = ["", "n", "needle", "thread", "th", "need"]
+
+/// Two folders' documents edited, with either in front and the panel shown or hidden, keys typed,
+/// and workers done in any order: what the panel shows at rest is what a first search finds.
+test "whatever happens a search ends with what a first one finds" (seed: u64) {
+    provide { std.sys.Host } {
+        let (one, two) = (std.r#test.TempDir.with_prefix("mdow-search")?, std.r#test.TempDir.with_prefix("mdow-search")?)
+        let roots = [one.path().clone(), two.path().clone()]
+        defer std.r#test.TempDir.close_quiet(move one)
+        defer std.r#test.TempDir.close_quiet(move two)
+        let docs = [folder(root, [("a.md", WORDS[0]), ("b.md", WORDS[2]), ("c.md", WORDS[3])])? for root in roots]
+        verify.property(.{ name: "folder search", seed, trials: 40 }) { mut t =>
+            let f = FolderSearch {}
+            let out: Vec<Job> = []
+            let (front, shown, query) = (0u64, true, "needle")
+            let good = true
+            for step in 0..40 {
+                match t.pick(8) {
+                    0 => front = 1 - front
+                    1 => shown = !shown
+                    2 | 3 => if shown { query = TYPED[t.pick(TYPED.len())].clone() }
+                    4 => {
+                        let edited = t.pick(2)
+                        // None as long as another, so that a time in ticks still tells them apart.
+                        let _ = try std.sys.write_text(docs[edited][t.pick(3)], WORDS[t.pick(WORDS.len())])
+                        // Only the folder in front is heard of.
+                        if edited == front { f.rescan() }
+                    }
+                    _ => finish_any(mut f, mut out, mut t)
+                }
+                let rest = t.pick(5) == 0
+                loop {
+                    if shown { let _ = f.poll(.Some(roots[front].clone()), query, false, { => docs[front].clone() }) }
+                    else { f.poll_hidden(.Some(roots[front].clone())) }
+                    if !shown && f.asked.is_none() && !f.cache.kept.is_empty() { good = false }
+                    let asked = taken(mut f)
+                    for j in move asked { out.push(move j) }
+                    let searching: u64 = 0
+                    for j in out { if j is .Search(_) { searching += 1 } }
+                    if searching > 2 || out.len() - searching > MAX_PAUSES { good = false }
+                    if !rest || out.is_empty() { break }
+                    finish_any(mut f, mut out, mut t)
+                }
+                if rest && shown {
+                    let first = search(docs[front], query, mut Cache {})
+                    let same = if query.is_empty() { f.results.is_none() } else { f.results == .Some(first) }
+                    if f.running || !same { t.show("step", "$step"); good = false }
+                }
+            }
+            good
+        }
     }
 }
 

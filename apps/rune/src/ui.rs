@@ -38,7 +38,13 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
                 .skip_delay(0.3),
         );
     }
-    s.window_width.set(cx.window_width());
+    let width = cx.window_width();
+    if s.window_width.replace(width) != width
+        && let Some(waker) = &s.waker
+    {
+        // Pictures may need more pixels, which `poll` asks for.
+        waker();
+    }
     let mut layer: Vec<El> = Vec::new();
     if let Some(kind) = s.panel {
         let mut body = crate::sheets::window_view(s, kind, &p, &k, &mut layer);

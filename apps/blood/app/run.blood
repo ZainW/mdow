@@ -76,7 +76,9 @@ priv fn tend(mut d: Desk, mut r: ui.app.Runner<u64, Event>, now: u64)
     if d.wake is .Some(at) && at <= now { d.wake = .None }
     d.blink = .None
     d.shared.notion.tick(now.to_f64() / 1.0e9, std.time.wall_ns() / 1_000_000_000)
-    if d.shared.omarchy.poll(now) && d.shared.omarchy.reload() {
+    let worn = d.shared.omarchy.revision
+    if d.shared.omarchy.poll(now) { let _ = d.shared.omarchy.reload() }
+    if d.shared.omarchy.revision != worn {
         d.shared.dress()
         r.invalidate_all()
     }
@@ -147,6 +149,11 @@ priv fn perform(mut d: Desk, mut r: ui.app.Runner<u64, Event>, out: std.sync.Cha
             .Mac(ask) => if d.find(id) is .Some(i) && r.find_slot(id) is .Some(ix) && r.take_slot(ix) is .Some(slot) {
                 mdow.mac.perform(mut d.shared, mut d.windows[i], mut slot.session.scene, slot.sh.host_handle(), ask)
                 r.restore_slot(ix, move slot)
+            }
+            // What has the key now may be on its way out, as the first question's field is: the next frame tells.
+            .FocusWhenShown(key, ring) => {
+                later.push((id, .Focus(move key, ring)))
+                r.invalidate(id)
             }
             other => {
                 let done = false
@@ -260,14 +267,16 @@ priv layer Telling(replies: std.sync.Channel<Reply>, host: u64): companion.servi
     }
 }
 
-/// Does errands until there are no more, waking the window after each reply.
+/// Does errands until there are no more, waking the window after each reply. What's left of a job
+/// that has something to show already comes before the next errand.
 fn worker(jobs: std.sync.Channel<Errand>, replies: std.sync.Channel<Reply>, host: u64)
     needs { Work, data.platform.Desktop, Wake, std.sys.Env, std.sys.Fs } {
+    let rest: Option<Job> = .None
     loop {
-        let errand = jobs.recv() catch { std.sync.ChannelClosed {} => return }
+        let errand: Errand = if std.mem.take(mut rest) is .Some(job) { .Job(move job) } else { jobs.recv() catch { std.sync.ChannelClosed {} => return } }
         let dark: Option<bool> = if errand is .AskDark { provide { Interface } { desktop.read_color_scheme_fallback() } } else { .None }
         let bars: Option<bool> = if errand is .AskBars { provide { Interface } { desktop.read_overlay_scrolling_fallback() } } else { .None }
-        let said = answer(move errand)
+        let said = answer(move errand, mut rest)
         if dark is .Some(on) { said.push(.LooksDark(on)) }
         if bars is .Some(always) { said.push(.Bars { always, portal: false }) }
         for reply in move said { if replies.send(move reply).is_err() { return } }
@@ -341,14 +350,33 @@ fn Shared.suit(mut g: Shared, said: Option<desktop.Look>) -> bool {
     l.dark().is_some()
 }
 
-/// Does one errand.
-fn answer(move e: Errand) -> Vec<Reply> needs { Work, data.platform.Desktop } {
+/// Gives `job` to the workers. What waits on a server, which may take as long as it likes to answer,
+/// goes to workers of its own, so it never holds up what's on disk.
+fn assign(move job: Job, jobs: std.sync.Channel<Errand>, far: std.sync.Channel<Errand>) {
+    let waits = match job {
+        .Media(_, j) => j is .Remote { .. }
+        .Notion(j) => !j.reads_disk()
+        _ => false
+    }
+    if waits { send(far, .Job(move job)) } else { send(jobs, .Job(move job)) }
+}
+
+/// Does one errand, and puts what's left of it in `rest`.
+fn answer(move e: Errand, mut rest: Option<Job>) -> Vec<Reply> needs { Work, data.platform.Desktop } {
     let out: Vec<Reply> = []
     match move e {
         .Job(job) => {
             let landed: Vec<Landed> = []
             Work.run(move job, mut landed)
-            for l in move landed { out.push(.Landed(move l)) }
+            for l in move landed {
+                match move l {
+                    .Notion(n) => {
+                        if n.take_rest() is .Some(j) { rest = .Some(.Notion(move j)) }
+                        out.push(.Landed(.Notion(move n)))
+                    }
+                    other => out.push(.Landed(move other))
+                }
+            }
         }
         .Open(id, url, token) => if !data.platform.Desktop.open_url(url, token) { out.push(.Say(id, "Couldn’t open the link.")) }
         .Reveal(id, path) => if !data.platform.Desktop.reveal(path) { out.push(.Say(id, "Couldn’t open the folder.")) }
@@ -407,10 +435,10 @@ priv struct Script { steps: Vec<mdow.actions.Step>, next: u64 = 0, at: u64 = 1_0
 
 /// One turn after another until the main window closes. None when somebody listens for the first
 /// time: it wants to be called again, with `converse` on a thread of its own.
-priv fn drive(mut d: Desk, mut r: ui.app.Runner<u64, Event>, jobs: std.sync.Channel<Errand>
+priv fn drive(mut d: Desk, mut r: ui.app.Runner<u64, Event>, jobs: std.sync.Channel<Errand>, far: std.sync.Channel<Errand>
               orders: std.sync.Channel<companion.service.Order>
               replies: std.sync.Channel<Reply>, looks: std.sync.Channel<Option<desktop.Look>>
-              spoken: std.sync.Channel<mdow.speak.Order>, gongs: std.sync.Channel<std.sys.Waker>, mut script: Script, signals: std.sys.SignalWatcher, speaking: bool) -> Option<u8>
+              saves: std.sync.Channel<data.prefs.Save>, spoken: std.sync.Channel<mdow.speak.Order>, gongs: std.sync.Channel<std.sys.Waker>, mut script: Script, signals: std.sys.SignalWatcher, speaking: bool) -> Option<u8>
     needs { std.sys.Signals, ui.WindowHost, mdow.mac.Host, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Net, std.sys.Unix, std.sys.Poll, Wake } {
     // Its own settings are slow to load, so they're asked once the portal has had time to answer.
     let bars_at: u64 = 0
@@ -458,10 +486,11 @@ priv fn drive(mut d: Desk, mut r: ui.app.Runner<u64, Event>, jobs: std.sync.Chan
         for j in move asked {
             match move j {
                 .Companion(window, job) => { let _ = orders.send(companion.service.Order { window, job: move job }) }
-                other => send(jobs, .Job(move other))
+                other => assign(move other, jobs, far)
             }
         }
         perform(mut d, mut r, jobs)
+        if d.shared.prefs.unsaved() is .Some(s) { let _ = saves.send(move s) }
         if d.trim_at is .Some(at) { d.wake = .Some(std.num.min(d.wake ?? at, at)) }
         if std.os.target() is .Linux && !bars_asked {
             if bars_at == 0 { bars_at = now + PORTAL_NS }
@@ -496,6 +525,8 @@ fn run(move g: Shared, move perf: mdow.perf.Perf, opt: Options, fonts: Fonts, mo
     needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Unix
             std.sys.Signals, ui.WindowHost, Work, data.platform.Desktop, Wake, mdow.mac.Host, std.tasks.Tasks, std.os.Libc, dbus.Dial } fails { std.sys.IoError } {
     let d = Desk { shared: move g, perf }
+    // The disk may keep a save waiting, so a thread of its own does it.
+    d.shared.prefs.save_later()
     d.shared.fonts = fonts.dir.clone()
     d.icons = fonts.icons.clone()
     if std.sys.Signals.poll_fd(signals) is .Some(fd) { d.signals = .Some(fd.raw_fd()) }
@@ -544,9 +575,12 @@ fn run(move g: Shared, move perf: mdow.perf.Perf, opt: Options, fonts: Fonts, mo
     if !opened || !r.is_open(mdow.windows.MAIN) { return no_window() }
     let host = r.window_handle(mdow.windows.MAIN)
     let jobs = std.sync.Channel.unbounded<Errand>()
+    // For what waits on the web: see `assign`.
+    let far = std.sync.Channel.unbounded<Errand>()
     let replies = std.sync.Channel.unbounded<Reply>()
     let orders = std.sync.Channel.unbounded<companion.service.Order>()
     let done = std.sync.Channel.unbounded<bool>()
+    let saves = std.sync.Channel.unbounded<data.prefs.Save>()
     let pages = d.shared.notion.root().to_owned()
     let gate: Option<mdow.launch.Gate> = if door is .Some(d) { .Some(d.gate) } else { .None }
     let steps = mdow.actions.steps(std.sys.Env.var("MDOW_ACTIONS") ?? "")
@@ -557,11 +591,28 @@ fn run(move g: Shared, move perf: mdow.perf.Perf, opt: Options, fonts: Fonts, mo
     // A theme named on the command line stays, whatever the desktop says.
     let themed = d.themed
     if themed { d.told = true }
-    let code = scope(max_concurrency = 8) {
+    let code = scope(max_concurrency = 21) {
         let a = fork { worker(jobs, replies, host); let _ = done.send(true) }
         let b = fork { worker(jobs, replies, host); let _ = done.send(true) }
         let c = fork { worker(jobs, replies, host); let _ = done.send(true) }
         let e = fork { worker(jobs, replies, host); let _ = done.send(true) }
+        let saver = fork { data.prefs.keep(saves) }
+        let fetchers: Vec<std.tasks.Task<(), std.tasks.NoError>> = []
+        // One per media.REMOTE_THREADS (12): written out because Blood 0.0.28's BIR
+        // ownership pass rejects a capturing fork inside a loop in this function.
+        fetchers.push(fork { worker(far, replies, host); let _ = done.send(true) })
+        fetchers.push(fork { worker(far, replies, host); let _ = done.send(true) })
+        fetchers.push(fork { worker(far, replies, host); let _ = done.send(true) })
+        fetchers.push(fork { worker(far, replies, host); let _ = done.send(true) })
+        fetchers.push(fork { worker(far, replies, host); let _ = done.send(true) })
+        fetchers.push(fork { worker(far, replies, host); let _ = done.send(true) })
+        fetchers.push(fork { worker(far, replies, host); let _ = done.send(true) })
+        fetchers.push(fork { worker(far, replies, host); let _ = done.send(true) })
+        fetchers.push(fork { worker(far, replies, host); let _ = done.send(true) })
+        fetchers.push(fork { worker(far, replies, host); let _ = done.send(true) })
+        fetchers.push(fork { worker(far, replies, host); let _ = done.send(true) })
+        fetchers.push(fork { worker(far, replies, host); let _ = done.send(true) })
+        assert fetchers.len() == media.REMOTE_THREADS
         let service = fork { attend(orders, replies, pages, host) }
         let outside = fork { follow(over, bells, !themed, replies, host) }
         let at_door = fork { if gate is .Some(g) { stand(g, replies, host) } }
@@ -569,7 +620,7 @@ fn run(move g: Shared, move perf: mdow.perf.Perf, opt: Options, fonts: Fonts, mo
         let speaker: Vec<std.tasks.Task<(), std.tasks.NoError>> = []
         let status: Option<u8> = .None
         while status.is_none() {
-            status = drive(mut d, mut r, jobs, orders, replies, looks, spoken, gongs, mut script, signals, !speaker.is_empty())
+            status = drive(mut d, mut r, jobs, far, orders, replies, looks, saves, spoken, gongs, mut script, signals, !speaker.is_empty())
             if status.is_none() {
                 speaker.push(fork { converse(spoken, gongs, replies, host) })
                 d.speech.post(spoken, gongs)
@@ -578,7 +629,11 @@ fn run(move g: Shared, move perf: mdow.perf.Perf, opt: Options, fonts: Fonts, mo
         let status = status ?? 0
         d.stop()
         jobs.close()
+        far.close()
         orders.close()
+        if d.shared.prefs.unsaved() is .Some(s) { let _ = saves.send(move s) }
+        saves.close()
+        saver.join_ok()
         // Everything is saved, so the next launch may take the name: no need to wait for the agents.
         if door is .Some(o) { o.ring() }
         desktop.leave(over, bells)
@@ -590,15 +645,17 @@ fn run(move g: Shared, move perf: mdow.perf.Perf, opt: Options, fonts: Fonts, mo
         let _ = hear(mut d, replies)
         d.quitting = true
         d.greet()
+        if d.shared.prefs.unsaved() is .Some(s) { s.write() }
         if move door is .Some(o) { o.close() }
         // The agents end first. A worker still waiting on the network is left behind, as Rune's
         // `fast_exit` leaves it: whatever it would bring, there's no loop to save it.
         service.join_ok()
-        if !finished(done, 4) { std.os.exit(status) }
+        if !finished(done, 4 + media.REMOTE_THREADS) { std.os.exit(status) }
         a.join_ok()
         b.join_ok()
         c.join_ok()
         e.join_ok()
+        for t in move fetchers { t.join_ok() }
         status
     }
     over.release()
@@ -606,9 +663,11 @@ fn run(move g: Shared, move perf: mdow.perf.Perf, opt: Options, fonts: Fonts, mo
     spoken.release()
     bells.close_drain { move b => b.release() }
     jobs.release()
+    far.release()
     orders.release()
     replies.release()
     done.release()
+    saves.release()
     code
 }
 

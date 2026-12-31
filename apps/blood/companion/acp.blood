@@ -1059,6 +1059,11 @@ priv fn drain(mut lines: Lines, eof: bool) -> Vec<std.bytes.Bytes> {
     ready
 }
 
+priv const BUSY_WAIT: u64 = 2_000_000
+priv const IDLE_WAIT: u64 = 100_000_000
+/// How long an agent is silent after a turn before it's taken to be done.
+priv const SETTLED: u64 = 1_000_000_000
+
 priv struct Running {
     client: Client
     child: std.sys.IoChild
@@ -1068,6 +1073,8 @@ priv struct Running {
     lines: Lines = Lines {}
     errors: str = ""
     exited: bool = false
+    /// When it last said something or was sent something.
+    stirred: u64 = 0
 }
 
 priv fn Running.accept(mut r: Running, move out: Output, log: Trace, output: std.sync.Channel<Landed>) needs { std.sys.Fs, Wake } {
@@ -1098,6 +1105,8 @@ priv fn Running.tick(mut r: Running, log: Trace, output: std.sync.Channel<Landed
     let timeouts = r.client.expire(std.sys.Clock.now())
     r.accept(move timeouts, log, output)
     if r.client.stopping { return false }
+    let now = std.sys.Clock.now()
+    if r.stirred == 0 || !r.send.is_empty() { r.stirred = now }
     if !r.exited && r.sent < r.send.len() {
         let sent = r.child.write_some(r.send.view_of()[r.sent..]) catch {
             std.sys.IoError { kind: .WouldBlock, .. } => 0u64
@@ -1126,6 +1135,7 @@ priv fn Running.tick(mut r: Running, log: Trace, output: std.sync.Channel<Landed
         }
         std.sys.IoError { .. } => 0u64
     }
+    if n > 0 { r.stirred = now }
     for bytes in drain(mut r.lines, n == 0) {
         if log.file.is_some() { record(log, "<< ", std.text.from_utf8_lossy(bytes)) }
         let reply = r.client.line(bytes)
@@ -1236,6 +1246,21 @@ priv fn ended(move r: Running, output: std.sync.Channel<Landed>, alive: std.sync
     finish(move r, output)
 }
 
+/// Whether the agent has something to answer, or is in a turn.
+priv fn Client.at_work(c: Client) -> bool {
+    if c.stopping || !c.waiting.is_empty() || !c.queued.is_empty() || c.claude.turn.is_some() { return true }
+    for t in c.codex.threads.values_view() { if t.starting || t.pending.is_some() || t.done.is_some() { return true } }
+    false
+}
+
+/// How long to wait before the agents' pipes are looked at again: a moment while one is at work,
+/// and longer when all that could come is that it ended, which a chat has to know before its next question.
+priv fn patience(live: Vec<Running>) -> u64 needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    for r in live { if r.exited || r.client.at_work() || now.saturating_sub(r.stirred) < SETTLED { return BUSY_WAIT } }
+    IDLE_WAIT
+}
+
 /// Run on a worker with unbounded channels and an environment snapshot. Close input
 /// before joining; StopAll stops the children while keeping the worker available.
 pub fn serve(input: std.sync.Channel<Job>, output: std.sync.Channel<Landed>, alive: std.sync.Mutex<Set<u64>>)
@@ -1244,9 +1269,9 @@ pub fn serve(input: std.sync.Channel<Job>, output: std.sync.Channel<Landed>, ali
     let ids: Map<companion.agents.Agent, u64> = []
     let log = trace()
     while !input.is_closed() {
-        if input.recv_timeout(if live.is_empty() { 100_000_000 } else { 2_000_000 }) is .Ok(job) {
-            handle(move job, mut live, ids, log, output, alive)
-        }
+        // A job ends the wait by itself, and so does closing.
+        let next = if live.is_empty() { (try input.recv()).ok() } else { input.recv_timeout(patience(live)).ok() }
+        if move next is .Some(job) { handle(move job, mut live, ids, log, output, alive) }
         let i: u64 = 0
         while i < live.len() {
             if live[i].tick(log, output) { i += 1 }

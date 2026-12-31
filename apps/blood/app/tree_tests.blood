@@ -1,6 +1,10 @@
 /// What only tests ask of the file tree.
 namespace mdow.sidebar
 
+/// Every row, shown or not.
+fn TreeModel.paths(m: TreeModel) -> Vec<str> { [n.entry.path.clone() for n in m.nodes] }
+fn TreeModel.place(m: TreeModel, id: str) -> Option<u64> { m.index.lookup(id) }
+fn TreeModel.has_cursor(m: TreeModel) -> bool { m.cursor.is_some() }
 fn TreeModel.contains(m: TreeModel, id: str) -> bool { m.index.contains(id) }
 fn TreeModel.visible_row(m: TreeModel, id: str) -> Option<u64> {
     let i = m.index.lookup(id)?
