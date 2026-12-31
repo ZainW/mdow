@@ -15,6 +15,7 @@ use rune::{TextEdit, Tx};
 use rune_kit::CopyButtonState;
 use rune_kit::headless::{ToastEffect, ToastEvent, ToastPage, ToastStack};
 use rune_kit::shell::TabDragState;
+use std::cell::OnceCell;
 use std::collections::HashSet;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -244,13 +245,37 @@ pub struct Tab {
     /// The pane that has the keyboard (0, or 1 in a split).
     pub focus: usize,
     pub folder: Option<PathBuf>,
-    pub scan: Option<Scan>,
-    pub files: FilesTree,
+    /// What's in `folder`, shared by every tab on it.
+    pub scan: Option<Arc<Scan>>,
+    /// The Files tree of `scan`, made when it's first asked for (`files`): a new scan takes the
+    /// old one away.
+    files: OnceCell<FilesTree>,
+    /// The folders that were open in the one before.
+    open: Vec<String>,
     /// How much of the width the first pane of a split takes.
     pub split: f32,
 }
 
 impl Tab {
+    pub fn files(&self) -> &FilesTree {
+        self.files.get_or_init(|| {
+            FilesTree::new(self.scan.as_ref().map_or(&[], |s| s.tree.as_slice()), &self.open)
+        })
+    }
+
+    pub fn files_mut(&mut self) -> &mut FilesTree {
+        self.files();
+        self.files.get_mut().expect("made just now")
+    }
+
+    /// Folders open in the Files tree stay open.
+    fn set_scan(&mut self, scan: Arc<Scan>) {
+        if let Some(mut files) = self.files.take() {
+            self.open = files.open_folders();
+        }
+        self.scan = Some(scan);
+    }
+
     /// The index of the pane with the keyboard.
     fn focused(&self) -> usize {
         self.focus.min(self.panes.len() - 1)
@@ -366,9 +391,22 @@ struct Reload {
     doubted: bool,
 }
 
+/// A folder to scan again once files stop coming and going in it.
+struct Rescan {
+    folder: PathBuf,
+    due: f64,
+    since: f64,
+}
+
 const RELOAD_WAIT: f64 = 0.1;
 const RELOAD_WAIT_MAX: f64 = 1.0;
 const RELOAD_DOUBT: f64 = 0.3;
+
+/// When to look at what changed at `now`, and first at `since`: once it's been quiet a moment, or
+/// has gone on too long.
+fn settled(now: f64, since: f64) -> f64 {
+    (now + RELOAD_WAIT).min((since + RELOAD_WAIT_MAX).max(now))
+}
 
 pub struct App {
     /// This window's key in `windows`.
@@ -431,6 +469,7 @@ pub struct App {
     scale: f32,
     next_id: u64,
     reloads: Vec<Reload>,
+    rescans: Vec<Rescan>,
     watch_dirty: bool,
     assets_dirty: bool,
     /// The theme assets were last requested for.
@@ -510,6 +549,7 @@ impl App {
             scale: 1.0,
             next_id: 1,
             reloads: Vec::new(),
+            rescans: Vec::new(),
             watch_dirty: true,
             assets_dirty: true,
             assets_palette: None,
@@ -699,13 +739,16 @@ impl App {
             changes.extend(self.look_again());
             changed = true;
         }
-        if !changes.is_empty() && self.handle_changes(&changes, tx) {
-            changed = true;
+        if !changes.is_empty() {
+            self.handle_changes(&changes, tx);
         }
         if self.sync_notion(tx) {
             changed = true;
         }
         if !self.reloads.is_empty() && self.reload_changed(tx) {
+            changed = true;
+        }
+        if !self.rescans.is_empty() && self.rescan_changed(tx) {
             changed = true;
         }
         let moved = std::mem::take(&mut self.watch_dirty);
@@ -945,9 +988,12 @@ impl App {
     pub fn sync_files(&mut self) -> bool {
         let front = self.front();
         let tab = &mut self.tabs[front];
+        tab.files();
         let doc = tab.panes[tab.focused()].path();
-        let Some(folder) = &tab.folder else { return false };
-        tab.files.sync(folder, &self.files_filter.text, doc)
+        let (Some(folder), Some(files)) = (&tab.folder, tab.files.get_mut()) else {
+            return false;
+        };
+        files.sync(folder, &self.files_filter.text, doc)
     }
 
     /// The most pixels a picture in a document is drawn across: its column's, were the window all
@@ -1032,25 +1078,30 @@ impl App {
     /// After changes the watcher missed: reads the folders again, and gives every open document as
     /// changed. One that's as it was isn't loaded again.
     fn look_again(&mut self) -> Vec<PathBuf> {
+        let mut seen = HashSet::new();
         for ti in 0..self.tabs.len() {
-            self.rescan_tab(ti);
+            if seen.insert(self.tabs[ti].folder.clone()) {
+                self.rescan_tab(ti);
+            }
         }
         let panes = self.tabs.iter().flat_map(|t| &t.panes);
         panes.filter_map(|p| p.path().map(Path::to_path_buf)).collect()
     }
 
-    pub(crate) fn handle_changes(&mut self, changes: &[PathBuf], tx: &mut Tx) -> bool {
-        let mut changed = false;
-        let reload = self.prefs.reload_on_change;
+    pub(crate) fn handle_changes(&mut self, changes: &[PathBuf], tx: &mut Tx) {
+        let now = self.clock;
         // FSEvents reports resolved paths (/private/tmp, not /tmp), so compare those.
         let real = files::real;
         let changes: Vec<PathBuf> = changes.iter().map(|c| real(c)).collect();
-        let mut rescans = Vec::new();
-        let front = self.front();
-        for (ti, tab) in self.tabs.iter().enumerate() {
+        let front = self.tab().folder.clone();
+        let mut seen = HashSet::new();
+        for tab in &self.tabs {
             let (Some(folder), Some(scan)) = (tab.folder.as_deref(), tab.scan.as_ref()) else {
                 continue;
             };
+            if !seen.insert(folder) {
+                continue;
+            }
             let real_folder = real(folder);
             // The scan lists paths under the folder as it was opened.
             let paths: Vec<PathBuf> = changes
@@ -1059,18 +1110,22 @@ impl App {
                 .map(|rel| folder.join(rel))
                 .collect();
             if paths.iter().any(|p| scan.changed_by(folder, p)) {
-                rescans.push(ti);
-            } else if ti == front && paths.iter().any(|p| scan.lists_document(p)) {
+                let i = self.rescans.iter().position(|r| r.folder == folder).unwrap_or_else(|| {
+                    self.rescans.push(Rescan { folder: folder.into(), due: now, since: now });
+                    self.rescans.len() - 1
+                });
+                let r = &mut self.rescans[i];
+                r.due = settled(now, r.since);
+                tx.wake_at(r.due);
+            } else if front.as_deref() == Some(folder)
+                && paths.iter().any(|p| scan.lists_document(p))
+            {
                 // An edit leaves the listing as it was, but not what search finds.
                 self.folder_search.rescan();
             }
         }
-        for ti in rescans {
-            self.rescan_tab(ti);
-            changed = true;
-        }
-        if !reload {
-            return changed;
+        if !self.prefs.reload_on_change {
+            return;
         }
         let open: HashSet<PathBuf> = self
             .tabs
@@ -1082,19 +1137,29 @@ impl App {
             .map(Path::to_path_buf)
             .collect();
         for path in open {
-            let now = self.clock;
             let i = self.reloads.iter().position(|r| r.path == path).unwrap_or_else(|| {
                 self.reloads.push(Reload { path, due: now, since: now, doubted: false });
                 self.reloads.len() - 1
             });
             let r = &mut self.reloads[i];
-            r.due = (now + RELOAD_WAIT).min((r.since + RELOAD_WAIT_MAX).max(now));
+            r.due = settled(now, r.since);
             r.doubted = false;
             tx.wake_at(r.due);
         }
-        if changed {
-            self.refresh_find();
-            tx.set_title(self.window_title());
+    }
+
+    fn rescan_changed(&mut self, tx: &mut Tx) -> bool {
+        let mut changed = false;
+        for r in std::mem::take(&mut self.rescans) {
+            if self.clock < r.due {
+                tx.wake_at(r.due);
+                self.rescans.push(r);
+            } else if let Some(ti) =
+                self.tabs.iter().position(|t| t.folder.as_ref() == Some(&r.folder))
+            {
+                self.rescan_tab(ti);
+                changed = true;
+            }
         }
         changed
     }
@@ -1175,18 +1240,25 @@ impl App {
         changed
     }
 
-    /// Scans tab `ti`'s folder again, keeping the Files tree's open folders, and searches it
-    /// again.
+    /// Scans tab `ti`'s folder again, for every tab on it, keeping the Files trees' open folders.
     fn rescan_tab(&mut self, ti: usize) {
-        let tab = &mut self.tabs[ti];
-        if let Some(folder) = &tab.folder {
-            let scan = files::scan_folder(folder);
-            tab.files.rescan(&scan.tree);
-            tab.scan = Some(scan);
+        if let Some(folder) = self.tabs[ti].folder.clone() {
+            self.share_scan(&folder, files::scan_folder(&folder));
         }
-        self.folder_search.rescan();
         // New folders in it need watching.
         self.watch_dirty = true;
+    }
+
+    /// Shows a new `scan` of `folder` in every tab on it, and searches it again.
+    fn share_scan(&mut self, folder: &Path, scan: Scan) {
+        // What was waiting is in it.
+        self.rescans.retain(|r| r.folder != folder);
+        let scan = Arc::new(scan);
+        for tab in self.tabs.iter_mut().filter(|t| t.folder.as_deref() == Some(folder)) {
+            tab.set_scan(scan.clone());
+        }
+        self.sync_files();
+        self.folder_search.rescan();
     }
 
     // MARK: Opening
@@ -1199,14 +1271,14 @@ impl App {
             Some(t) => (t.folder.clone(), t.scan.clone()),
             None => (None, None),
         };
-        let files = scan.as_ref().map(|s| FilesTree::new(&s.tree)).unwrap_or_default();
         self.tabs.push(Tab {
             id,
             panes: vec![Pane::new(pane)],
             focus: 0,
             folder,
             scan,
-            files,
+            files: OnceCell::new(),
+            open: Vec::new(),
             split: 0.5,
         });
         self.active = self.tabs.len() - 1;
@@ -1288,8 +1360,8 @@ impl App {
         let first = first_document(&scan.tree, &folder);
         let tab = self.tab_mut();
         tab.folder = Some(folder.clone());
-        tab.files = FilesTree::new(&scan.tree);
-        tab.scan = Some(scan);
+        (tab.files, tab.open) = Default::default();
+        self.share_scan(&folder, scan);
         self.prefs = prefs::update(|p| {
             p.note_recent(&folder);
             p.sidebar_open = true;

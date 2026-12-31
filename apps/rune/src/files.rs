@@ -184,8 +184,16 @@ pub fn compare_names(a: &str, b: &str) -> Ordering {
     rune::text::compare_names(a, b)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many folders this test has scanned.
+    pub static SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Documents under `root`, folders first, empty folders dropped, capped at `MAX_FILES`.
 pub fn scan_folder(root: &Path) -> Scan {
+    #[cfg(test)]
+    SCANS.set(SCANS.get() + 1);
     let mut walk = Walk {
         count: 0,
         truncated: false,
