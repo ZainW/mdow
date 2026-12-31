@@ -1,10 +1,10 @@
 namespace mdow
 
-pub layer SettingsWork: Work needs { media.Works } {
+pub layer SettingsWork: Work needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
     fn run(move job: Job, mut out: Vec<Landed>) {
         if move job is .Media(id, j) {
             let made: Vec<media.Landed> = []
-            media.run(move j, mut made)
+            provide { tls.Disabled } { media.run(move j, mut made) }
             for l in move made { out.push(.Media(id, move l)) }
         }
     }

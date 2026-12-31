@@ -1,6 +1,6 @@
 # ui
 
-This is vendored from Blood 0.0.26 (5e39bf1df33b6f948a10ad29dc8060682bf0233d) with the patches listed in
+This is vendored from Blood 0.0.28 (c3b7430d145ebedb7248e0b92a86780d14c8c211) with the patches listed in
 `PATCHES.md` and only what Mdow needs: `examples/`, `ui.desktop`, `ui.web`, `ui.android` and
 `ui.terminal` aren't in this copy.
 

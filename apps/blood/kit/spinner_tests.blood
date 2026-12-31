@@ -11,3 +11,16 @@ test "a spinner's dot lights as the light comes, then fades to a fifth" {
     assert near(ui.canvas.radar_level(0.9225, 0.125, 0.125), 0.2)
     assert near(ui.canvas.radar_level(0.9375, 0.125, 0.125), 1.0)
 }
+
+@derive(Copy)
+struct Nothing {}
+
+test "a spinner moves by itself, and stands still for who asked for less motion" {
+    for calm in [false, true] {
+        let w = ui.Scene.open<Nothing>(64, 100.0, 100.0)
+        if calm { w.prefer(.Reduced) }
+        let shell = ui.FakeShell {}
+        let _ = w.step_with(Nothing {}, mut shell, ui.OutlineText {}) { _, v => kit.spinner(mut v, "spin", 16.0, ui.Color.srgb(0u8, 0u8, 0u8, 1.0)) }
+        assert w.slab.v.decl.strokes.len() == 25 && w.wants_frame() == !calm
+    }
+}

@@ -1,13 +1,20 @@
 /// The workers `mdow.run` starts, without its window.
 namespace mdow
 
-/// Web pictures wait until `open` closes. Everything else is done at once.
+/// Web pictures, and Notion, wait until `open` closes. Everything else is done at once.
 priv layer SilentWeb(open: std.sync.Channel<bool>): Work {
     fn run(move job: Job, mut out: Vec<Landed>) {
-        if move job is .Media(id, j) {
-            if j is .Remote { .. } { let _ = try open.recv() }
-            let key = match move j { .File { key, .. } => key, .Remote { key, .. } => key, .Math { key, .. } => key }
-            out.push(.Media(id, .Failed(key, "")))
+        match move job {
+            .Media(id, j) => {
+                if j is .Remote { .. } { let _ = try open.recv() }
+                let key = match move j { .File { key, .. } => key, .Remote { key, .. } => key, .Fetched { key, .. } => key, .Math { key, .. } => key }
+                out.push(.Media(id, .Failed(key, "")))
+            }
+            .Notion(j) => {
+                if !j.reads_disk() { let _ = try open.recv() }
+                out.push(.Media(0, .Failed("library", "")))
+            }
+            _ => {}
         }
     }
 }
@@ -25,23 +32,31 @@ test "pictures whose servers never answer leave the workers for what's on disk f
     let far = std.sync.Channel.unbounded<Errand>()
     let replies = std.sync.Channel.unbounded<Reply>()
     let open = std.sync.Channel.unbounded<bool>()
-    let first: Option<str> = .None
+    let first: Vec<str> = []
     provide { std.sys.Host, std.tasks.PoolTasks } { provide { std.sys.Env.Snapshot, SilentWeb(open), Nowhere, Wake } {
         scope(max_concurrency = 32) {
             let working: Vec<std.tasks.Task<(), std.tasks.NoError>> = []
             for _ in 0..4 { working.push(fork { worker(jobs, replies, 0) }) }
             for _ in 0..media.REMOTE_THREADS { working.push(fork { worker(far, replies, 0) }) }
             // More of them than there are workers of both kinds.
-            for i in 0..50 { assign(.Media(1, .Remote { key: "web$i", url: "http://silent/$i.png" }), jobs, far) }
-            assign(.Media(1, .File { key: "disk", path: "/a.png" }), jobs, far)
-            if replies.recv_timeout(10_000_000_000) is .Ok(.Landed(.Media(_, .Failed(key, _)))) { first = .Some(key) }
+            for i in 0..50 { assign(.Media(1, .Remote { key: "web$i", url: "http://silent/$i.png", fit: 100.0 }), jobs, far) }
+            assign(.Media(1, .File { key: "disk", path: "/a.png", fit: 100.0 }), jobs, far)
+            // The pages kept on this computer are listed in a file.
+            let n = notion.Notion.new(false)
+            let _ = n.follow(true)
+            let asked = std.mem.take(mut n.jobs)
+            for j in move asked { assign(.Notion(move j), jobs, far) }
+            for _ in 0..2 {
+                if replies.recv_timeout(10_000_000_000) is .Ok(.Landed(.Media(_, .Failed(key, _)))) { first.push(key) }
+            }
             open.close()
             jobs.close()
             far.close()
             for t in move working { t.join_ok() }
         }
     } }
-    assert first == .Some("disk")
+    first.sort()
+    assert first == ["disk", "library"]
     jobs.release()
     far.release()
     replies.release()

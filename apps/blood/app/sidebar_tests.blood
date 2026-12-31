@@ -2,6 +2,7 @@ namespace mdow
 
 layer SidebarWork: Work needs { std.sys.Fs, std.sys.Clock } {
     fn run(move job: Job, mut out: Vec<Landed>) {
+        if job is .Recents(j) { out.push(.Recents(data.recents.run(j))); return }
         if move job is .Search(id, j) {
             if j is .Pause(generation) { out.push(.Search(id, .Paused(generation))); return }
             let found: Vec<data.search.Landed> = []

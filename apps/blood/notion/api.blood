@@ -148,20 +148,28 @@ priv fn left_out_at(text: str, block: str) -> Option<(u64, u64)> {
     .None
 }
 
-pub fn Api.markdown(_api: Api, way: Way, id: str) -> str
+/// A page's text, and the parts Notion left out of it, as it does of a very long one. They're asked
+/// for with `Api.complete`.
+pub fn Api.markdown(_api: Api, way: Way, id: str) -> (str, Vec<str>)
     needs { Transport, notion.ntn.Program } fails { Error } {
     let (text, page) = part(way, id)?
+    let left_out: Vec<str> = []
     if page.get_view("unknown_block_ids") is .Some(ids) && ids.is_array() {
-        let count: u64 = 0
         for i in 0..ids.len() {
-            if count == 20 { break }
-            let .Some(v) = ids.at_view(i) else { continue }
-            let .Some(block) = v.as_str() else { continue }
-            count += 1
-            let .Some(at) = left_out_at(text, block) else { continue }
-            if (try part(way, block)).ok() is .Some(piece) {
-                text = "${text[..at.0]}${piece.0}${text[at.1..]}"
-            }
+            if left_out.len() == 20 { break }
+            if ids.at_view(i) is .Some(v) && v.as_str() is .Some(block) { left_out.push(block.clone()) }
+        }
+    }
+    (text, left_out)
+}
+
+/// `text` with the parts that were `left_out`. The same list has what the token's owner can't see, so
+/// not every one has an answer.
+pub fn Api.complete(_api: Api, way: Way, move text: str, left_out: [str]) -> str needs { Transport, notion.ntn.Program } {
+    for block in left_out {
+        let .Some(at) = left_out_at(text, block) else { continue }
+        if (try part(way, block)).ok() is .Some(piece) {
+            text = "${text[..at.0]}${piece.0}${text[at.1..]}"
         }
     }
     text
