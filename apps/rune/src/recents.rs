@@ -212,6 +212,7 @@ mod tests {
     use super::*;
     use crate::app::{App, Cmd};
     use crate::prefs::{self, SidebarMode};
+    use crate::quick_open::Action;
     use rune::{Env, Key, KeyEvent, Mods, Runtime};
     use std::thread::ThreadId;
 
@@ -443,6 +444,35 @@ mod tests {
     }
 
     #[test]
+    fn when_the_last_row_leaves_the_highlight_is_on_the_one_before() {
+        let after = [true, false].map(|up| {
+            let disk = Share::held();
+            disk.hold(false);
+            let mut rt = window(vec![], &share(&["a.md", "b.md", "c.md"]), SidebarMode::Outline);
+            quick_open(&mut rt);
+            key(&mut rt, Key::Text(".md".into()));
+            key(&mut rt, Key::Up);
+            assert_eq!(rows(&rt).1, "c.md");
+            // The empty tab behind asks as the window comes forward or goes back.
+            let mut asked_again = |gone: &[&str]| {
+                *disk.gone.lock().unwrap() = share(gone);
+                rt.update(|s, _| s.focused = !s.focused);
+                rt.frame(1.0 / 60.0);
+                all_answered();
+                rt.frame(1.0 / 60.0);
+                if up && !gone.is_empty() {
+                    key(&mut rt, Key::Up);
+                }
+            };
+            asked_again(&["c.md"]);
+            asked_again(&[]);
+            assert_eq!(rows(&rt).0, ["a.md", "b.md", "c.md"]);
+            rows(&rt).1
+        });
+        assert_eq!(after, ["a.md", "b.md"], "with Up pressed in between, and without");
+    }
+
+    #[test]
     fn the_empty_tab_asks_only_until_it_has_its_cards() {
         let names: Vec<String> = (0..30).map(|i| format!("{i}.md")).collect();
         let recents = share(&names.iter().map(String::as_str).collect::<Vec<_>>());
@@ -547,9 +577,10 @@ mod tests {
         };
         serve(disk, Duration::ZERO);
         let mut rt = window(vec![], &[], SidebarMode::Outline);
-        let (mut kept, mut moved) = (0, 0);
+        let (mut kept, mut moved, mut last_left) = (0, 0, 0);
         for round in 0..150 {
-            gate.hold(random(2) == 0);
+            let held = random(2) == 0;
+            gate.hold(held);
             for _ in 0..random(4) {
                 let path = &paths[random(paths.len())];
                 let _ = std::fs::remove_file(path);
@@ -578,13 +609,23 @@ mod tests {
             if rt.state.quick_open.as_ref().unwrap().query.text.is_empty() {
                 quick_open(&mut rt);
             }
-            (0..random(4)).for_each(|_| key(&mut rt, Key::Down));
+            match random(2) {
+                0 => key(&mut rt, Key::Up),
+                _ => (0..random(4)).for_each(|_| key(&mut rt, Key::Down)),
+            }
             let highlighted = |rt: &Runtime<App>| {
                 let q = rt.state.quick_open.as_ref().unwrap();
                 let list = crate::quick_open::items(&rt.state, &q.query.text);
                 (q.selected, list.get(q.selected).map(|item| item.action.clone()))
             };
             let (row, on) = highlighted(&rt);
+            // Nothing's been answered yet, so the highlighted one can still go.
+            if held
+                && random(2) == 0
+                && let Some(Action::File(path)) = &on
+            {
+                let _ = std::fs::remove_file(path);
+            }
 
             gate.hold(false);
             all_answered();
@@ -599,10 +640,13 @@ mod tests {
             };
             let shown = list(&rt);
             let (now, still) = highlighted(&rt);
+            assert!(now < shown.len().max(1), "round {round}: row {now} of {}", shown.len());
             if shown.iter().any(|(_, action)| Some(action) == on.as_ref()) {
                 assert_eq!(still, on, "round {round}");
                 kept += 1;
                 moved += usize::from(now != row);
+            } else {
+                last_left += usize::from(row >= shown.len().max(1));
             }
             let is_file =
                 |p: &PathBuf| (p.clone(), if p.is_file() { Kind::File } else { Kind::Gone });
@@ -619,7 +663,8 @@ mod tests {
                 assert!(recents.iter().all(|p| (known.kind(p) == Kind::Folder) == p.is_dir()));
             }
         }
-        assert!(kept > 60 && moved > 5, "{kept} kept, {moved} moved");
+        let counts = (kept, moved, last_left);
+        assert!(kept > 40 && moved > 3 && last_left > 1, "{counts:?}");
     }
 
     #[test]

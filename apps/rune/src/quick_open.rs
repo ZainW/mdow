@@ -343,7 +343,8 @@ fn command_title(title: &'static str, page_open: bool) -> Option<&'static str> {
 }
 
 /// Goes by what's known of the recents now, with the highlight on the item it was on: rows above
-/// it may have come or gone.
+/// it may have come or gone. If the item itself is gone, it's on the row that took its place, or
+/// the last one.
 pub fn answered(s: &mut App, tx: &mut Tx) {
     let known = recents::known();
     let stale = |q: &&QuickOpen| !q.notion_only && q.recents != known;
@@ -354,8 +355,10 @@ pub fn answered(s: &mut App, tx: &mut Tx) {
     if let Some(q) = s.quick_open.as_mut() {
         q.recents = known;
     }
-    let now = items(s, &query).into_iter().position(|item| Some(item.action) == on);
-    if let (Some(now), Some(q)) = (now.filter(|now| *now != was), s.quick_open.as_mut()) {
+    let list = items(s, &query);
+    let now = list.iter().position(|item| Some(&item.action) == on.as_ref());
+    let now = now.unwrap_or(was.min(list.len().saturating_sub(1)));
+    if let Some(q) = s.quick_open.as_mut().filter(|_| now != was) {
         q.selected = now;
         tx.scroll_into_view(format!("qo-{now}"));
     }
