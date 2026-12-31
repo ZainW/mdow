@@ -450,6 +450,8 @@ struct Reload {
     doubted: bool,
     /// The document itself changed, and not only a folder it's in.
     named: bool,
+    /// It's shorter than what shows, so it isn't looked at before it's `due`.
+    shorter: bool,
 }
 
 /// What changed in a folder. Once it settles a thread looks at it, and scans the folder again if
@@ -770,6 +772,7 @@ impl App {
                     since: now,
                     doubted: false,
                     named: true,
+                    shorter: false,
                 });
             }
             self.assets_dirty = true;
@@ -1112,6 +1115,7 @@ impl App {
                     since: now,
                     doubted: false,
                     named: false,
+                    shorter: false,
                 });
             }
         }
@@ -1409,12 +1413,13 @@ impl App {
                     since: now,
                     doubted: false,
                     named: false,
+                    shorter: false,
                 });
                 self.reloads.len() - 1
             });
             let r = &mut self.reloads[i];
             r.due = settled(now, r.since);
-            r.doubted = false;
+            (r.doubted, r.shorter) = (false, false);
             r.named |= named;
             tx.wake_at(r.due);
         }
@@ -1527,7 +1532,7 @@ impl App {
             }
             // A web view starts a page over each time, so it isn't given one faster either.
             let mut look = r.due;
-            if r.named && !page && !r.doubted && !selecting {
+            if r.named && !page && !r.doubted && !r.shorter && !selecting {
                 look = (look - RELOAD_WAIT + RELOAD_LOOK).min(r.since + RELOAD_WAIT);
             }
             let look = if rest.is_finite() { look.max(rest) } else { look };
@@ -1558,7 +1563,7 @@ impl App {
             let shown = shown.map(|d| d.len).max();
             // Its length tells that already: a long one isn't read only to wait.
             if now < r.due && !r.doubted && stamp.1 > 0 && shown > Some(stamp.1) {
-                r.doubted = true;
+                r.shorter = true;
                 tx.wake_at(r.due);
                 self.reloads.push(r);
                 continue;

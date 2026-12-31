@@ -2777,6 +2777,26 @@ fn a_save_in_two_steps_keeps_the_document_and_its_place() {
 }
 
 #[test]
+fn a_shorter_document_that_cant_be_read_for_a_moment_keeps_what_shows() {
+    let dir = fixture();
+    let (path, mut rt) = long_runtime(&dir, 300);
+    let blocks = |rt: &Runtime<App>| rt.state.tab().pane().doc.as_ref().unwrap().doc.blocks.len();
+    std::fs::write(&path, paragraphs(200)).unwrap();
+    rt.update(|s, tx| {
+        s.handle_changes(std::slice::from_ref(&path), tx);
+    });
+    rt.frame(0.04);
+    // Written once more, and the system hasn't said so yet.
+    std::fs::write(&path, "").unwrap();
+    rt.frame(0.07);
+    rt.frame(0.02);
+    assert_eq!(blocks(&rt), 300);
+    std::fs::write(&path, paragraphs(200)).unwrap();
+    rt.frame(0.3);
+    assert_eq!(blocks(&rt), 200);
+}
+
+#[test]
 fn a_document_written_again_and_again_shows_as_it_comes() {
     let dir = fixture();
     let (path, mut rt) = long_runtime(&dir, 300);
