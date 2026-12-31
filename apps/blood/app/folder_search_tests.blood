@@ -280,6 +280,36 @@ test "a_search_waits_while_the_companion_or_the_themes_have_the_sidebars_place" 
     }
 }
 
+test "a_search_doesnt_start_when_its_pause_ends_as_the_sidebar_closes" {
+    provide { std.sys.Host, ui.WindowHost, SidebarWork } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        sidebar_fixture(temp.path(), true)?
+        let r = sidebar_rig([])?
+        defer r.close()
+        r.needles(temp.path())
+        r.desk.shared.headless = false
+        r.desk.windows[0].folder_search.rescan()
+        let held = std.sync.Channel.unbounded<Job>()
+        provide { HeldWork(held) } { r.frame(1.0 / 60.0) }
+        // The pause ends before the window is polled again.
+        r.side_msg(.Run(.ToggleSidebar))
+        let pauses: u64 = 0
+        while held.try_recv() is .Ok(job) {
+            if job is .Search(_, .Pause(_)) { pauses += 1 }
+            let out: Vec<Landed> = []
+            Work.run(move job, mut out)
+            for l in move out { r.desk.land(move l) }
+        }
+        assert pauses == 1
+        provide { HeldWork(held) } { r.frame(1.0 / 60.0) }
+        while held.try_recv() is .Ok(job) { assert !(job is .Search(_, _)) }
+        held.release()
+        r.side_msg(.Run(.FindInFolder))
+        r.finish_search()
+    }
+}
+
 test "find_next_after_a_folder_result_goes_to_the_one_after" {
     provide { std.sys.Host, ui.WindowHost, SidebarWork } {
         let temp = std.r#test.TempDir.new()?

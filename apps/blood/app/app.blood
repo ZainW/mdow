@@ -523,6 +523,9 @@ pub fn App.dark(s: App, g: Shared) -> bool { s.palette(g).dark }
 
 pub fn App.sidebar_shown(s: App) -> bool { s.prefs.sidebar_open && !s.companion_hides_sidebar() }
 
+/// Whether the folder search is on screen.
+fn App.search_shown(s: App) -> bool { s.sidebar_shown() && s.themes.is_none() && s.prefs.sidebar_mode == .Search }
+
 /// Whether the companion is open in a window too narrow for the sidebar as well.
 pub fn App.companion_hides_sidebar(s: App) -> bool {
     s.companion.open && s.window_width < s.prefs.sidebar_width + companion.MIN_WIDTH + SQUEEZED_CARD
@@ -750,7 +753,7 @@ priv fn App.sync_derived(mut s: App, mut g: Shared, mut tx: Tx) -> bool needs { 
     if s.sync_files() { changed = true }
     if mdow.sidebar.sync(mut g, mut s, mut tx) { changed = true }
     let tab: view Tab = s.tabs[front]
-    if !(s.sidebar_shown() && s.themes.is_none() && s.prefs.sidebar_mode == .Search) { s.folder_search.poll_hidden(tab.folder) }
+    if !s.search_shown() { s.folder_search.poll_hidden(tab.folder) }
     else if s.folder_search.poll(tab.folder, data.space.trim(s.search_query.text), g.headless, { =>
         let paths: Vec<str> = []
         if tab.scan is .Some(scan) { data.files.flatten_files(scan.tree, mut paths) }
