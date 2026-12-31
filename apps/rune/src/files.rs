@@ -119,8 +119,8 @@ pub struct Scan {
     pub dirs: Vec<PathBuf>,
     /// Those directories and the documents listed, each with whether it's a directory.
     listed: std::collections::HashMap<PathBuf, bool>,
-    /// Folders not read: too deep, or read already.
-    passed: Vec<PathBuf>,
+    /// Folders not read, being too deep or read already, each with whether it's a link.
+    passed: Vec<(PathBuf, bool)>,
     began: Option<std::time::Instant>,
 }
 
@@ -146,12 +146,13 @@ impl Scan {
         self.listed.get(path) == Some(&false)
     }
 
-    /// What it found, for the watcher. Nothing if it stopped early: the rest isn't news.
+    /// What it found, for the watcher.
     pub fn known(&self) -> impl Iterator<Item = (PathBuf, Known)> {
-        let of = |p: &PathBuf, as_| (p.clone(), as_);
-        let listed = self.listed.keys().chain(&self.passed).map(move |p| of(p, Known::Listed));
-        let read = self.dirs.iter().map(move |p| of(p, Known::Read(self.began)));
-        listed.chain(read).filter(|_| !self.truncated)
+        let read = Known::Read { began: self.began, cut: self.truncated };
+        let listed = self.listed.iter();
+        listed
+            .map(move |(p, dir)| (p.clone(), if *dir { read } else { Known::Document }))
+            .chain(self.passed.iter().map(|(p, link)| (p.clone(), Known::Passed { link: *link })))
     }
 }
 
@@ -170,7 +171,7 @@ struct Walk {
     count: usize,
     truncated: bool,
     dirs: Vec<PathBuf>,
-    passed: Vec<PathBuf>,
+    passed: Vec<(PathBuf, bool)>,
     began: std::time::Instant,
     /// The real path of every folder scanned, so a symlink back into the tree isn't followed.
     seen: std::collections::HashSet<PathBuf>,
@@ -220,7 +221,7 @@ fn scan_into(dir: &Path, real: PathBuf, depth: usize, walk: &mut Walk) -> Vec<Tr
     }
     // A folder seen already, or one the root is inside, is a symlink loop.
     if !walk.seen.insert(real.clone()) || (depth > 0 && walk.root.starts_with(&real)) {
-        walk.passed.push(dir.to_path_buf());
+        walk.passed.push((dir.to_path_buf(), dir.is_symlink()));
         return Vec::new();
     }
     if walk.dirs.len() >= MAX_DIRS {
@@ -256,7 +257,7 @@ fn scan_into(dir: &Path, real: PathBuf, depth: usize, walk: &mut Walk) -> Vec<Tr
         }
         if is_dir {
             if depth >= MAX_DEPTH {
-                walk.passed.push(path);
+                walk.passed.push((path, link));
                 continue;
             }
             // Only a symlink can lead somewhere else: any other folder is where its name says.

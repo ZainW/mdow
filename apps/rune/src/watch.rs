@@ -16,7 +16,8 @@ type Watches = HashMap<PathBuf, RecursiveMode>;
 
 enum Update {
     Stop,
-    Set(Watches, HashMap<PathBuf, Known>),
+    /// What to watch, what's known of it, and the documents that are open.
+    Set(Watches, HashMap<PathBuf, Known>, HashSet<PathBuf>),
     /// Something happened at a path, and whether it was moved.
     Seen(PathBuf, bool),
     /// The system dropped some changes.
@@ -35,6 +36,18 @@ fn most() -> usize {
     let allowed = std::fs::read_to_string("/proc/sys/fs/inotify/max_user_instances");
     let allowed = allowed.ok().and_then(|n| n.trim().parse::<usize>().ok()).unwrap_or(0);
     (allowed / 8).clamp(1, 64)
+}
+
+/// Which folder is at `path`, on Linux: another has another number.
+#[cfg(target_os = "linux")]
+fn place(path: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(path).ok().map(|at| (at.dev(), at.ino()))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn place(_: &Path) -> Option<(u64, u64)> {
+    None
 }
 
 type Make = Box<dyn Fn() -> Result<rune_fs_watch::Watcher> + Send>;
@@ -62,7 +75,19 @@ impl Shared {
             self.all.push((w, HashSet::new()));
         }
         let (w, paths) = self.all.iter_mut().min_by_key(|(_, paths)| paths.len()).unwrap();
+        let mut before = place(path);
         w.watch(path, mode)?;
+        // The system looks a folder up and then watches it. One that another takes the place of in
+        // between is watched where it went, and nothing says so.
+        for _ in 0..3 {
+            let now = place(path);
+            if now == before {
+                break;
+            }
+            before = now;
+            let _ = w.unwatch(path);
+            w.watch(path, mode)?;
+        }
         paths.insert(path.to_path_buf());
         Ok(())
     }
@@ -107,13 +132,19 @@ fn nearest_existing(path: &Path) -> PathBuf {
 }
 
 /// What the app's scan knows of a path.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy)]
 pub enum Known {
-    /// It's a folder, and all it lists of what's in there is known too, as of when it began.
-    Read(Option<Instant>),
-    Listed,
-    /// It's a document that's open, which it may have read long before.
-    Open,
+    /// It's a folder, and what it lists of what's in there is known too, as of when it began. If
+    /// it was cut off, there may be more.
+    Read {
+        began: Option<Instant>,
+        cut: bool,
+    },
+    /// It's a folder that wasn't read.
+    Passed {
+        link: bool,
+    },
+    Document,
 }
 
 /// For the window: what the system tells, and what this finds itself.
@@ -130,7 +161,8 @@ type Placed = HashMap<PathBuf, (Instant, Option<Option<Instant>>)>;
 
 /// Tells what came and went in folders before they were watched. Where a scan has read them, that's
 /// what isn't as it found it, for each scan that began before the watch. Elsewhere it's all there
-/// is, in the folders of `came` that were seen to change, or are right in one of `old`.
+/// is, in the folders of `came` that were seen to change, or are right in one of `old`. Open
+/// documents are told as their folders are watched.
 fn tell_new(
     came: &HashSet<&PathBuf>,
     known: &HashMap<PathBuf, Known>,
@@ -139,39 +171,50 @@ fn tell_new(
     old: &Watches,
     news: &Sender<News>,
 ) -> bool {
-    let mut read = HashSet::new();
+    let mut read = HashMap::new();
     for (path, k) in known {
-        if let Known::Read(began) = k
+        if let Known::Read { began, cut } = k
             && let Some((at, held)) = placed.get_mut(path)
             && *began < Some(*at)
             && held.replace(*began) != Some(*began)
         {
-            read.insert(path.as_path());
+            read.insert(path.as_path(), *cut);
         }
     }
     let mut there = HashSet::new();
     let mut out = Vec::new();
-    for path in &read {
-        // Someone may have used what was in it by now.
+    for (path, cut) in &read {
         let seen = from_event || path.ancestors().any(|up| old.contains_key(up));
+        // What a scan that was cut off doesn't list may be old: one of those has it scan again,
+        // which is all that telling each would do.
+        let mut unlisted = !cut || seen;
         for entry in std::fs::read_dir(path).into_iter().flatten().flatten() {
             let at = entry.path();
+            let is_link = entry.file_type().is_ok_and(|kind| kind.is_symlink());
+            let is_dir =
+                entry.file_type().is_ok_and(|kind| kind.is_dir()) || is_link && at.is_dir();
             let tell = match known.get(&at) {
-                None => crate::files::may_list(&entry),
-                Some(k) => seen && *k == Known::Open,
+                None => unlisted && crate::files::may_list(&entry),
+                Some(Known::Document) => is_dir,
+                Some(Known::Read { .. }) => !is_dir,
+                Some(Known::Passed { link }) => !is_dir || is_link != *link,
             };
+            if tell && *cut && !known.contains_key(&at) {
+                unlisted = false;
+            }
             if tell {
                 out.push(News::At(at.clone()));
             }
             there.insert(at);
         }
-        if seen {
-            out.push(News::Edited);
-        }
     }
-    let gone = |p: &&PathBuf| p.parent().is_some_and(|up| read.contains(up)) && !there.contains(*p);
+    if !read.is_empty() {
+        out.push(News::Edited);
+    }
+    let gone =
+        |p: &&PathBuf| p.parent().is_some_and(|up| read.contains_key(up)) && !there.contains(*p);
     out.extend(known.keys().filter(gone).cloned().map(News::At));
-    for path in came.iter().filter(|p| !matches!(known.get(**p), Some(Known::Read(_)))) {
+    for path in came.iter().filter(|p| !matches!(known.get(**p), Some(Known::Read { .. }))) {
         if from_event || path.parent().is_some_and(|up| old.contains_key(up)) {
             let entries = std::fs::read_dir(path).into_iter().flatten().flatten();
             out.extend(entries.map(|e| News::At(e.path())));
@@ -180,6 +223,18 @@ fn tell_new(
     let any = !out.is_empty();
     out.into_iter().for_each(|n| drop(news.send(n)));
     any
+}
+
+/// Those above first, as the swap of one is told once it's watched. The other way round, one inside
+/// could be watched where it was before the swap. Before the rest come those in `near`: the
+/// folders of open documents, and all above them.
+fn in_order<'a>(
+    targets: &'a Watches,
+    near: &HashSet<&Path>,
+) -> Vec<(&'a PathBuf, &'a RecursiveMode)> {
+    let mut all: Vec<_> = targets.iter().collect();
+    all.sort_unstable_by_key(|(path, _)| (!near.contains(path.as_path()), *path));
+    all
 }
 
 #[derive(Default)]
@@ -242,6 +297,7 @@ impl Watcher {
         std::thread::spawn(move || {
             let mut desired = Watches::new();
             let mut known = HashMap::new();
+            let mut open = HashSet::new();
             let mut placed = Placed::new();
             let mut watched = Watches::new();
             // A wanted folder is missing: anything that happens may be it coming back.
@@ -267,8 +323,9 @@ impl Watcher {
                 for update in first.into_iter().chain(wanted_rx.try_iter()) {
                     match update {
                         Update::Stop => return,
-                        Update::Set(map, now) => {
-                            (desired, known, look, refused_at) = (map, now, true, None);
+                        Update::Set(map, now, files) => {
+                            (desired, known, open) = (map, now, files);
+                            (look, refused_at) = (true, None);
                         }
                         Update::Failed => {
                             (from_event, look, refused_at) = (true, true, None);
@@ -305,6 +362,7 @@ impl Watcher {
                         w.unwatch(path);
                     }
                 }
+                let near = open.iter().flat_map(|doc| doc.ancestors().skip(1)).collect();
                 let mut retried = false;
                 loop {
                     let targets = targets_for(&desired);
@@ -316,19 +374,37 @@ impl Watcher {
                     }
                     placed.retain(|path, _| targets.contains_key(path));
                     let mut came = HashSet::new();
-                    // Those above first, as the swap of one is told once it's watched. The other way
-                    // round, one inside could be watched where it was before the swap.
-                    let mut in_order: Vec<_> = targets.iter().collect();
-                    in_order.sort_unstable_by_key(|(path, _)| *path);
-                    for (path, mode) in in_order {
-                        let had = old.get(path) == Some(mode);
+                    let mut first = HashSet::new();
+                    for (path, mode) in in_order(&targets, &near) {
+                        let mut had = old.get(path) == Some(mode);
+                        // On Linux a watch stays on a folder that went with one above it. Nothing
+                        // told of that if the one above wasn't watched.
+                        if had
+                            && cfg!(target_os = "linux")
+                            && path.ancestors().skip(1).any(|up| first.contains(up))
+                        {
+                            w.unwatch(path);
+                            had = false;
+                        }
                         if had || w.watch(path, *mode).is_ok() {
                             watched.insert(path.clone(), *mode);
-                            if !had {
-                                placed.insert(path.clone(), (Instant::now(), None));
+                            if had {
+                                continue;
                             }
-                            if !had && desired.contains_key(path) {
+                            if placed.insert(path.clone(), (Instant::now(), None)).is_none() {
+                                first.insert(path.as_path());
+                            }
+                            if desired.contains_key(path) {
                                 came.insert(path);
+                            }
+                            // Open documents may have been saved since they were read, or be gone
+                            // with their folder: then this is the nearest one there is.
+                            for doc in open.iter().filter(|_| near.contains(path.as_path())) {
+                                let mut above = doc.ancestors().skip(1);
+                                if above.find(|up| targets.contains_key(*up)) == Some(path) {
+                                    let _ = events.send(News::At(doc.clone()));
+                                    wake();
+                                }
                             }
                         } else {
                             // The one it was to replace, if any.
@@ -373,7 +449,7 @@ impl Watcher {
         folders: HashSet<PathBuf>,
         dirs: HashSet<PathBuf>,
     ) {
-        let mut known = std::mem::take(&mut self.known);
+        let known = std::mem::take(&mut self.known);
         let Some(wanted) = &self.wanted else { return };
         // What each path should be watched as. A folder that is also an open file's folder is
         // watched recursively, which covers the file.
@@ -386,8 +462,7 @@ impl Watcher {
         for f in folders {
             after.insert(f, RecursiveMode::Recursive);
         }
-        known.extend(files.into_iter().map(|f| (f, Known::Open)));
-        let _ = wanted.send(Update::Set(after, known));
+        let _ = wanted.send(Update::Set(after, known, files));
     }
 
     /// Paths that changed since the last call.

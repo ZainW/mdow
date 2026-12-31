@@ -4,8 +4,9 @@
 //!
 //! `MDOW_WATCH_ROUNDS` and `MDOW_WATCH_SEED` run more, `TMPDIR` on another file system.
 
-use super::{Known, Watcher};
-use crate::files::{Scan, flatten_files, scan_folder};
+use super::{Known, Watcher, Watches, in_order};
+use crate::files::{MAX_FILES, Scan, flatten_files, scan_folder};
+use rune_fs_watch::RecursiveMode;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -41,12 +42,13 @@ struct Listing {
 }
 
 impl Listing {
+    /// With only the document open.
     fn new(root: &Path, open: &Path, each: usize, gate: &Arc<Mutex<()>>) -> Listing {
         let mut watcher = Watcher::default();
         let gate = gate.clone();
         watcher.start(Arc::new(move || drop(gate.lock())), each);
         watcher.set(HashSet::from([open.into()]), HashSet::new(), HashSet::new());
-        let mut listing = Listing {
+        Listing {
             each,
             watcher,
             root: root.into(),
@@ -55,9 +57,7 @@ impl Listing {
             open: open.into(),
             shown: fs::read_to_string(open).ok(),
             told: HashSet::new(),
-        };
-        listing.look();
-        listing
+        }
     }
 
     fn look(&mut self) {
@@ -148,10 +148,24 @@ impl Folders {
         }
     }
 
+    /// Another folder in its place, with some of the same names in it.
+    fn swap(&mut self, folder: &Path) -> std::io::Result<()> {
+        let (away, fresh) = (self.outside(true), self.outside(true));
+        self.fill(&fresh);
+        fs::rename(folder, away).and_then(|()| fs::rename(fresh, folder))
+    }
+
+    /// A folder where a document was, of the same name.
+    fn folder_for_document(&mut self) -> std::io::Result<()> {
+        let path = self.document();
+        let _ = fs::remove_file(&path);
+        fs::create_dir_all(path.join("a"))
+    }
+
     /// One change. Some can't be made, which is as good.
     fn change(&mut self) {
         let (one, other) = (self.folder(), self.folder());
-        let _ = match self.random.below(20) {
+        let _ = match self.random.below(21) {
             0..=2 => fs::create_dir_all(one),
             3..=6 => {
                 let (path, text) = (self.document(), self.text());
@@ -162,23 +176,24 @@ impl Folders {
                 let temporary = path.with_extension("tmp");
                 fs::write(&temporary, text).and_then(|()| fs::rename(temporary, path))
             }
-            8 => fs::remove_file(self.document()),
+            8 => {
+                let path = self.document();
+                fs::remove_file(&path).or_else(|_| fs::remove_dir_all(path))
+            }
             9 => fs::rename(self.document(), self.document()),
             10 => fs::remove_dir_all(one),
             11 | 12 => fs::rename(one, other),
             13 => fs::rename(one, self.outside(true)),
             14 => fs::rename(self.outside(false), one),
-            // Another in its place, with some of the same names in it.
             15 | 16 => {
-                let (away, fresh) = (self.outside(true), self.outside(true));
-                self.fill(&fresh);
                 let one = if self.random.below(8) == 0 { self.root.clone() } else { one };
-                fs::rename(&one, away).and_then(|()| fs::rename(fresh, one))
+                self.swap(&one)
             }
             // Under a name no folder gets: a link that's swapped for a folder just as the one it's
             // in is swapped goes unheard, by one of Rune's watchers too.
             17 => std::os::unix::fs::symlink(self.dir.join("linked"), one.join("link")),
             18 => fs::write(self.dir.join("linked/d.md"), self.text()),
+            19 => self.folder_for_document(),
             _ => {
                 let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
                 fs::set_permissions(one, mode)
@@ -190,8 +205,14 @@ impl Folders {
     fn change_inside(&mut self) {
         let (path, text) = (self.document(), self.text());
         let folder = self.folder();
-        let _ = match self.random.below(4) {
+        let _ = match self.random.below(6) {
             0 => fs::create_dir_all(folder),
+            3 => self.folder_for_document(),
+            // Where a link may have been, which led to one that's read already.
+            4 => {
+                let _ = fs::remove_file(folder.join("link"));
+                fs::create_dir_all(folder.join("link"))
+            }
             1 => fs::write(path, text),
             2 => fs::remove_file(path),
             _ => fs::remove_dir_all(folder),
@@ -237,8 +258,21 @@ fn whatever_happens_the_listing_is_right_and_all_is_told() {
         // Few enough in each watcher that every tree has several.
         let mut ours = Listing::new(&root, &open, 6, &gate);
         let mut one = Listing::new(&root, &open, usize::MAX, &gate);
+        // With only the document open, and as the folders are first watched.
+        std::thread::sleep(Duration::from_micros(on.random.below(2_000) as u64));
+        if on.random.below(3) == 0 {
+            let _ = on.swap(&root);
+        }
+        (0..on.random.below(3)).for_each(|_| on.change());
         for listing in [&mut ours, &mut one] {
-            settle(listing, ".mark").unwrap();
+            listing.look();
+            std::thread::sleep(Duration::from_micros(on.random.below(200) as u64));
+            (0..on.random.below(4)).for_each(|_| on.change());
+        }
+        for listing in [&mut ours, &mut one] {
+            if let Err(wrong) = settle(listing, ".mark") {
+                panic!("seed {seed}, as it opens, {}: {wrong}", listing.each);
+            }
         }
         for round in 0..10 {
             let flood = tree % 10 == 3 && round == 5;
@@ -294,6 +328,30 @@ fn settle(listing: &mut Listing, mark: &str) -> Result<(), String> {
     listing.wrong().map_or(Ok(()), Err)
 }
 
+/// Sets the document and what `scan` read, and gives what's told by the time it's done, but for what's
+/// right in `dir`.
+fn told_by_setting(watcher: &mut Watcher, dir: &Path, open: &Path, scan: &Scan) -> Vec<PathBuf> {
+    let mut told = Vec::new();
+    for turn in ["one", "two"] {
+        let done = dir.join(turn);
+        let _ = fs::remove_dir_all(&done);
+        fs::create_dir_all(&done).unwrap();
+        fs::write(done.join("d.md"), "").unwrap();
+        let unread = Known::Read { began: None, cut: false };
+        watcher.known.extend(scan.known().chain([(done.clone(), unread)]));
+        let dirs = scan.dirs.iter().cloned().chain([done.clone()]).collect();
+        watcher.set(HashSet::from([open.into()]), HashSet::new(), dirs);
+        let began = Instant::now();
+        while !told.contains(&done.join("d.md")) {
+            assert!(began.elapsed() < DEADLINE, "nothing is told");
+            std::thread::sleep(Duration::from_millis(1));
+            told.extend(watcher.changes());
+        }
+    }
+    told.retain(|p| !["one", "two"].iter().any(|turn| p.starts_with(dir.join(turn))));
+    told
+}
+
 /// Opening the folder around a document that's open: what's told is what came or went since the
 /// scan, and nothing if nothing did.
 #[test]
@@ -309,32 +367,14 @@ fn a_folder_that_opens_tells_only_what_changed_since_its_scan() {
         (0..30).for_each(|_| on.change());
         let open = root.join("d.md");
         let _ = fs::create_dir_all(&root);
+        let _ = fs::remove_dir_all(&open);
         fs::write(&open, "").unwrap();
         fs::write(root.join("other.txt"), "").unwrap();
         let mut watcher = Watcher::default();
         watcher.start(Arc::new(|| {}), 6);
-        // Sets these, and gives what's told by the time it's done.
-        let mut set = |scan: &Scan| {
-            let mut told = Vec::new();
-            for turn in ["one", "two"] {
-                let done = dir.join(turn);
-                let _ = fs::remove_dir_all(&done);
-                fs::create_dir_all(&done).unwrap();
-                fs::write(done.join("d.md"), "").unwrap();
-                watcher.known.extend(scan.known().chain([(done.clone(), Known::Read(None))]));
-                let dirs = scan.dirs.iter().cloned().chain([done.clone()]).collect();
-                watcher.set(HashSet::from([open.clone()]), HashSet::new(), dirs);
-                let began = Instant::now();
-                while !told.contains(&done.join("d.md")) {
-                    assert!(began.elapsed() < DEADLINE, "seed {seed}: nothing is told");
-                    std::thread::sleep(Duration::from_millis(1));
-                    told.extend(watcher.changes());
-                }
-            }
-            told.retain(|p| p.starts_with(&root));
-            told
-        };
-        assert_eq!(set(&Scan::default()), [] as [PathBuf; 0]);
+        let mut set = |scan: &Scan| told_by_setting(&mut watcher, &dir, &open, scan);
+        // It may have been saved since it was read.
+        assert_eq!(set(&Scan::default()), std::slice::from_ref(&open));
         let scan = scan_folder(&root);
         let changes = on.random.below(3);
         // Not the folder itself, which is watched.
@@ -373,4 +413,112 @@ fn folders_that_are_let_go_of_are_heard_no_more() {
     hears_only(&dirs);
     hears_only(&[dirs[1].clone(), dirs[3].clone()]);
     hears_only(&dirs[1..]);
+}
+
+/// It was read before that, and nothing else says that it was saved in between, or is gone with its
+/// folder.
+#[test]
+fn an_open_document_is_told_once_its_folder_is_watched() {
+    let dir = crate::tests::TempDir::new("watch-saved");
+    let (root, open) = (dir.join("open"), dir.join("open/z/d.md"));
+    for d in ["a", "z"] {
+        fs::create_dir_all(root.join(d)).unwrap();
+    }
+    fs::write(&open, "").unwrap();
+    let mut watcher = Watcher::default();
+    watcher.start(Arc::new(|| {}), 6);
+    let scan = scan_folder(&root);
+    assert_eq!(told_by_setting(&mut watcher, &dir, &open, &scan), std::slice::from_ref(&open));
+    assert!(watcher.edited, "others may have been saved too, and search has read them");
+    let gone = root.join("gone/d.md");
+    let mut watcher = Watcher::default();
+    watcher.start(Arc::new(|| {}), 6);
+    assert_eq!(told_by_setting(&mut watcher, &dir, &gone, &scan), [gone]);
+}
+
+#[test]
+fn folders_of_open_documents_are_watched_first_and_none_before_the_one_above() {
+    let paths = ["r", "r/a", "r/a/b", "r/z", "r/z/a", "r/z/a/c", "r/z/b"].map(PathBuf::from);
+    let targets: Watches = paths.iter().map(|p| (p.clone(), RecursiveMode::NonRecursive)).collect();
+    let near = Path::new("r/z/a/d.md").ancestors().skip(1).collect();
+    let order: Vec<_> = in_order(&targets, &near).into_iter().map(|(path, _)| path).collect();
+    let right = ["r", "r/z", "r/z/a", "r/a", "r/a/b", "r/z/a/c", "r/z/b"].map(PathBuf::from);
+    assert_eq!(order, right.iter().collect::<Vec<_>>());
+}
+
+/// The folder above the document's was moved away and another put in its place, which nothing told as
+/// it wasn't watched. Then it's opened.
+#[test]
+fn a_folder_that_opens_is_heard_where_a_document_was_open_in_the_one_before() {
+    let dir = crate::tests::TempDir::new("watch-before");
+    let (root, away, fresh) = (dir.join("open"), dir.join("away"), dir.join("fresh"));
+    let open = root.join("sub/d.md");
+    for folder in [&root, &fresh] {
+        fs::create_dir_all(folder.join("sub")).unwrap();
+        fs::write(folder.join("sub/d.md"), "").unwrap();
+    }
+    let mut watcher = Watcher::default();
+    watcher.start(Arc::new(|| {}), 6);
+    told_by_setting(&mut watcher, &dir, &open, &Scan::default());
+    fs::rename(&root, &away).unwrap();
+    fs::rename(&fresh, &root).unwrap();
+    told_by_setting(&mut watcher, &dir, &open, &scan_folder(&root));
+    fs::write(away.join("sub/old.md"), "").unwrap();
+    fs::write(root.join("sub/new.md"), "").unwrap();
+    let mut told = Vec::new();
+    let began = Instant::now();
+    while !told.contains(&root.join("sub/new.md")) {
+        assert!(began.elapsed() < DEADLINE, "never heard, but {told:?}");
+        std::thread::sleep(Duration::from_millis(5));
+        told.extend(watcher.changes());
+    }
+    assert!(!told.contains(&root.join("sub/old.md")), "still hears the one before");
+}
+
+/// Of the same name, as its folder is about to be watched.
+#[test]
+fn what_turns_into_something_else_before_its_folder_is_watched_is_told() {
+    let dir = crate::tests::TempDir::new("watch-kinds");
+    let root = dir.join("open");
+    let paths = ["guide/folder.md", "guide/intro.md", "guide/link"].map(|p| root.join(p));
+    let [folder, document, link] = &paths;
+    fs::create_dir_all(folder).unwrap();
+    let open = root.join("d.md");
+    [&open, document].into_iter().for_each(|p| fs::write(p, "").unwrap());
+    std::os::unix::fs::symlink(&root, link).unwrap();
+    let mut watcher = Watcher::default();
+    watcher.start(Arc::new(|| {}), 6);
+    told_by_setting(&mut watcher, &dir, &open, &Scan::default());
+    let scan = scan_folder(&root);
+    fs::remove_dir(folder).unwrap();
+    fs::write(folder, "").unwrap();
+    for path in [document, link] {
+        fs::remove_file(path).unwrap();
+        fs::create_dir(path).unwrap();
+    }
+    let mut told = told_by_setting(&mut watcher, &dir, &open, &scan);
+    told.sort();
+    assert_eq!(told, paths);
+}
+
+/// The scan stops at so many documents, and what it doesn't list may be old or new.
+#[test]
+fn a_folder_with_more_than_a_scan_lists_isnt_told_whole() {
+    let dir = crate::tests::TempDir::new("watch-cut");
+    let (root, open) = (dir.join("open"), dir.join("open/d.md"));
+    let document = |n: usize| root.join(format!("sub/{n}.md"));
+    fs::create_dir_all(root.join("sub")).unwrap();
+    fs::write(&open, "").unwrap();
+    (0..MAX_FILES + 9).for_each(|n| fs::write(document(n), "").unwrap());
+    let mut watcher = Watcher::default();
+    watcher.start(Arc::new(|| {}), 6);
+    told_by_setting(&mut watcher, &dir, &open, &Scan::default());
+    let scan = scan_folder(&root);
+    assert!(scan.truncated);
+    fs::remove_file(document(0)).unwrap();
+    let mut told = told_by_setting(&mut watcher, &dir, &open, &scan);
+    assert!(told.contains(&document(0)), "listed, and gone since");
+    told.retain(|p| *p != document(0));
+    // It has it scan again, as any would.
+    assert!(told.len() == 1 && scan.changed_by(&root, &told[0]), "{} are told", told.len());
 }
