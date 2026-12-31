@@ -12,7 +12,7 @@ use crate::theme::{self, GUTTER, Palette};
 use crate::ui::chrome_button;
 use crate::ui::{EdgeWidth, PanelEdge};
 use rune::{
-    Color, Cursor, El, Family, GrowthSpec, HasPopup, Icon, Key, KeyEvent, LoopSpec, PopupItem,
+    Color, Cursor, Cycle, El, Family, GrowthSpec, HasPopup, Icon, Key, KeyEvent, PopupItem,
     PopupMenu, ScrollSpec, Span, Spring, TextStyle, Tx, col, el, icon, rich, row, text,
 };
 use rune_kit::headless::{self, Disclosure, DragDirection, LineKind};
@@ -65,16 +65,26 @@ fn card(radius: f32, fill: Color, border: Color, p: &Palette) -> El {
     col().radius(p.r(radius)).fill(fill).border(1.0, border)
 }
 
-/// Three dots that fade in turn (still under Reduce Motion).
+/// Three dots that fade in turn (still under Reduce Motion). Rune paints a hidden element's `cycle`
+/// without the rest of the window, thirty times a second like its spinner: an agent can work for
+/// minutes, and `LoopSpec::opacity` painted the window at the screen's rate all that time.
 fn activity_dots(p: &Palette) -> El {
+    /// An eased fade from a quarter up and back down.
+    const FADE: &[(f32, f32)] = &[
+        (0.0, 0.25),
+        (0.11, 0.325),
+        (0.39, 0.925),
+        (0.5, 1.0),
+        (0.61, 0.925),
+        (0.89, 0.325),
+        (1.0, 0.25),
+    ];
+    const PERIOD: f32 = 0.72;
     let mut r = row().gap(3.0).center_y().inert().a11y_hidden();
     for i in 0..3 {
-        r = r.child(el().size(4.0, 4.0).radius(2.0).fill(p.accent).looping(LoopSpec::opacity(
-            0.72,
-            i as f64 * 0.13,
-            0.25,
-            1.0,
-        )));
+        let phase = i as f32 * 0.13 / PERIOD;
+        let fade = Cycle { period: PERIOD, phase, stops: FADE, still: 0.25, fps: 30.0 };
+        r = r.child(el().size(4.0, 4.0).radius(2.0).fill(p.accent).a11y_hidden().cycle(fade));
     }
     r
 }
@@ -2211,6 +2221,39 @@ mod tests {
         assert_eq!(mention_query("mail me@x"), None);
         assert_eq!(mention_query("@notes done"), None);
         assert_eq!(mention_query("plain"), None);
+    }
+
+    /// They fade for as long as an agent works, so a fast screen mustn't draw them at its own rate.
+    #[test]
+    fn waiting_draws_thirty_frames_a_second_on_any_screen() {
+        let frames_in_a_second = |reduce_motion: bool| {
+            let env = rune::Env { system_dark: false, scale: 2.0 };
+            let app = App::new("test".into(), Vec::new());
+            let mut rt = rune::Runtime::new(app, crate::ui::view, (1100.0, 800.0), env);
+            rt.set_system_reduced_motion(reduce_motion);
+            rt.update(|s, _| {
+                s.companion.demo();
+                s.companion.conversation = Default::default();
+                s.companion.conversation.append_user_message("What is this about?");
+                s.companion.conversation.begin_request();
+            });
+            // What moves as the panel opens is over after two seconds.
+            for _ in 0..480 {
+                rt.frame(1.0 / 240.0);
+            }
+            let (end, mut frames) = (rt.clock + 1.0, 0);
+            let mut next = rt.frame(0.0).then_some(1.0 / 240.0);
+            while let Some(wait) = next.or_else(|| rt.wake_deadline().map(|at| at - rt.clock))
+                && rt.clock + wait <= end
+            {
+                next = rt.frame(wait).then_some(1.0 / 240.0);
+                frames += 1;
+            }
+            frames
+        };
+        let frames = frames_in_a_second(false);
+        assert!((25..=31).contains(&frames), "{frames} frames");
+        assert_eq!(frames_in_a_second(true), 0, "still under Reduce Motion");
     }
 
     #[test]
