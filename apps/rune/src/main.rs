@@ -25,6 +25,7 @@ mod platform;
 mod prefs;
 mod quick_open;
 mod reader;
+mod recents;
 mod rex_themes;
 mod sheets;
 mod sidebar;

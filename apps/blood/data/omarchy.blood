@@ -25,6 +25,8 @@ pub struct Omarchy {
     pub revision: u64 = 0
     /// Sees the theme being swapped. Rust gives this a thread; here the window's loop asks.
     priv watcher: data.watch.Watcher = data.watch.Watcher.new()
+    /// The folder of the theme it follows.
+    priv place: str = ""
     /// When the theme is to be read again, in nanoseconds.
     priv due: Option<u64> = .None
 }
@@ -46,12 +48,18 @@ priv fn theme_dir() -> Option<str> needs { std.sys.Env } {
 
 /// The theme that's applied, read from its folder.
 pub fn load() -> Option<Theme> needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } {
-    let dir = theme_dir() ?? return .None
+    let theme = read(theme_dir() ?? return .None) ?? return .None
+    theme.rounding = hyprland_rounding()
+    .Some(theme)
+}
+
+/// The theme in `dir`, without the rounding, which isn't in its files.
+priv fn read(dir: str) -> Option<Theme> needs { std.sys.Fs } {
     let colors = try { std.sys.Fs.read_text(std.path.join(dir, "colors.toml"))? } catch {
         std.sys.IoError { .. } => return .None
         std.Malformed { .. } => return .None
     }
-    .Some(Theme { colors, light: std.sys.Fs.exists(std.path.join(dir, "light.mode")) ?? false, rounding: hyprland_rounding() })
+    .Some(Theme { colors, light: std.sys.Fs.exists(std.path.join(dir, "light.mode")) ?? false })
 }
 
 /// The theme at launch, and what to watch for the next. A `headless` run only wears one it was
@@ -71,6 +79,7 @@ pub fn start(headless: bool) -> Omarchy
 priv fn follow(mut o: Omarchy, dir: str) needs { std.sys.Fs } {
     let dirs = Set.new<str>()
     let _ = dirs.insert(dir.clone())
+    o.place = data.paths.join(dir, "theme")
     o.watcher.set(Set.new<str>(), move dirs)
 }
 
@@ -81,9 +90,13 @@ pub fn Omarchy.fd(o: Omarchy) -> Option<i32> { o.watcher.fd() }
 pub fn Omarchy.due(o: Omarchy) -> Option<u64> { o.due }
 
 /// Whether the theme has been swapped and it's time to `reload` it, or to have a worker `load` it
-/// for `land`. `now` is in nanoseconds.
+/// for `land`. `now` is in nanoseconds. A theme renamed into place is whole, so it's worn at once,
+/// with the rounding as it was: only that has to wait for Hyprland.
 pub fn Omarchy.poll(mut o: Omarchy, now: u64) -> bool needs { std.sys.Fs } {
     if !o.watcher.changes().is_empty() { o.due = .Some(now + SETTLE_NS) }
+    if o.watcher.moved_in(o.place) && o.theme is .Some(was) && read(o.place) is .Some(next) {
+        let _ = o.land(.Some(Theme { rounding: was.rounding, ..next }))
+    }
     let due = o.due ?? return false
     if now < due { return false }
     o.due = .None

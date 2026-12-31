@@ -2,7 +2,9 @@
 
 #![allow(dead_code)]
 
+use crate::watch::Known;
 use std::cmp::Ordering;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 pub const MD_EXTENSIONS: [&str; 3] = ["md", "markdown", "mdx"];
@@ -118,6 +120,9 @@ pub struct Scan {
     pub dirs: Vec<PathBuf>,
     /// Those directories and the documents listed, each with whether it's a directory.
     listed: std::collections::HashMap<PathBuf, bool>,
+    /// Folders not read, being too deep or read already, each with whether it's a link.
+    passed: Vec<(PathBuf, bool)>,
+    began: Option<std::time::Instant>,
 }
 
 impl Scan {
@@ -125,8 +130,7 @@ impl Scan {
     /// scan would list. An edit to a listed document doesn't, so a file being written to over and
     /// over doesn't rescan its folder each time.
     pub fn changed_by(&self, root: &Path, path: &Path) -> bool {
-        let Ok(rel) = path.strip_prefix(root) else { return false };
-        if rel.components().any(|c| skip(&c.as_os_str().to_string_lossy())) {
+        if skipped(root, path) {
             return false;
         }
         // A folder's name can have a dot in it, so it's told from a document by what it is.
@@ -138,8 +142,27 @@ impl Scan {
         now != self.listed.get(path).copied()
     }
 
+    /// Whether `path` is a listed folder that's gone. Another may take its place before a thread
+    /// looks, which would find a folder where one is listed.
+    pub fn lost_folder(&self, path: &Path) -> bool {
+        self.lists_folder(path) && !path.is_dir()
+    }
+
+    pub fn lists_folder(&self, path: &Path) -> bool {
+        self.listed.get(path) == Some(&true)
+    }
+
     pub fn lists_document(&self, path: &Path) -> bool {
         self.listed.get(path) == Some(&false)
+    }
+
+    /// What it found, for the watcher.
+    pub fn known(&self) -> impl Iterator<Item = (PathBuf, Known)> {
+        let read = Known::Read { began: self.began, cut: self.truncated };
+        let listed = self.listed.iter();
+        listed
+            .map(move |(p, dir)| (p.clone(), if *dir { read } else { Known::Document }))
+            .chain(self.passed.iter().map(|(p, link)| (p.clone(), Known::Passed { link: *link })))
     }
 }
 
@@ -154,12 +177,20 @@ fn skip(name: &str) -> bool {
     name.starts_with('.') || IGNORED_DIRS.contains(&name)
 }
 
+/// Whether a scan of `root` leaves `path` out, by the names on the way to it.
+fn skipped(root: &Path, path: &Path) -> bool {
+    path.strip_prefix(root)
+        .map_or(true, |rel| rel.components().any(|c| skip(&c.as_os_str().to_string_lossy())))
+}
+
 struct Walk {
     count: usize,
     truncated: bool,
     dirs: Vec<PathBuf>,
+    passed: Vec<(PathBuf, bool)>,
+    began: std::time::Instant,
     /// The real path of every folder scanned, so a symlink back into the tree isn't followed.
-    seen: std::collections::HashSet<PathBuf>,
+    seen: HashSet<PathBuf>,
     root: PathBuf,
 }
 
@@ -169,12 +200,30 @@ pub fn compare_names(a: &str, b: &str) -> Ordering {
     rune::text::compare_names(a, b)
 }
 
+#[cfg(test)]
+static SCANS: std::sync::Mutex<std::collections::BTreeMap<PathBuf, usize>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// How many times `dir` or a folder in it was scanned, on any thread.
+#[cfg(test)]
+pub fn scans_in(dir: &Path) -> usize {
+    SCANS.lock().unwrap().iter().filter(|(p, _)| p.starts_with(dir)).map(|(_, n)| n).sum()
+}
+
 /// Documents under `root`, folders first, empty folders dropped, capped at `MAX_FILES`.
 pub fn scan_folder(root: &Path) -> Scan {
+    #[cfg(test)]
+    {
+        *SCANS.lock().unwrap().entry(root.to_path_buf()).or_default() += 1;
+        let on_thread = std::thread::current().name() == Some("scan");
+        assert!(!on_thread || !root.join(".panic").exists(), "a test asked for this");
+    }
     let mut walk = Walk {
         count: 0,
         truncated: false,
         dirs: Vec::new(),
+        passed: Vec::new(),
+        began: std::time::Instant::now(),
         seen: Default::default(),
         root: std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf()),
     };
@@ -187,7 +236,24 @@ pub fn scan_folder(root: &Path) -> Scan {
         .map(|p| (p, false))
         .chain(walk.dirs.iter().map(|d| (d.clone(), true)))
         .collect();
-    Scan { tree, truncated: walk.truncated, dirs: walk.dirs, listed }
+    Scan {
+        tree,
+        truncated: walk.truncated,
+        dirs: walk.dirs,
+        listed,
+        passed: walk.passed,
+        began: Some(walk.began),
+    }
+}
+
+/// Scans `folder` again if any of `changed` came or went since `scan`, or if some were `missed`.
+pub fn scan_changed(
+    folder: &Path,
+    scan: &Scan,
+    (changed, missed): &(HashSet<PathBuf>, bool),
+) -> Option<Scan> {
+    let scans = *missed || changed.iter().any(|p| scan.changed_by(folder, p));
+    scans.then(|| scan_folder(folder))
 }
 
 /// Scans `dir`, whose path with every symlink resolved is `real`.
@@ -197,6 +263,7 @@ fn scan_into(dir: &Path, real: PathBuf, depth: usize, walk: &mut Walk) -> Vec<Tr
     }
     // A folder seen already, or one the root is inside, is a symlink loop.
     if !walk.seen.insert(real.clone()) || (depth > 0 && walk.root.starts_with(&real)) {
+        walk.passed.push((dir.to_path_buf(), dir.is_symlink()));
         return Vec::new();
     }
     if walk.dirs.len() >= MAX_DIRS {
@@ -232,6 +299,7 @@ fn scan_into(dir: &Path, real: PathBuf, depth: usize, walk: &mut Walk) -> Vec<Tr
         }
         if is_dir {
             if depth >= MAX_DEPTH {
+                walk.passed.push((path, link));
                 continue;
             }
             // Only a symlink can lead somewhere else: any other folder is where its name says.
@@ -254,6 +322,14 @@ fn scan_into(dir: &Path, real: PathBuf, depth: usize, walk: &mut Walk) -> Vec<Tr
         }
     }
     nodes
+}
+
+/// Whether a scan may list `entry`: a document, or a folder that isn't skipped.
+pub fn may_list(entry: &std::fs::DirEntry) -> bool {
+    let is_dir =
+        |kind: std::fs::FileType| kind.is_dir() || kind.is_symlink() && entry.path().is_dir();
+    !skip(&entry.file_name().to_string_lossy())
+        && (is_document(&entry.path()) || entry.file_type().is_ok_and(is_dir))
 }
 
 pub fn flatten_files(nodes: &[TreeNode], out: &mut Vec<PathBuf>) {
@@ -480,11 +556,11 @@ pub fn display_name(path: &Path) -> String {
         .unwrap_or_else(|| path.display().to_string())
 }
 
-/// The icon a folder or document is listed with.
-pub fn glyph(path: &Path) -> &'static rune::Icon {
+/// The icon a recent folder or document is listed with.
+pub fn glyph(path: &Path, kind: crate::recents::Kind) -> &'static rune::Icon {
     if crate::notion::page_id(path).is_some() {
         &crate::icons::NOTION
-    } else if path.is_dir() {
+    } else if kind == crate::recents::Kind::Folder {
         &crate::icons::FOLDER
     } else {
         &crate::icons::DOC

@@ -1,25 +1,10 @@
 import { createFileRoute, Link } from '@tanstack/react-router'
-import { createServerFn } from '@tanstack/react-start'
-import { setResponseHeader } from '@tanstack/react-start/server'
-import { downloadUrl, SYSTEMS, type PlatformId } from '~/lib/download-links'
-import { latestRelease } from '~/lib/latest-release'
-import { formatReleaseDate, versionAnchor } from '~/lib/release-format'
+import { SYSTEMS, type PlatformId } from '~/lib/download-links'
 import { canonical, seo } from '~/lib/seo'
 import { GITHUB_URL, RELEASES_URL } from '~/lib/site'
 
-const loadDownloadData = createServerFn({ method: 'GET' }).handler(async () => {
-  const { release, confirmed } = await latestRelease()
-
-  setResponseHeader(
-    'Cache-Control',
-    confirmed ? 'public, max-age=600, s-maxage=600' : 'public, max-age=30, s-maxage=30',
-  )
-
-  return { release }
-})
-
 export const Route = createFileRoute('/download')({
-  loader: () => loadDownloadData(),
+  headers: () => ({ 'Cache-Control': 'public, max-age=600, s-maxage=600' }),
   head: () => ({
     meta: seo({
       title: 'Download Mdow for Mac, Windows and Linux',
@@ -46,22 +31,16 @@ const FORMAT: Record<PlatformId, string> = {
 }
 
 function DownloadPage() {
-  const { release } = Route.useLoaderData()
-
   return (
     <div className="wrap get">
       <h1>Download Mdow</h1>
       <p className="get-version">
-        Version {release.version}
-        {release.date && `, ${formatReleaseDate(release.date, 'long')}`}.{' '}
-        <Link to="/changelog" hash={versionAnchor(`v${release.version}`)}>
-          What’s new
-        </Link>
+        The latest release. <Link to="/changelog">What’s new</Link>
       </p>
       <div className="get-yours">
         {SYSTEMS.map((s) => (
           <div key={s.id} data-for={s.id}>
-            <a href={downloadUrl(release.version, s.id)} className="button">
+            <a href={`/get/${s.id}`} className="button">
               Download for {s.label}
             </a>
             <p>
@@ -77,7 +56,7 @@ function DownloadPage() {
       <ul>
         {SYSTEMS.map((s) => (
           <li key={s.id}>
-            <a href={downloadUrl(release.version, s.id)}>
+            <a href={`/get/${s.id}`}>
               <strong>{s.label}</strong> <span>{s.needs}</span> <span>{FORMAT[s.id]}</span>
             </a>
           </li>

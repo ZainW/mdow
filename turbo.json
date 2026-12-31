@@ -39,6 +39,8 @@
         "content/**",
         "public/docs/**",
         "public/changelog/**",
+        "public/_headers",
+        "public/assets/**",
         "tsconfig*.json",
         "vitest.config.*",
         "package.json",
