@@ -976,9 +976,11 @@ fn whatever_happens_each_tab_lists_what_is_on_the_disk() {
             std::fs::create_dir_all(folder).unwrap();
         }
         let mut rt = runtime(Vec::new());
+        // Each thread that scans has it until it's done.
+        let waker: rune::Waker = std::sync::Arc::new(|| {});
+        rt.state.waker = Some(waker.clone());
         rt.update(|s, _| s.set_folder(&folders[0]));
         let mut held = Vec::new();
-        let mut replaced = Vec::new();
         for step in 0..60 {
             let place = folders[any(3)].join(["", "p", "p/q", "r.md"][any(4)]);
             let doc = place.join(["1.md", "2.md", "3.md"][any(3)]);
@@ -1029,7 +1031,7 @@ fn whatever_happens_each_tab_lists_what_is_on_the_disk() {
                 if any(2) == 0 {
                     let (send, found) = std::sync::mpsc::channel();
                     held.push((send, crate::files::scan_folder(&r.folder)));
-                    replaced.extend(r.running.replace(found));
+                    r.running = Some(found);
                 }
             }
             let quiet = any(8) == 0;
@@ -1050,8 +1052,10 @@ fn whatever_happens_each_tab_lists_what_is_on_the_disk() {
                     let disk = crate::files::scan_folder(tab.folder.as_ref().unwrap());
                     assert_eq!(rows(&tab.files().model, None), tree(&disk.tree), "{case}, {step}");
                 }
-                // Threads whose place was taken may still be scanning.
-                replaced.drain(..).for_each(|r| while r.recv().is_ok() {});
+                // Threads whose place was taken, or whose tab was closed, may still be scanning.
+                while std::sync::Arc::strong_count(&waker) > 2 {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
                 // A log that's written to all the while isn't scanned for.
                 let before = crate::files::scans_in(&dir);
                 for _ in 0..3 {
