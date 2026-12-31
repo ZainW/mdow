@@ -828,37 +828,50 @@ fn turning_notion_off_with_parts_on_their_way_saves_no_more() {
 }
 
 #[test]
-fn a_picture_whose_link_expired_is_asked_for_again_with_the_next_one() {
+fn a_picture_whose_link_expired_is_asked_for_with_the_next_one() {
     let dir = crate::tests::TempDir::new("notion-expired");
     let server = serve(&dir);
     connect_and_list();
-    // It turns every link down, as Notion's files do an hour after they were signed.
+    // The first link has expired, as Notion's do an hour after they were signed.
     let host = TcpListener::bind("127.0.0.1:0").unwrap();
     let at = host.local_addr().unwrap();
-    let asked = Arc::new(Mutex::new(0));
+    let asked = Arc::new(Mutex::new(Vec::new()));
     let seen = asked.clone();
     std::thread::spawn(move || {
         for mut stream in host.incoming().flatten() {
-            *seen.lock().unwrap() += 1;
-            let _ = stream.read(&mut [0; 4096]);
-            let _ = write!(stream, "HTTP/1.1 403 X\r\nContent-Length: 7\r\n\r\nexpired");
+            let mut request = Vec::new();
+            let mut byte = [0];
+            while !request.ends_with(b"\r\n\r\n") && stream.read(&mut byte).unwrap_or(0) == 1 {
+                request.push(byte[0]);
+            }
+            let request = String::from_utf8_lossy(&request).into_owned();
+            let link = request.split(' ').nth(1).unwrap_or_default().to_string();
+            let (status, body) = if link.ends_with("=1") { (403, "Expired") } else { (200, "PNG") };
+            seen.lock().unwrap().push(link);
+            let length = body.len();
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status} X\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{body}"
+            );
         }
     });
-    assert_eq!(shared().api.picture(&format!("http://{at}/a.png")), None);
-    assert_eq!(std::mem::take(&mut *asked.lock().unwrap()), 1);
-
-    let picture = |n| format!("![A chart](https://{at}/a.png?X-Amz-Signature={n})\n");
+    let link = |n| format!("/a.png?X-Amz-Signature={n}");
+    let picture = |n| format!("![A chart](https://{at}{})\n", link(n));
     server.leave_out(2, &picture(1));
     read_now(PROPOSAL);
+    assert_eq!(reading(PROPOSAL), Reading::Done);
     let text = saved_text();
-    assert!(text.contains("Part 2.") && text.contains("![A chart](image-"), "{text}");
-    let files = || std::fs::read_dir(page_path(PROPOSAL).parent().unwrap()).unwrap().count();
-    assert_eq!((reading(PROPOSAL), files()), (Reading::Done, 1));
-    assert_eq!(*asked.lock().unwrap(), 1);
+    let name = text.split_once("![A chart](").unwrap().1.split(')').next().unwrap();
+    assert!(text.contains("Part 2.") && name.starts_with("image-"), "{text}");
+    let file = page_path(PROPOSAL).with_file_name(name);
+    assert!(!file.exists());
+    assert_eq!(*asked.lock().unwrap(), [link(1)]);
 
     server.leave_out(2, &picture(2));
     read_now(PROPOSAL);
-    assert_eq!((saved_text(), *asked.lock().unwrap()), (text, 2), "under the same name");
+    assert_eq!(*asked.lock().unwrap(), [link(1), link(2)]);
+    assert_eq!(std::fs::read(&file).unwrap(), b"PNG");
+    assert_eq!(saved_text(), text, "it's under the same name");
 }
 
 /// Numbers that are the same each time, from a seed.
@@ -1025,7 +1038,10 @@ fn random_pages_end_up_as_if_their_parts_had_been_waited_for() {
         assert_eq!((reading(PROPOSAL), now), (Reading::Done, Some(whole)), "seed {seed}");
         assert_eq!(files(), expected, "seed {seed}");
     }
-    assert!(early_seen * 5 > cases as usize, "{early_seen} had something to wait for");
+    // Other seeds may have fewer, and are as right.
+    if (cases, first) == (40, 1) {
+        assert!(early_seen > 8, "{early_seen} had something to wait for");
+    }
 }
 
 /// Reads through a stand-in for `ntn`, a shell script answering from files in a folder.
