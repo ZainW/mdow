@@ -19,7 +19,7 @@ pub struct Recents {
     /// more. What's asked for meanwhile waits here.
     priv asking: bool = false
     /// Noted since that job went out, which may have asked before.
-    priv noted: Vec<str> = []
+    priv noted: Set<str> = Set.new<str>()
     priv wanted: Vec<str> = []
     pub jobs: Vec<Job> = []
 }
@@ -54,7 +54,7 @@ pub fn Recents.land(mut r: Recents, move l: Landed) {
 
 /// Notes what `path` is, for one just opened: it's there, however long the disk takes to say so.
 pub fn Recents.note(mut r: Recents, path: str, kind: Kind) {
-    if r.asking { r.noted.push(path.clone()) }
+    if r.asking { let _ = r.noted.insert(path.clone()) }
     r.learn(path, kind)
 }
 
