@@ -1234,7 +1234,7 @@ impl App {
                 let asked = r.asked.clone();
                 let look = move || {
                     let _ = catch_unwind(AssertUnwindSafe(|| {
-                        send.send(files::scan_changed(&folder, &scan, &asked))
+                        let _ = send.send(files::scan_changed(&folder, &scan, &asked));
                     }));
                     drop(send);
                     if let Some(waker) = waker {
