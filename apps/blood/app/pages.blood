@@ -186,6 +186,8 @@ pub fn poll_bars(g: mdow.Shared, mut s: mdow.App, now: f64, mut tx: mdow.Tx) -> 
 /// Whether anything changed.
 pub fn pictures(mut s: mdow.App, mut sh: ui.Window, now: u64, mut tx: mdow.Tx) -> bool needs { ui.WindowHost } {
     let changed = s.media.upload(mut sh, now)
+    // The next poll sees to them, and nothing else need wake the loop.
+    if s.media.unsettled() { tx.wake_at(now.to_f64() / 1.0e9) }
     if s.companion_panel.broken.sync(mut sh) { changed = true }
     if s.media.due(now) is .Some(due) { tx.wake_at(due.to_f64() / 1.0e9) }
     changed

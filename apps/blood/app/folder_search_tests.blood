@@ -133,8 +133,38 @@ test "a_deleted_file_leaves_the_folder" {
         r.side_folder(link)
         assert r.state().tab().scan is .Some(scan) && scan.lists_document(gone)
         std.sys.Fs.remove(gone)?
-        let tx = r.tx()
-        assert r.desk.windows[0].handle_changes([gone], mut tx)
+        r.update { mut _, mut s, mut tx => s.handle_changes([gone.clone()], mut tx) }
+        r.frame(0.12)
+        assert r.state().tab().scan is .Some(scan) && !scan.lists_document(gone)
+    }
+}
+
+test "what_was_deleted_while_changes_were_missed_leaves_the_folder" {
+    // A Mac's desk watches folders itself (`pkg/ui/mac/desk_mac.m`).
+    if !(std.os.target() is .Linux) { return }
+    provide { std.sys.Host, ui.WindowHost, SidebarWork } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        sidebar_fixture(temp.path())?
+        let (gone, open) = (temp.join("guide/gone.md")?, temp.join("open.md")?)
+        std.sys.write_text(gone, "# Gone\n")?
+        std.sys.write_text(open, "# Open\n")?
+        let r = sidebar_rig([open.clone()])?
+        defer r.close()
+        defer r.desk.windows[0].watcher.close()
+        r.side_folder(temp.path())
+        r.frame(0.2)
+        assert r.state().tab().scan is .Some(scan) && scan.lists_document(gone) && scan.lists_document(open)
+        r.desk.windows[0].open_paths(mut r.desk.shared, [open.clone()])
+        r.frame(0.2)
+        std.sys.Fs.remove(gone)?
+        std.sys.Fs.remove(open)?
+        // The system says it lost changes, in place of these.
+        while r.desk.windows[0].watcher.wait(50) { let _ = r.desk.windows[0].watcher.changes() }
+        r.desk.windows[0].watcher.lost()
+        for _ in 0..10 { r.frame(0.2) }
+        assert r.state().tab().scan is .Some(scan) && !scan.lists_document(gone) && !scan.lists_document(open)
+        assert r.state().here().doc is .Some(d) && d.error == .Some(data.files.ErrorKind.NotFound)
     }
 }
 
@@ -152,21 +182,132 @@ test "folder_search_opens_no_match_of_a_query_it_has_replaced" {
         r.desk.shared.headless = false
         r.desk.windows[0].search_query.replace_text("thing")
         r.key(.Enter, ui.Mods {})
-        // Keep the debounce job pending until the click on the old results.
-        provide { PendingSearch } { r.frame(1.0 / 60.0) }
-        assert r.state().folder_search.running
+        // The search takes a while: until the click on the old results, and longer.
+        let held = std.sync.Channel.unbounded<Job>()
+        provide { HeldWork(held) } {
+            r.frame(1.0 / 60.0)
+            assert r.state().folder_search.running
+            // It would blink at every key.
+            assert r.presented("search-status/progress").is_none()
+            r.frame(1.0)
+            assert r.presented("search-status/progress").is_some()
+        }
         assert r.click("search-hit-$notes-0")
         assert r.state().here().path() == .Some(readme)
-        r.desk.windows[0].folder_search.rescan()
+        while held.try_recv() is .Ok(job) {
+            let out: Vec<Landed> = []
+            Work.run(move job, mut out)
+            for l in move out { r.desk.land(move l) }
+        }
+        held.release()
         r.finish_search()
+        r.frame(1.0 / 60.0)
+        assert r.presented("search-status/progress").is_none()
         assert r.click("search-field")
         r.side_press(.Enter)
         assert r.state().find is .Some(f) && f.query.text == "thing" && f.matches.len() == 2
     }
 }
 
-priv layer PendingSearch: Work {
-    fn run(move job: Job, mut out: Vec<Landed>) { assert job is .Search(_, .Pause(_)) }
+/// Workers that never get round to it.
+priv layer HeldWork(held: std.sync.Channel<Job>): Work {
+    fn run(move job: Job, mut _out: Vec<Landed>) { let _ = held.send(move job) }
+}
+
+test "a_hidden_folder_search_waits_until_its_shown" {
+    provide { std.sys.Host, ui.WindowHost, SidebarWork } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        sidebar_fixture(temp.path())?
+        let notes = temp.join("notes.md")?
+        let text = "One needle.\n"
+        std.sys.write_text(notes, text)?
+        let r = sidebar_rig([])?
+        defer r.close()
+        r.needles(temp.path())
+        for hide in [Cmd.Sidebar(.Outline), Cmd.ToggleSidebar] {
+            let before = if r.state().folder_search.results is .Some(found) { found.total } else { 0 }
+            r.side_msg(.Run(hide.clone()))
+            text.push("\nAnother needle.\n")
+            std.sys.write_text(notes, text)?
+            r.update { mut _, mut s, mut tx => let _ = s.handle_changes([notes.clone()], mut tx) }
+            for _ in 0..30 { r.frame(1.0 / 60.0) }
+            // Nobody would see it.
+            assert r.state().folder_search.results is .Some(found) && found.total == before
+            r.side_msg(.Run(.FindInFolder))
+            r.finish_search()
+            assert r.state().folder_search.results is .Some(found) && found.total == before + 1
+        }
+        // Nothing changed while it was hidden.
+        let revision = r.state().folder_search.revision
+        for cmd in [Cmd.ToggleSidebar, Cmd.FindInFolder] {
+            r.side_msg(.Run(cmd.clone()))
+            r.frame(1.0 / 60.0)
+        }
+        assert r.state().folder_search.revision == revision
+    }
+}
+
+test "a_search_waits_while_the_companion_or_the_themes_have_the_sidebars_place" {
+    provide { std.sys.Host, ui.WindowHost, SidebarWork } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        sidebar_fixture(temp.path())?
+        let notes = temp.join("notes.md")?
+        let text = "One needle.\n"
+        std.sys.write_text(notes, text)?
+        let r = sidebar_rig([])?
+        defer r.close()
+        r.needles(temp.path())
+        let wide = ui.WindowInfo { w: 1100.0, h: 800.0, scale: 2.0, focused: true }
+        r.side_msg(.Run(.ToggleCompanion))
+        let ways: Vec<(Msg, Msg)> = [(.Changed(ui.WindowInfo { w: 640.0, ..wide }), .Changed(wide)), (.Run(.Themes), .Run(.Themes))]
+        for (hide, show) in move ways {
+            let before = if r.state().folder_search.results is .Some(found) { found.total } else { 0 }
+            r.side_msg(move hide)
+            r.frame(1.0 / 60.0)
+            text.push("\nAnother needle.\n")
+            std.sys.write_text(notes, text)?
+            r.update { mut _, mut s, mut tx => let _ = s.handle_changes([notes.clone()], mut tx) }
+            for _ in 0..30 { r.frame(1.0 / 60.0) }
+            assert r.state().prefs.sidebar_open && r.state().prefs.sidebar_mode == .Search
+            assert r.state().folder_search.results is .Some(found) && found.total == before
+            // It's back, and nobody asks for anything more.
+            r.side_msg(move show)
+            r.finish_search()
+            assert r.state().folder_search.results is .Some(found) && found.total == before + 1
+        }
+    }
+}
+
+test "a_search_doesnt_start_when_its_pause_ends_as_the_sidebar_closes" {
+    provide { std.sys.Host, ui.WindowHost, SidebarWork } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        sidebar_fixture(temp.path(), true)?
+        let r = sidebar_rig([])?
+        defer r.close()
+        r.needles(temp.path())
+        r.desk.shared.headless = false
+        r.desk.windows[0].folder_search.rescan()
+        let held = std.sync.Channel.unbounded<Job>()
+        provide { HeldWork(held) } { r.frame(1.0 / 60.0) }
+        // The pause ends before the window is polled again.
+        r.side_msg(.Run(.ToggleSidebar))
+        let pauses: u64 = 0
+        while held.try_recv() is .Ok(job) {
+            if job is .Search(_, .Pause(_)) { pauses += 1 }
+            let out: Vec<Landed> = []
+            Work.run(move job, mut out)
+            for l in move out { r.desk.land(move l) }
+        }
+        assert pauses == 1
+        provide { HeldWork(held) } { r.frame(1.0 / 60.0) }
+        while held.try_recv() is .Ok(job) { assert !(job is .Search(_, _)) }
+        held.release()
+        r.side_msg(.Run(.FindInFolder))
+        r.finish_search()
+    }
 }
 
 test "find_next_after_a_folder_result_goes_to_the_one_after" {
@@ -253,6 +394,7 @@ test "the_spinner_is_at_the_far_end_of_the_status" {
         r.needles(temp.path())
         r.desk.windows[0].folder_search.running = true
         r.frame(1.0 / 60.0)
+        r.frame(1.0)
         let (line, spin) = (r.side_rect("search-status"), r.side_rect("search-status/progress"))
         assert (spin.x + spin.w - (line.x + line.w - 18.0)).abs() < 0.01
     }

@@ -34,6 +34,31 @@ impl Drop for TempDir {
     }
 }
 
+/// A grey JPEG `w` by `h` pixels before its Exif `orientation` turns it. Each `n` is another file.
+pub fn jpeg(w: u16, h: u16, orientation: u8, n: u8) -> Vec<u8> {
+    let mut out = vec![0xff, 0xd8];
+    let mut segment = |marker: u8, body: &[u8]| {
+        out.extend([0xff, marker]);
+        out.extend((body.len() as u16 + 2).to_be_bytes());
+        out.extend(body);
+    };
+    let tag = [1, 0, 0x12, 1, 3, 0, 1, 0, 0, 0, orientation, 0, 0, 0, 0, 0, 0, 0];
+    segment(0xe1, &[b"Exif\0\0II*\0\x08\0\0\0".as_slice(), &tag].concat());
+    segment(0xfe, &[n]);
+    segment(0xdb, &[&[0][..], &[1; 64]].concat());
+    let ([h0, h1], [w0, w1]) = (h.to_be_bytes(), w.to_be_bytes());
+    segment(0xc0, &[8, h0, h1, w0, w1, 1, 1, 0x11, 0]);
+    // One code each, a single 0: no change in brightness, and no detail.
+    let codes = [&[1][..], &[0; 16]].concat();
+    segment(0xc4, &[&[0x00], &codes[..]].concat());
+    segment(0xc4, &[&[0x10], &codes[..]].concat());
+    segment(0xda, &[1, 1, 0, 0, 63, 0]);
+    let blocks = (w as usize).div_ceil(8) * (h as usize).div_ceil(8);
+    out.resize(out.len() + blocks.div_ceil(4), 0);
+    out.extend([0xff, 0xd9]);
+    out
+}
+
 fn fixture() -> TempDir {
     let dir = TempDir::new("rune-tests");
     std::fs::create_dir_all(dir.join("guide")).unwrap();
@@ -578,6 +603,85 @@ fn folder_search_opens_no_match_of_a_query_it_has_replaced() {
 }
 
 #[test]
+fn a_hidden_folder_search_waits_until_its_shown() {
+    use crate::prefs::SidebarMode;
+    let dir = fixture();
+    let notes = crate::files::normalize(&dir.join("notes.md"));
+    std::fs::write(&notes, "One needle.\n").unwrap();
+    let mut rt = runtime(Vec::new());
+    rt.update(|s, tx| {
+        s.set_folder(&dir);
+        s.run(Cmd::FindInFolder, tx);
+        s.folder_search.query.replace_text("needle");
+    });
+    finish_search(&mut rt);
+    for hide in [Cmd::Sidebar(SidebarMode::Outline), Cmd::ToggleSidebar] {
+        let before = rt.state.folder_search.results.as_ref().unwrap().total;
+        let more = std::fs::read_to_string(&notes).unwrap() + "\nAnother needle.\n";
+        rt.update(|s, tx| s.run(hide, tx));
+        std::fs::write(&notes, more).unwrap();
+        rt.update(|s, tx| {
+            s.handle_changes(std::slice::from_ref(&notes), tx);
+        });
+        rt.frame(1.0 / 60.0);
+        assert!(!rt.state.folder_search.running, "nobody would see it");
+        rt.update(|s, tx| s.run(Cmd::FindInFolder, tx));
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.folder_search.running, "before the first frame that shows it");
+        finish_search(&mut rt);
+        assert_eq!(rt.state.folder_search.results.as_ref().unwrap().total, before + 1);
+    }
+    for cmd in [Cmd::ToggleSidebar, Cmd::FindInFolder] {
+        rt.update(|s, tx| s.run(cmd, tx));
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(!rt.state.folder_search.running, "nothing changed while it was hidden");
+}
+
+/// The companion takes the sidebar's room in a narrow window, and the theme picker its place.
+#[test]
+fn a_folder_search_waits_while_something_has_the_sidebars_place() {
+    let dir = fixture();
+    let notes = crate::files::normalize(&dir.join("notes.md"));
+    let mut text = "One needle.\n".to_string();
+    std::fs::write(&notes, &text).unwrap();
+    let mut rt = runtime(Vec::new());
+    rt.update(|s, tx| {
+        s.set_folder(&dir);
+        s.run(Cmd::FindInFolder, tx);
+        s.folder_search.query.replace_text("needle");
+        s.companion.open = true;
+    });
+    finish_search(&mut rt);
+    type Step = fn(&mut Runtime<App>);
+    let narrow: Step = |rt| rt.set_viewport((640.0, 800.0), 2.0);
+    let wide: Step = |rt| rt.set_viewport((1100.0, 800.0), 2.0);
+    let themes: Step = |rt| rt.update(|s, tx| s.run(Cmd::Themes, tx));
+    let ways = [[narrow, wide], [themes, themes]];
+    for (i, [hide, show]) in ways.into_iter().enumerate() {
+        hide(&mut rt);
+        rt.frame(1.0 / 60.0);
+        text.push_str("\nAnother needle.\n");
+        std::fs::write(&notes, &text).unwrap();
+        rt.update(|s, tx| {
+            s.handle_changes(std::slice::from_ref(&notes), tx);
+        });
+        rt.frame(1.0 / 60.0);
+        assert!(!rt.state.folder_search.running, "nobody would see it");
+        show(&mut rt);
+        rt.frame(1.0 / 60.0);
+        if !rt.state.folder_search.running {
+            // The app draws no other frame unless this one asked for it.
+            assert_eq!(rt.next_wake(), Some(std::time::Duration::ZERO), "it's back, and rests");
+            rt.frame(1.0 / 60.0);
+        }
+        assert!(rt.state.folder_search.running, "it's back, and nothing was searched");
+        finish_search(&mut rt);
+        assert_eq!(rt.state.folder_search.results.as_ref().unwrap().total, i + 2);
+    }
+}
+
+#[test]
 fn the_files_tree_opens_documents_and_keeps_the_current_one_selected() {
     let dir = fixture();
     let mut rt = runtime(Vec::new());
@@ -1108,6 +1212,135 @@ fn pictures_open_large_step_and_close() {
     assert_eq!(rt.state.zoomed, None, "a click outside the picture closes it");
 }
 
+/// Draws frames until `done`.
+fn until(rt: &mut Runtime<App>, what: &str, done: impl Fn(&App) -> bool) {
+    let began = std::time::Instant::now();
+    while !done(&rt.state) {
+        assert!(began.elapsed().as_secs() < 20, "{what}");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        rt.frame(1.0 / 60.0);
+    }
+}
+
+/// A window `size` large at `scale`, showing `path` with its pictures loading.
+fn with_media(path: PathBuf, size: (f32, f32), scale: f32) -> Runtime<App> {
+    let mut rt = runtime(Vec::new());
+    rt.set_viewport(size, scale);
+    rt.frame(1.0 / 60.0);
+    rt.update(|s, tx| {
+        s.media.setup(std::sync::Arc::new(|| {}));
+        s.open_in_front(&path, false, tx);
+    });
+    rt
+}
+
+/// The pixels the page has of `path`, and its size in points, once it has loaded.
+fn picture(s: &App, path: &Path) -> Option<([u32; 2], [f32; 2])> {
+    let key = crate::media::image_key(&crate::doc::ImageSrc::File(path.into()));
+    match s.media.get(&key) {
+        Some(crate::media::Asset::Ready(image, size)) => Some((image.size()?, *size)),
+        _ => None,
+    }
+}
+
+#[test]
+fn a_photo_has_a_pixel_for_each_one_drawn_and_all_of_them_opened_large() {
+    let dir = fixture();
+    let photo = dir.join("photo.jpg");
+    std::fs::write(&photo, jpeg(3200, 2400, 1, 0)).unwrap();
+    std::fs::write(dir.join("photo.md"), "![Photo](photo.jpg)\n").unwrap();
+    let mut rt = with_media(dir.join("photo.md"), (1100.0, 800.0), 2.0);
+    let points = [3200.0, 2400.0];
+    // The column is 720 points wide, and the display has two pixels to a point.
+    until(&mut rt, "it loads", |s| picture(s, &photo) == Some(([1600, 1200], points)));
+    rt.frame(1.0 / 60.0);
+    let pane = rt.state.tab().pane().id;
+    let z = crate::zoom::Zoomed { pane, row: 0, index: 0 };
+    let drawn = |rt: &Runtime<App>| {
+        rt.elements().into_iter().find(|e| e.key.as_deref() == Some(&z.id())).map(|e| e.rect)
+    };
+    let place = drawn(&rt);
+    assert!(place.is_some());
+
+    let key = crate::media::image_key(&crate::doc::ImageSrc::File(photo.clone()));
+    let whole = |s: &App| s.media.whole(&key, points).and_then(|i| i.size());
+    rt.click(&z.id());
+    assert!(crate::zoom::shows(&rt.state, z), "it opens at once");
+    until(&mut rt, "the whole one loads", |s| whole(s) == Some([3200, 2400]));
+    rt.key(rune::KeyEvent { key: rune::Key::Escape, mods: Default::default() });
+    rt.frame(1.0 / 60.0);
+    rt.frame(2.0 / 60.0);
+    assert_eq!(whole(&rt.state), None, "closed, it's let go");
+
+    // A denser display: the one here shows until there's one with more pixels.
+    rt.set_viewport((1100.0, 800.0), 3.0);
+    let began = std::time::Instant::now();
+    loop {
+        rt.frame(1.0 / 60.0);
+        let (pixels, size) = picture(&rt.state, &photo).expect("it never goes away");
+        assert_eq!(size, points);
+        if pixels == [3200, 2400] {
+            break;
+        }
+        assert!(began.elapsed().as_secs() < 20, "it's loaded again");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn a_photo_is_loaded_again_for_a_wider_window() {
+    let dir = fixture();
+    let photo = dir.join("photo.jpg");
+    std::fs::write(&photo, jpeg(1400, 1050, 1, 0)).unwrap();
+    std::fs::write(dir.join("photo.md"), "![Photo](photo.jpg)\n").unwrap();
+    let mut rt = with_media(dir.join("photo.md"), (640.0, 800.0), 1.0);
+    // It's still on its way, at half its size.
+    rt.set_viewport((1300.0, 800.0), 1.0);
+    let whole = |s: &App| picture(s, &photo).is_some_and(|(pixels, _)| pixels == [1400, 1050]);
+    until(&mut rt, "all of it loads", whole);
+}
+
+#[test]
+fn closing_a_document_lets_its_pictures_go() {
+    let dir = fixture();
+    let mut doc = String::new();
+    // About 10 MB each, decoded.
+    for n in 0..12 {
+        std::fs::write(dir.join(format!("{n}.jpg")), jpeg(1600, 1200, 1, n)).unwrap();
+        doc += &format!("![{n}]({n}.jpg)\n\n");
+    }
+    std::fs::write(dir.join("photos.md"), &doc).unwrap();
+    let mut rt = with_media(dir.join("photos.md"), (1100.0, 800.0), 2.0);
+    let held =
+        |s: &App| (0..12).filter(|n| picture(s, &dir.join(format!("{n}.jpg"))).is_some()).count();
+    until(&mut rt, "they all load, and none is let go", |s| held(s) == 12);
+    rt.update(|s, tx| s.close_tab(0, tx));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(held(&rt.state), 0);
+}
+
+#[test]
+fn a_document_opened_in_anothers_place_lets_its_pictures_go_as_its_own_come() {
+    let dir = fixture();
+    // Three of about 10 MB each, decoded: there's room for one document's, not for two.
+    for (name, photos) in [("a.md", 0..3), ("b.md", 3..6)] {
+        let mut doc = String::new();
+        for n in photos {
+            std::fs::write(dir.join(format!("{n}.jpg")), jpeg(1600, 1200, 1, n)).unwrap();
+            doc += &format!("![{n}]({n}.jpg)\n\n");
+        }
+        std::fs::write(dir.join(name), doc).unwrap();
+    }
+    let mut rt = with_media(dir.join("a.md"), (1100.0, 800.0), 2.0);
+    let held = |s: &App, photos: std::ops::Range<u8>| {
+        photos.filter(|n| picture(s, &dir.join(format!("{n}.jpg"))).is_some()).count()
+    };
+    until(&mut rt, "the first one's load", |s| held(s, 0..3) == 3);
+    rt.update(|s, _| s.show(&dir.join("b.md")));
+    until(&mut rt, "the second one's load", |s| held(s, 3..6) == 3);
+    assert_eq!(held(&rt.state, 0..3), 0);
+}
+
 #[test]
 fn pictures_far_down_the_page_are_stops_too() {
     use crate::zoom::Zoomed;
@@ -1535,7 +1768,7 @@ fn the_reader_keeps_its_place_as_the_sidebar_comes_and_goes() {
     assert_eq!(scrolled(&rt), 1440.0, "from the button too");
 }
 
-fn reading(rt: &Runtime<App>) -> (String, f32) {
+pub fn reading(rt: &Runtime<App>) -> (String, f32) {
     let view = crate::reader::scroll_key(rt.state.tab().panes[0].id);
     let all = rt.elements();
     let top = all.iter().find(|e| !e.exiting && e.key.as_ref() == Some(&view)).unwrap().rect[1];
@@ -1548,7 +1781,7 @@ fn reading(rt: &Runtime<App>) -> (String, f32) {
     (name.into(), first.rect[1] - top)
 }
 
-fn tall(from: usize, to: usize) -> String {
+pub fn tall(from: usize, to: usize) -> String {
     (from..to)
         .map(|i| format!("Paragraph {i}. {}\n\n", "The tide came in. ".repeat(12 + i * 7 % 40)))
         .collect()
@@ -1556,7 +1789,7 @@ fn tall(from: usize, to: usize) -> String {
 
 /// Scrolls to about `y`, and on until that's partway into a paragraph: the system's text decides
 /// where they start.
-fn read_into(rt: &mut Runtime<App>, y: f32) -> (String, f32) {
+pub fn read_into(rt: &mut Runtime<App>, y: f32) -> (String, f32) {
     let places = (0..10).map(|i| y + i as f32 * 15.0);
     for y in places {
         scroll_to(rt, y);
@@ -2029,6 +2262,7 @@ fn bench_poll() {
             s.run(Cmd::NewTab, tx);
         }
         s.files_filter.replace_text("readme");
+        s.run(Cmd::FindInFolder, tx);
         s.folder_search.query.replace_text("zzzq");
     });
     for i in 0..10 {

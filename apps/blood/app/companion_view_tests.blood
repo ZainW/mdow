@@ -743,6 +743,38 @@ test "a chat that's dropped fades out as it was, over the greeting, and hears no
     }
 }
 
+/// The frames shown in a second of waiting for an agent, on a screen that shows 240.
+priv fn frames_of_waiting(calm: bool) -> u64 needs { std.sys.Env, std.sys.Process, std.sys.Fs, ui.WindowHost, Work, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Invalid } {
+    let r = companion_window()?
+    defer r.close()
+    if calm { r.keep_still() }
+    r.update { mut _, mut s, mut _ =>
+        s.companion.conversation.reset()
+        s.companion.conversation.append_user_message("What is this about?")
+        s.companion.conversation.begin_request(0)
+    }
+    // What moves as the question goes up is over after two seconds.
+    for _ in 0..480 { r.frame(1.0 / 240.0) }
+    assert r.presented("companion-working").is_some()
+    // `frame` draws whether or not anything moved, so the ticks of the screen go to the scene itself.
+    let before = r.drawn
+    for _ in 0..240 {
+        r.now += 4_166_667
+        r.input(.Tick { now_ns: r.now })
+        let _ = r.step()
+    }
+    r.drawn - before
+}
+
+/// They fade for as long as an agent works, so a fast screen mustn't draw them at its own rate.
+test "waiting_draws_thirty_frames_a_second_on_any_screen" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let frames = frames_of_waiting(false)?
+        assert frames >= 25 && frames <= 32
+        assert frames_of_waiting(true)? <= 2
+    }
+}
+
 test "a question asked while the last chat fades out leaves only the new one" {
     provide { std.sys.Host, ui.WindowHost, SettingsWork } {
         let r = asking()?

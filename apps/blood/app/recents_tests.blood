@@ -1,0 +1,140 @@
+/// What the window shows of the recents while the disk is asked about them.
+namespace mdow
+
+/// Workers held up by a disk that never answers.
+priv layer DeadDisk: Work { fn run(move job: Job, mut _out: Vec<Landed>) { let _ = move job } }
+
+/// Leaves the window and comes back to it.
+priv fn Rig.leave_and_return(mut r: Rig) needs { ui.WindowHost, std.sys.Fs, Work } {
+    for on in [false, true] { r.desk.windows[0].focused = on; r.frame(0.1) }
+}
+
+/// An empty tab, with two recents.
+priv fn recents_rig(dir: std.r#test.TempDir) -> (Rig, str)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, ui.WindowHost, Work, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Invalid, std.sys.IoError } {
+    let (kept, gone) = (dir.join("kept.md")?, dir.join("gone.md")?)
+    for path in [kept.clone(), gone.clone()] { std.sys.write_text(path, "# Words\n")? }
+    let r = settings_rig(false, 1100.0, 800.0, .Retina2x, [])?
+    r.desk.shared.headless = false
+    r.update { mut g, mut s, mut _ => s.prefs = g.prefs.update { mut p => p.recents = [gone.clone(), kept.clone()] } }
+    r.leave_and_return()
+    (r, gone)
+}
+
+test "coming back to the window doesn't wait for the disk to say which recents are left" {
+    provide { std.sys.Host, ui.WindowHost, DeadDisk } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let (r, gone) = recents_rig(dir)?
+        defer r.close()
+        assert r.presented("welcome-recent-0").is_some() && r.presented("welcome-recent-1").is_some()
+        std.sys.Fs.remove(gone)?
+        // What was known shows until it answers.
+        for _ in 0..5 { r.leave_and_return() }
+        assert r.state().sidebar.recents.len() == 2 && r.state().sidebar.recents[0].exists
+        assert r.presented("welcome-recent-1").is_some()
+    }
+}
+
+test "recents deleted elsewhere leave once the disk says so" {
+    provide { std.sys.Host, ui.WindowHost, SidebarWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let (r, gone) = recents_rig(dir)?
+        defer r.close()
+        std.sys.Fs.remove(gone)?
+        r.leave_and_return()
+        r.frame(0.1)
+        assert !r.state().sidebar.recents[0].exists && r.state().sidebar.recents[1].exists
+        assert r.presented("welcome-recent-0").is_some() && r.presented("welcome-recent-1").is_none()
+        // Quick Open's results stay as they are while it's up.
+        r.update { mut g, mut s, mut tx => s.run(mut g, .QuickOpen, mut tx) }
+        std.sys.Fs.remove(dir.join("kept.md")?)?
+        r.leave_and_return()
+        r.frame(0.1)
+        assert r.state().quick_open.is_some() && r.state().sidebar.recents[1].file
+        r.desk.windows[0].quick_open = .None
+        r.frame(0.1)
+        assert !r.state().sidebar.recents[1].file
+    }
+}
+
+test "quick open's recents stay however often the window is left, until one comes or goes" {
+    provide { std.sys.Host, ui.WindowHost, SidebarWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let (r, gone) = recents_rig(dir)?
+        defer r.close()
+        r.frame(0.1)
+        r.update { mut g, mut s, mut tx => s.run(mut g, .QuickOpen, mut tx) }
+        std.sys.Fs.remove(gone)?
+        for _ in 0..3 { r.leave_and_return() }
+        assert r.state().quick_open.is_some() && r.state().sidebar.recents[0].file
+        // Another window opens a document: the rows move, so they say all that's known.
+        let new = dir.join("new.md")?
+        std.sys.write_text(new, "# New\n")?
+        r.update { mut g, mut s, mut _ => s.prefs = g.prefs.update { mut p => p.note_recent(new) } }
+        r.frame(0.1)
+        assert r.state().quick_open.is_some()
+        assert [n.file for n in r.state().sidebar.recents] == [true, false, true]
+    }
+}
+
+test "a folder that's opened and a page that arrives are there before the disk says so" {
+    provide { std.sys.Host, ui.WindowHost, SidebarWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let env = std.sys.EnvMap.from([("TMPDIR", dir.path().clone())])?
+        let r = provide { std.sys.Env.Fixed(env) } { settings_rig(false, 1100.0, 800.0, .Retina2x, [])? }
+        defer r.close()
+        r.desk.shared.headless = false
+        assert data.paths.starts_with(r.desk.shared.notion.root(), dir.path())
+        let (folder, saved) = (dir.join("notes")?, "${r.desk.shared.notion.root()}/0123456789abcdef0123456789abcdef")
+        let page = "$saved/page.md"
+        r.update { mut g, mut s, mut _ => s.prefs = g.prefs.update { mut p => p.recents = [folder.clone(), page.clone()] } }
+        r.leave_and_return()
+        r.frame(0.1)
+        assert !r.state().sidebar.recents.any({ n => n.exists })
+        provide { DeadDisk } {
+            std.sys.Fs.make_dir_all(folder)?
+            r.update { mut g, mut s, mut _ => s.open_or_select(mut g, folder) }
+            r.frame(0.1)
+            assert r.state().sidebar.recents.any({ n => n.path == folder && n.exists && !n.file })
+            // The page is opened before it's saved here.
+            r.update { mut g, mut s, mut _ => s.show(mut g, page) }
+            assert r.state().here().doc is .Some(d) && d.error.is_some()
+            std.sys.Fs.make_dir_all(saved)?
+            std.sys.write_text(page, "# Page\n")?
+            r.update { mut _, mut s, mut tx => let _ = s.handle_changes([page.clone()], mut tx) }
+            for _ in 0..3 { r.frame(0.2) }
+            assert r.state().here().doc is .Some(d) && d.error.is_none()
+            assert r.state().sidebar.recents.any({ n => n.path == page && n.file })
+        }
+    }
+}
+
+/// Has a snapshot of `scene` taken as `--snap` and `--tree` do, with nothing but the defaults and these recents.
+priv fn snapped(scene: str, recents: Vec<str>, at: str) -> (Vec<u8>, str)
+    needs { std.sys.Fs, std.sys.Env, ui.WindowHost, Work, Offscreen, std.sys.Process, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Invalid, std.sys.IoError, std.Malformed } {
+    let g = Shared.open(true, false)
+    let _ = g.prefs.update { mut p => p.recents = recents.clone() }
+    let opt = Options { scene: scene.clone(), snap: "$at.png", tree: "$at.json" }
+    assert capture(move g, opt, Fonts { dir: "kit/assets/fonts", icons: "kit/assets/mdow-icons.ttf" }, "")? == 0
+    (std.sys.Fs.read("$at.png")?, std.sys.Fs.read_text("$at.json")?)
+}
+
+test "a snapshot shows a recent that's gone as gone" {
+    provide { std.sys.Host, ui.WindowHost, SidebarWork, Offscreen } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let (kept, gone, folder, lost) = (dir.join("kept.md")?, dir.join("vanished.md")?, dir.join("folder")?, dir.join("vanished")?)
+        std.sys.write_text(kept, "# Kept\n")?
+        std.sys.Fs.create_dir(folder)?
+        for scene in ["", "no-sidebar", "quick-open"] {
+            let (seen, words) = snapped(scene, [gone.clone(), kept.clone(), lost.clone(), folder.clone()], dir.join("a")?)?
+            let (wanted, _) = snapped(scene, [kept.clone(), folder.clone()], dir.join("b")?)?
+            assert words.contains("kept") && !words.contains("vanished")
+            assert seen == wanted
+        }
+    }
+}

@@ -1,6 +1,6 @@
 # Local SVG changes
 
-A copy of `pkg/svg` from Blood v0.0.26 (`5e39bf1df33b6f948a10ad29dc8060682bf0233d`), changed to draw
+A copy of `pkg/svg` from Blood v0.0.28 (`c3b7430d145ebedb7248e0b92a86780d14c8c211`), changed to draw
 what the Rust app's Rune draws.
 
 - `package.blood`: `color`, `image` and `xml` come from the toolchain; `verify` is a test dependency
@@ -59,3 +59,21 @@ local additions add:
 `any_tests.blood` draws random documents and sees that all of it is given back; a new kind of
 reference or layer belongs in its lists. `draw_tests.blood` checks each element, property and limit
 by its pixels.
+
+## 0.0.28 merge
+
+Upstream 0.0.28's `span_hash` (fnv1a), `clear_span_indexes` and `decode_event_attrs`/probe root
+changes are taken; the local patches above are kept. Refused or kept local:
+
+- **Paint fallback refactor.** Upstream's `PaintFallback`/`parse_paint_with_fallback` change in
+  `color.blood` was refused: our span-based fallback (`fill_alt`/`stroke_alt`) is equivalent and
+  already supports fallback, so `color.blood` stays local.
+- **`style_parse_tests.blood`.** Upstream deleted it; kept and adapted.
+- **Hidden-element budgets.** `render_subtree` now charges unknown/hidden elements' attribute
+  counts and bytes like `apply_element`, matching upstream's `limits_tests`.
+- **Upstream 0.0.28 tests adapted to fork behaviour** (all still assert the same limits and
+  invariants): tiny-skia four-line coverage alphas in `raster_tests` (triangle 159, wide diagonal
+  4x191/8x128/4x64, truncated cubic 191), stylesheet and `hsl()` support in `parse_tests`,
+  dash support in `stroke_tests`, empty-gradient fallback in `gradient_tests`, layer pooling and
+  curve edge count in `limits_tests`.
+- `fork_test_helpers.blood` holds shared pixel/render helpers for the fork tests.

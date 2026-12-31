@@ -60,8 +60,10 @@ priv layer Server(dir: str): api.Transport needs { std.sys.Fs } {
         if path == "/v1/pages/$PROPOSAL" { return answer(proposal)? }
         if path == "/v1/pages/$PROPOSAL/markdown?markdown_version=v2" {
             let text = std.sys.Fs.read_text("$dir/text") ?? "## Why\n\nPolling is **slow**.\n"
-            return answer("{\"markdown\":${std.json.encode(text)}}")?
+            let parts = std.sys.Fs.read_text("$dir/parts") ?? "[]"
+            return answer("{\"markdown\":${std.json.encode(text)},\"unknown_block_ids\":$parts}")?
         }
+        if path == "/v1/pages/part/markdown?markdown_version=v2" { return answer("{\"markdown\":\"The end.\"}")? }
         api.Reply { status: 404 }
     }
     fn picture(url: str) -> Option<Vec<u8>> {
@@ -623,6 +625,112 @@ test "a_read_under_way_when_notion_is_turned_off_leaves_the_saved_page_alone" {
             read_now(mut n)?
             assert n.reading(PROPOSAL) == .Done
             assert !data.paths.exists(old) && data.paths.is_file(dir.join("picture")?)
+        }
+    }
+}
+
+/// Has the server leave a part it can give, and one it can't, out of `text`.
+priv fn leave_out(dir: std.r#test.TempDir, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.write_text("${dir.path()}/text", "$text\n\n<unknown url=\"https://www.notion.so/part\" alt=\"text\"/>\n\n<unknown url=\"https://www.notion.so/hidden\" alt=\"form\"/>\n")?
+    std.sys.write_text("${dir.path()}/parts", "[\"part\",\"hidden\"]")?
+}
+
+test "a_long_pages_text_is_there_before_the_parts_left_out_of_it" {
+    provide { std.sys.Host, secrets.Store.Memory, ntn.Program.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        provide { Server(dir.path()), Script(dir.path()) } {
+            let n = connected(dir.path())?
+            leave_out(dir, "The start.")?
+            std.sys.write_text(dir.join("requests")?, "")?
+            n.read(PROPOSAL, true)
+            n.land(move work_one(mut n)?)
+            let text = std.sys.Fs.read_text(n.page_path(PROPOSAL))?
+            assert text.contains("The start.") && !text.contains("The end.") && text.contains("(https://www.notion.so/part)")
+            // Opening it again meanwhile asks for nothing.
+            n.read(PROPOSAL, true)
+            assert n.reading(PROPOSAL) == .Loading && n.jobs.len() == 1
+            settle(mut n)?
+            let text = std.sys.Fs.read_text(n.page_path(PROPOSAL))?
+            assert text.contains("The start.\n\nThe end.\n") && text.contains("(https://www.notion.so/hidden)")
+            assert n.reading(PROPOSAL) == .Done
+            // The page is asked for once, and each part once.
+            let asked = std.sys.Fs.read_text(dir.join("requests")?)?
+            let lines = asked.split("\n")
+            for path in ["$PROPOSAL/markdown", "part/markdown", "hidden/markdown"] {
+                let times: u64 = 0
+                for l in lines { if l.starts_with("/v1/pages/$path") { times += 1 } }
+                assert times == 1
+            }
+        }
+    }
+}
+
+test "a page whose text can't be saved is still being read until its parts are here" {
+    provide { std.sys.Host, secrets.Store.Memory, ntn.Program.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        provide { Server(dir.path()), Script(dir.path()) } {
+            let n = connected(dir.path())?
+            leave_out(dir, "The start.")?
+            // A file is where the page's folder goes.
+            let folder = "${n.root}/$PROPOSAL"
+            std.sys.Fs.make_dir_all(n.root)?
+            std.sys.write_text(folder, "")?
+            n.read(PROPOSAL, true)
+            let text = work_one(mut n)?
+            // The worker goes straight on to the parts.
+            let .Some(parts) = text.take_rest() else { assert false; return }
+            n.land(move text)
+            n.read(PROPOSAL, true)
+            assert n.jobs.is_empty() && n.reading(PROPOSAL) == .Loading
+            std.sys.Fs.remove(folder)?
+            n.jobs.push(move parts)
+            settle(mut n)?
+            assert std.sys.Fs.read_text(n.page_path(PROPOSAL))?.contains("The start.\n\nThe end.\n")
+            assert n.reading(PROPOSAL) == .Done
+        }
+    }
+}
+
+test "a_saved_copy_stays_until_the_parts_of_the_new_one_are_here" {
+    provide { std.sys.Host, secrets.Store.Memory, ntn.Program.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        provide { Server(dir.path()), Script(dir.path()) } {
+            let n = connected(dir.path())?
+            leave_out(dir, "The start.")?
+            read_now(mut n)?
+            let before = std.sys.Fs.read_text(n.page_path(PROPOSAL))?
+            leave_out(dir, "A new start.")?
+            n.read(PROPOSAL, true)
+            n.land(move work_one(mut n)?)
+            assert std.sys.Fs.read_text(n.page_path(PROPOSAL))? == before
+            settle(mut n)?
+            assert std.sys.Fs.read_text(n.page_path(PROPOSAL))?.contains("A new start.\n\nThe end.\n")
+        }
+    }
+}
+
+test "turning_notion_off_with_parts_on_their_way_saves_no_more" {
+    provide { std.sys.Host, secrets.Store.Memory, ntn.Program.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        provide { Server(dir.path()), Script(dir.path()) } {
+            let n = connected(dir.path())?
+            leave_out(dir, "The start.")?
+            n.read(PROPOSAL, true)
+            n.land(move work_one(mut n)?)
+            let before = std.sys.Fs.read_text(n.page_path(PROPOSAL))?
+            let parts = work_one(mut n)?
+            assert n.follow(false)
+            n.land(move parts)
+            assert std.sys.Fs.read_text(n.page_path(PROPOSAL))? == before
+            // Turned on again, the page is made whole.
+            assert n.follow(true)
+            settle(mut n)?
+            read_now(mut n)?
+            assert std.sys.Fs.read_text(n.page_path(PROPOSAL))?.contains("The end.")
         }
     }
 }

@@ -909,20 +909,20 @@ impl Notion {
         });
     }
 
-    /// Saves page `id`: its text first, so it shows at once, then its pictures.
-    fn download(&self, epoch: u64, way: &Way, id: &str) -> Result<(), Error> {
-        let (page, text) = std::thread::scope(|s| {
-            let page = s.spawn(|| self.api.page(way, id));
-            let text = self.api.markdown(way, id);
-            (page.join().unwrap_or(Err(Error::Offline)), text)
-        });
-        let (page, text) = self.ours(way, page.and_then(|page| Ok((page, text?))))?;
+    /// Saves `text` as page `id`'s and returns its pictures, if the connection is still there.
+    fn save_page(
+        &self,
+        epoch: u64,
+        id: &str,
+        page: Entry,
+        text: &str,
+    ) -> Result<Option<Vec<(String, String)>>, Error> {
         let library = self.lock().library.clone();
         let title_of =
             |id: &str| library.get(id).map(|e| e.title.clone()).filter(|title| !title.is_empty());
         let url = page_url(id);
         let cx = markdown::Context { page_url: &url, title_of: &title_of };
-        let converted = markdown::convert(&text, &cx);
+        let converted = markdown::convert(text, &cx);
         let text = format!("# {}\n\n{}", markdown::escape(&page.title), converted.text);
         let dir = self.root.join(id);
         let file = self.page_file(id);
@@ -947,12 +947,34 @@ impl Notion {
             }
             Ok(())
         });
+        let saved = saved.transpose().map_err(failed)?;
+        Ok(saved.map(|()| converted.images))
+    }
+
+    /// Saves page `id`: its text first, so it shows at once, then its text with the parts Notion
+    /// left out, then its pictures.
+    fn download(&self, epoch: u64, way: &Way, id: &str) -> Result<(), Error> {
+        let (page, text) = std::thread::scope(|s| {
+            let page = s.spawn(|| self.api.page(way, id));
+            let text = self.api.markdown(way, id);
+            (page.join().unwrap_or(Err(Error::Offline)), text)
+        });
+        let got = self.ours(way, page.and_then(|page| Ok((page, text?))));
+        let (page, (mut text, left_out)) = got?;
+        if !left_out.is_empty() {
+            // A saved copy may have those parts, so it stays until they're here.
+            if !self.page_file(id).is_file()
+                && self.save_page(epoch, id, page.clone(), &text)?.is_none()
+            {
+                return Ok(());
+            }
+            self.api.complete(way, &mut text, &left_out);
+            self.ours(way, Ok(()))?;
+        }
         // Nothing, if the connection ended or Notion was turned off meanwhile.
-        let Some(saved) = saved else { return Ok(()) };
-        saved.map_err(failed)?;
-        let missing: Vec<_> =
-            converted.images.iter().filter(|(_, name)| !dir.join(name).is_file()).collect();
-        let dir = &dir;
+        let Some(images) = self.save_page(epoch, id, page, &text)? else { return Ok(()) };
+        let dir = &self.root.join(id);
+        let missing: Vec<_> = images.iter().filter(|(_, name)| !dir.join(name).is_file()).collect();
         for some in missing.chunks(6) {
             if self.lock().epoch != epoch {
                 break;

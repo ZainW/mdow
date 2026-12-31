@@ -255,9 +255,9 @@ pub fn vrule<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, h: f32) {
 
 /// Something is loading: rune-kit's `Spinner`, five by five dots with a light that goes round each
 /// square of them every 1.8 seconds and leaves a trail. It moves with no redraw, every one of them
-/// together, and stands still under Reduce Motion (`w.prefer`).
+/// together, and stands still under Reduce Motion.
 pub fn spinner<Msg>(mut v: ui.View<Msg>, key: str, size: f32, color: ui.Color) {
-    let unit = size / 16.0
+    let (unit, calm) = (size / 16.0, v.still())
     v.canvas(key, ui.Size { w: size, h: size }) { mut cx, _ =>
         for i in 0u64..25 {
             let (x, y) = ((i % 5).to_f32() - 2.0, (i / 5).to_f32() - 2.0)
@@ -267,7 +267,7 @@ pub fn spinner<Msg>(mut v: ui.View<Msg>, key: str, size: f32, color: ui.Color) {
             let (at, behind, ahead) = radar_place(x, y, ring)
             let since = 0.22 - at - std.f32.floor(0.22 - at)
             let still = if ring == 0.0 { 0.64 } else { ui.canvas.radar_level(since, behind, ahead) }
-            let drift = if ring == 0.0 { ui.canvas.Drift.Still } else { ui.canvas.Drift.Radar { period_ns: 1800000000u64, at, behind, ahead, still } }
+            let drift = if calm || ring == 0.0 { ui.canvas.Drift.Still } else { ui.canvas.Drift.Radar { period_ns: 1800000000u64, at, behind, ahead, still } }
             cx.line(ui.canvas.Pt.new(cx_ - unit, cy), ui.canvas.Pt.new(cx_ + unit, cy), ui.canvas.StrokeStyle {
                 width: unit * 2.0, ink: alpha(color, color.a * still), drift
             })

@@ -1,6 +1,6 @@
 # Mdow in Blood: the contract
 
-`apps/blood` is Mdow (`apps/rune`, Rust on Rune) written again in Blood 0.0.26. The goal is parity:
+`apps/blood` is Mdow (`apps/rune`, Rust on Rune) written again in Blood 0.0.28. The goal is parity:
 the same features, words, layout, colours, keys, files and tests. The Rust source is the
 specification. When this file and the Rust source disagree about behaviour, the Rust source wins.
 

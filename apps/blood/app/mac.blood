@@ -317,7 +317,7 @@ fn perform(mut g: mdow.Shared, mut s: mdow.App, mut w: ui.Scene<mdow.Event>, hos
             .FullScreen => { let _ = Host.full_screen(host) }
             .SavePdf { folder, name } => Host.save(host, s.key, "Export as PDF", folder, name)
             .Print(save) => {
-                let .Some(d) = s.here().doc else { return }
+                let .Some(d) = s.document_here() else { return }
                 if d.error.is_some() { return }
                 let to: str = save ?? ""
                 if d.html { Host.print(host, s.key, s.here().id, "", to, s.window_title()); return }

@@ -41,6 +41,8 @@ pub struct Watcher {
     priv recheck: bool = false
     /// What to report that no event of this one's said.
     priv found: Vec<str> = []
+    /// It `lost` changes since the app last asked.
+    priv missed: bool = false
     /// The folders to watch changed since the app's host was told.
     priv untold: bool = false
 }
@@ -160,12 +162,17 @@ pub fn Watcher.wanted(mut w: Watcher) -> Option<Vec<str>> {
 /// Paths the app's host saw change in them.
 pub fn Watcher.heard(mut w: Watcher, move paths: Vec<str>) { for path in paths { w.found.push(path.clone()) } }
 
-/// It may have missed some, so everything in them has to be looked at.
+/// It may have missed some, so everything in them has to be looked at. What's gone can't be listed:
+/// [[Watcher.missed]] tells the app to compare with what it knows.
 pub fn Watcher.lost(mut w: Watcher) needs { std.sys.Fs } {
+    w.missed = true
     let watched: Vec<str> = []
     for dir in w.numbers.keys_view() { watched.push(dir.clone()) }
     for dir in watched { w.list(dir) }
 }
+
+/// Whether changes were missed since the last call.
+pub fn Watcher.missed(mut w: Watcher) -> bool { std.mem.replace(mut w.missed, false) }
 
 priv fn Watcher.forget(mut w: Watcher, dir: str) needs { std.sys.Fs } {
     let number = w.numbers.remove(dir) ?? return

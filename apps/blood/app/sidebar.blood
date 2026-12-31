@@ -13,6 +13,8 @@ pub struct Recent {
 pub struct State {
     pub recents: Vec<Recent> = []
     priv revision: u64 = 0
+    /// Of what the disk said of the recents.
+    priv answers: u64 = 0
     priv focused: bool = false
     priv field: str = ""
     priv typed: str = ""
@@ -35,26 +37,32 @@ priv fn State.current(state: State, paths: [str]) -> bool {
     true
 }
 
-/// Views cannot read the disk. Resolve recent paths when they change, and when the
-/// window comes forward after a file could have disappeared.
-pub fn sync(g: mdow.Shared, mut s: mdow.App, mut tx: mdow.Tx) -> bool needs { std.sys.Fs } {
+/// Views cannot read the disk. Has recent paths looked up when they change, and when the window
+/// comes forward after a file could have disappeared. Until the answers come, what was known shows.
+pub fn sync(mut g: mdow.Shared, mut s: mdow.App, mut tx: mdow.Tx) -> bool needs { std.sys.Fs } {
     let changed = false
     let paths = s.prefs.recents.view_of()
     let returned = s.focused && !s.sidebar.focused
     s.sidebar.focused = s.focused
-    if returned || s.sidebar.revision != g.notion.revision() || !s.sidebar.current(paths) {
+    let listed = s.sidebar.current(paths)
+    // Quick Open's results don't move by themselves: what's new waits until it closes, unless a
+    // recent came or went, which moves them anyway.
+    let held = s.quick_open.is_some() && listed
+    let stale = !held && (!listed || s.sidebar.revision != g.notion.revision())
+    if returned || stale { if g.headless { g.recents.look(paths) } else { g.recents.ask(paths) } }
+    if stale || (!held && s.sidebar.answers != g.recents.revision()) {
         s.sidebar.recents.clear()
         for path in paths {
-            let dir = data.files.is_dir(path)
-            let file = !dir && data.files.is_file(path)
-            let glyph = if g.notion.page_id(path).is_some() { kit.icons.NOTION } else if dir { kit.icons.FOLDER } else { kit.icons.DOC }
+            let kind = g.recents.kind(path)
+            let glyph = if g.notion.page_id(path).is_some() { kit.icons.NOTION } else if kind == .Folder { kit.icons.FOLDER } else { kit.icons.DOC }
             s.sidebar.recents.push(Recent {
-                path: path.clone(), glyph, exists: file || dir, file
+                path: path.clone(), glyph, exists: kind != .Gone, file: kind == .File
                 label: g.notion.title(path) ?? data.files.display_name(path)
                 detail: g.notion.place(path) ?? data.files.display_dir(path, g.home)
             })
         }
         s.sidebar.revision = g.notion.revision()
+        s.sidebar.answers = g.recents.revision()
         changed = true
     }
     let shown = s.sidebar_shown() && s.themes.is_none()
@@ -193,13 +201,13 @@ priv fn move_focus(mut s: mdow.App, i: u64, key: ui.KeyIn, mut tx: mdow.Tx) {
     let outline = s.prefs.sidebar_mode == .Outline
     let group = if outline { "outline" } else { "recent" }
     let prefix = if key is .Char { ch } { s.sidebar.prefix(group, ch, tx.now) } else { "" }
-    let n = if !outline { s.sidebar.recents.len() } else if s.here().doc is .Some(d) { d.doc.headings.len() } else { 0 }
+    let n = if !outline { s.sidebar.recents.len() } else if s.document_here() is .Some(d) { d.doc.headings.len() } else { 0 }
     if n == 0 { return }
     let next = next_row(i, n, key, s.window_height - 120.0, if outline { 26.0 } else { 41.375 })
     if !prefix.is_empty() {
         for step in 1..=n {
             let j = (i + step) % n
-            let name = if outline && s.here().doc is .Some(d) { d.doc.headings[j].text.clone() } else { s.sidebar.recents[j].label.clone() }
+            let name = if outline && s.document_here() is .Some(d) { d.doc.headings[j].text.clone() } else { s.sidebar.recents[j].label.clone() }
             if data.space.lowercase(name).starts_with(prefix) { next = j; break }
         }
     }
@@ -209,6 +217,8 @@ priv fn move_focus(mut s: mdow.App, i: u64, key: ui.KeyIn, mut tx: mdow.Tx) {
 }
 
 pub fn on(mut g: mdow.Shared, mut s: mdow.App, move m: Msg, mut tx: mdow.Tx) needs { std.sys.Fs } {
+    // Another tab may have come forward since the last frame.
+    let _ = s.sync_files()
     match move m {
         .Tab(i, keyboard) => {
             let mode = data.prefs.SIDEBAR_MODES[i]
@@ -368,26 +378,30 @@ pub struct FilesTree {
     priv filter: str = ""
     priv query: str = ""
     priv doc: Option<str> = .None
+    /// Whether `model` is of the tab's scan. It's empty until then: a new scan takes the old tree
+    /// away, so a tab in the background never has an old one.
+    priv made: bool = false
+    /// The folders that were open in the one before.
+    priv open: Vec<str> = []
 }
 
 pub fn FilesTree.empty() -> FilesTree { FilesTree {} }
+pub fn FilesTree.made(t: FilesTree) -> bool { t.made }
 
-pub fn FilesTree.new(nodes: [data.files.TreeNode]) -> FilesTree {
-    let model = TreeModel {}
-    model.add(nodes, .None, 0)
-    model.rebuild()
-    FilesTree { model: move model }
+/// Takes the tree away, for one of a new scan of the same folder. Folders open in it stay open.
+pub fn FilesTree.forget(mut t: FilesTree) {
+    let open = std.mem.take(mut t.open)
+    // A filter has its own disclosures. Keep only the ones set without it.
+    if t.made { open = [node.entry.path.clone() for node in t.model.nodes if node.open] }
+    t = FilesTree { open: move open }
 }
 
-/// A new scan of the same folder; folders open before stay open.
-pub fn FilesTree.rescan(mut t: FilesTree, nodes: [data.files.TreeNode]) {
-    let next = FilesTree.new(nodes)
-    // A filter has its own disclosures. Keep only the ones set without it.
-    for node in t.model.nodes {
-        if node.open && next.model.index.lookup(node.entry.path) is .Some(i) { next.model.nodes[i].open = true }
-    }
-    next.model.rebuild()
-    t = move next
+pub fn FilesTree.make(mut t: FilesTree, nodes: [data.files.TreeNode]) {
+    let model = TreeModel {}
+    model.add(nodes, .None, 0)
+    for path in t.open { if model.index.lookup(path) is .Some(i) { model.nodes[i].open = true } }
+    model.rebuild()
+    t = FilesTree { model: move model, made: true }
 }
 
 /// Applies the filter, and selects `doc` when it changes. Whether anything changed.
