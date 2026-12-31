@@ -499,8 +499,8 @@ fn the_pages_are_deleted_though_connecting_again_was_given_up() {
 
 #[test]
 fn pages_that_cannot_be_moved_are_deleted_on_the_spot() {
-    let dir = crate::tests::TempDir::new("notion-unmoved");
     for folder in [false, true] {
+        let dir = crate::tests::TempDir::new("notion-unmoved");
         let _server = with_a_saved_page(&dir);
         let n = shared();
         // Something is there already.
@@ -513,11 +513,13 @@ fn pages_that_cannot_be_moved_are_deleted_on_the_spot() {
         disconnect();
         assert!(!n.root.exists());
         assert!(n.leaving().exists(), "it wasn't moved there");
+        // Remove the file before the background sweep can open it.
+        if !folder {
+            std::fs::remove_file(n.leaving()).unwrap();
+        }
         drop(saving);
         if folder {
             wait("deleted", || !n.leaving().exists());
-        } else {
-            std::fs::remove_file(n.leaving()).unwrap();
         }
     }
 }
