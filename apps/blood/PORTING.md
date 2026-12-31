@@ -1,6 +1,6 @@
 # Mdow in Blood: the contract
 
-`apps/blood` is Mdow (`apps/rune`, Rust on Rune) written again in Blood 0.0.26. The goal is parity:
+`apps/blood` is Mdow (`apps/rune`, Rust on Rune) written again in Blood 0.0.28. The goal is parity:
 the same features, words, layout, colours, keys, files and tests. The Rust source is the
 specification. When this file and the Rust source disagree about behaviour, the Rust source wins.
 
@@ -106,7 +106,7 @@ Linux x86-64 on Wayland, and macOS on Apple silicon. Keep the Rust source's Wind
 code has them (paths, key labels, words), behind `std.os.target()`; build and test nothing for them.
 
 What Mdow needs of a Mac beyond a window is native code in `pkg/ui/mac`: `desk_mac.m` has the menu bar, the
-panels, Share, Look Up, speech and the watching of folders, `web_mac.m` HTML pages, printing and PDF.
+pop-up menus, the panels, Share, Look Up, speech and the watching of folders, `web_mac.m` HTML pages, printing and PDF.
 `app/mac.blood` binds both as the service `mdow.mac.Host`:
 
 - The Mac tells things through one queue, a line each, which `heard` reads and `Desk.hear_mac` acts on.
@@ -114,9 +114,19 @@ panels, Share, Look Up, speech and the watching of folders, `web_mac.m` HTML pag
   what was asked and nothing native runs in them.
 - `follow` keeps the menu bar, the recent documents and the watched folders as the windows have them.
   With the menu bar up, `fallback_key` handles only the keys no menu item has.
+- Menus and tooltips are the system's own in a window (`App.tell_mac`), and so is the Cut, Copy and Paste menu of a
+  text field, which `desk_mac.m` opens by itself. A capture (`--snap`) draws them as Linux does.
 - Closing the last window hides it, and the app stays until Quit.
 
 Linux tests run all of `app/mac.blood` but `Host` itself. The native half has no tests: try it in a real window.
+
+Scroll bar preferences travel the same way. On the Mac `desk_mac.m` reads `AppleShowScrollBars`,
+the preferred scroller style and `AppleScrollerPagingBehavior`, follows
+`NSPreferredScrollerStyleDidChangeNotification`, and sends a `'b'` line that `mac.blood`/`Desk.hear_mac`
+put into `Shared.scroll_bars_always` and `Shared.scroll_jumps`. On Linux the settings portal supplies
+`org.gnome.desktop.interface overlay-scrolling` (and `SettingChanged`); when the portal doesn't
+answer, the worker reads the same key through GSettings. A capture or headless run never asks: bars
+fade there.
 
 ## Files and safety
 

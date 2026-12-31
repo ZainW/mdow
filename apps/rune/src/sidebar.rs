@@ -266,12 +266,16 @@ pub struct FilesTree {
 }
 
 impl FilesTree {
-    pub fn new(nodes: &[TreeNode]) -> FilesTree {
-        FilesTree { model: files::tree_model(nodes), ..FilesTree::default() }
+    /// The tree of `nodes`, with these folders `open`.
+    pub fn new(nodes: &[TreeNode], open: &[String]) -> FilesTree {
+        let mut model = files::tree_model(nodes);
+        for id in open {
+            model.set_expanded(id, true);
+        }
+        FilesTree { model, ..FilesTree::default() }
     }
 
-    /// A new scan of the same folder; folders open before stay open.
-    pub fn rescan(&mut self, nodes: &[TreeNode]) {
+    pub fn open_folders(&mut self) -> Vec<String> {
         fn open(m: &TreeModel<FileEntry>, parent: Option<&str>, out: &mut Vec<String>) {
             for id in m.children(parent) {
                 if m.is_branch(id) {
@@ -286,10 +290,7 @@ impl FilesTree {
         self.model.clear_filter();
         let mut ids = Vec::new();
         open(&self.model, None, &mut ids);
-        *self = FilesTree::new(nodes);
-        for id in ids {
-            self.model.set_expanded(&id, true);
-        }
+        ids
     }
 
     /// Applies the filter, and selects `doc` when it changes (it isn't otherwise selected while
@@ -337,11 +338,11 @@ impl FilesTree {
 /// A click on a row: a document opens here, or in a new tab with ⌘, and the reader gets the
 /// keys back. A folder opens or closes (the tree did that) and the document stays selected.
 fn clicked(s: &mut App, id: &str, tx: &mut Tx) {
-    let Some(entry) = s.tab().files.model.get(id) else { return };
+    let Some(entry) = s.tab().files().model.get(id) else { return };
     let (path, dir) = (entry.path.clone(), entry.dir);
     let new_tab = tx.mods().cmd;
     if dir || new_tab {
-        s.tab_mut().files.follow_doc();
+        s.tab_mut().files_mut().follow_doc();
     }
     if dir {
         return;
@@ -359,7 +360,7 @@ fn filter_key(s: &mut App, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
     let filtering = !s.files_filter.text.trim().is_empty();
     match &ev.key {
         rune::Key::Enter if filtering => {
-            let Some(path) = s.tab().files.first_document().map(|e| e.path.clone()) else {
+            let Some(path) = s.tab().files().first_document().map(|e| e.path.clone()) else {
                 return true;
             };
             s.open_in_front(&path, ev.mods.cmd, tx);
@@ -367,7 +368,7 @@ fn filter_key(s: &mut App, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
             true
         }
         rune::Key::Down => {
-            let model = &mut s.tab_mut().files.model;
+            let model = &mut s.tab_mut().files_mut().model;
             if model.visible_len() == 0 {
                 return false;
             }
@@ -437,11 +438,11 @@ fn files_view(s: &App, p: &Palette, k: &rune_kit::Kit) -> El {
         .build(k)
         .key("files-filter")
         .on_unmount(keys_to_document(|s: &mut App| &mut s.files_filter));
-    let count = tab.files.model.visible_len();
+    let count = tab.files().model.visible_len();
     let icon_color = p.tertiary;
     let list = Tree::new(
-        |s: &App| &s.tab().files.model,
-        |s: &mut App| &mut s.tab_mut().files.model,
+        |s: &App| &s.tab().files().model,
+        |s: &mut App| &mut s.tab_mut().files_mut().model,
         FileEntry::label,
     )
     .row(move |e: &FileEntry, _| {
@@ -455,11 +456,11 @@ fn files_view(s: &App, p: &Palette, k: &rune_kit::Kit) -> El {
         }
     })
     .on_open(|s: &mut App, id, tx| {
-        let Some(path) = s.tab().files.model.get(id).map(|e| e.path.clone()) else { return };
+        let Some(path) = s.tab().files().model.get(id).map(|e| e.path.clone()) else { return };
         s.open_in_front(&path, false, tx);
     })
     .on_menu(|s: &mut App, id, press, tx| {
-        if let Some(path) = s.tab().files.model.get(id).map(|e| e.path.clone()) {
+        if let Some(path) = s.tab().files().model.get(id).map(|e| e.path.clone()) {
             s.file_menu(path, false, press, tx);
         }
     })

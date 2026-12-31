@@ -15,11 +15,13 @@ use rune::{TextEdit, Tx};
 use rune_kit::CopyButtonState;
 use rune_kit::headless::{ToastEffect, ToastEvent, ToastPage, ToastStack};
 use rune_kit::shell::TabDragState;
+use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::mpsc;
+use std::sync::mpsc::{self, Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant, SystemTime};
 
 /// Everything a menu item, a key or another window can ask a window to do.
@@ -274,13 +276,37 @@ pub struct Tab {
     /// The pane that has the keyboard (0, or 1 in a split).
     pub focus: usize,
     pub folder: Option<PathBuf>,
-    pub scan: Option<Scan>,
-    pub files: FilesTree,
+    /// What's in `folder`, shared by every tab on it.
+    pub scan: Option<Arc<Scan>>,
+    /// The Files tree of `scan`, made when it's first asked for (`files`): a new scan takes the
+    /// old one away.
+    files: OnceCell<FilesTree>,
+    /// The folders that were open in the one before.
+    open: Vec<String>,
     /// How much of the width the first pane of a split takes.
     pub split: f32,
 }
 
 impl Tab {
+    pub fn files(&self) -> &FilesTree {
+        self.files.get_or_init(|| {
+            FilesTree::new(self.scan.as_ref().map_or(&[], |s| s.tree.as_slice()), &self.open)
+        })
+    }
+
+    pub fn files_mut(&mut self) -> &mut FilesTree {
+        self.files();
+        self.files.get_mut().expect("made just now")
+    }
+
+    /// Folders open in the Files tree stay open.
+    fn set_scan(&mut self, scan: Arc<Scan>) {
+        if let Some(mut files) = self.files.take() {
+            self.open = files.open_folders();
+        }
+        self.scan = Some(scan);
+    }
+
     /// The index of the pane with the keyboard.
     fn focused(&self) -> usize {
         self.focus.min(self.panes.len() - 1)
@@ -316,7 +342,7 @@ pub struct QuickOpen {
     pub notion_only: bool,
     /// Notion's titles as they were when the query last changed, so no result moves by itself.
     pub titles: Arc<notion::library::Library>,
-    /// What was known of the recents then, for the same reason.
+    /// What the results go by, so that a key finds the list that was drawn.
     pub recents: Arc<recents::Known>,
     /// The query changed, and Notion hasn't been asked for it yet.
     asking: bool,
@@ -333,7 +359,7 @@ impl QuickOpen {
         notion::list();
         let titles = notion::titles();
         if !notion_only {
-            recents::look(&prefs::get().recents);
+            recents::look(&prefs::get().recents, recents::ALL);
         }
         let recents = recents::known();
         QuickOpen { query, selected: 0, notion_only, titles, recents, asking: false, ask_at: None }
@@ -396,9 +422,35 @@ struct Reload {
     doubted: bool,
 }
 
+/// What changed in a folder. Once it settles a thread looks at it, and scans the folder again if
+/// need be; what changes meanwhile is looked at after.
+pub(crate) struct Rescan {
+    pub folder: PathBuf,
+    changed: HashSet<PathBuf>,
+    /// Some changes were missed, or may be, so it's scanned whatever these are.
+    missed: bool,
+    due: f64,
+    since: f64,
+    pub running: Option<Receiver<Option<Scan>>>,
+    /// The changes the one running looks at, and whether some were missed.
+    asked: Arc<(HashSet<PathBuf>, bool)>,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Asks for more stack than there is, so that a scan's thread can't start.
+    pub static NO_THREAD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 const RELOAD_WAIT: f64 = 0.1;
 const RELOAD_WAIT_MAX: f64 = 1.0;
 const RELOAD_DOUBT: f64 = 0.3;
+
+/// When to look at what changed at `now`, and first at `since`: once it's been quiet a moment, or
+/// has gone on too long.
+fn settled(now: f64, since: f64) -> f64 {
+    (now + RELOAD_WAIT).min((since + RELOAD_WAIT_MAX).max(now))
+}
 
 pub struct App {
     /// This window's key in `windows`.
@@ -457,14 +509,19 @@ pub struct App {
     pub clock: f64,
     pub focused: bool,
     pub window_width: std::cell::Cell<f32>,
+    /// The display's pixels per point.
+    scale: f32,
     next_id: u64,
     reloads: Vec<Reload>,
+    pub(crate) rescans: Vec<Rescan>,
     watch_dirty: bool,
     assets_dirty: bool,
     /// The theme assets were last requested for.
     assets_palette: Option<u32>,
     theme_revision: u64,
     assets_font: f32,
+    /// The most pixels pictures were last requested for.
+    assets_fit: f32,
     started: bool,
     frame_saved: bool,
     actions_done: usize,
@@ -472,6 +529,8 @@ pub struct App {
     /// The recents shown in the page or the sidebar when the disk was last asked about them, and
     /// whether this window was in front.
     looked: Option<(bool, Vec<PathBuf>)>,
+    /// How many of them those show.
+    looked_for: usize,
     recents_revision: u64,
     saved_session: Vec<PathBuf>,
     /// The last session's documents that threads are still to read, and whether one has been
@@ -539,18 +598,22 @@ impl App {
             clock: 0.0,
             focused: false,
             window_width: std::cell::Cell::new(f32::INFINITY),
+            scale: 1.0,
             next_id: 1,
             reloads: Vec::new(),
+            rescans: Vec::new(),
             watch_dirty: true,
             assets_dirty: true,
             assets_palette: None,
             theme_revision: 0,
             assets_font: 0.0,
+            assets_fit: f32::INFINITY,
             started: false,
             frame_saved: false,
             actions_done: 0,
             menu_recents: Vec::new(),
             looked: None,
+            looked_for: 0,
             recents_revision: 0,
             saved_session: Vec::new(),
             reading: HashMap::new(),
@@ -837,14 +900,13 @@ impl App {
             self.refresh_find();
             changed = true;
         }
-        changed |= self.sync_recents();
+        changed |= self.sync_recents(tx);
         if self.prefs.font_size() != self.assets_font {
             self.assets_font = self.prefs.font_size();
             self.assets_dirty = true;
         }
-        if self.media.poll() {
-            changed = true;
-        }
+        let landed = self.media.poll();
+        changed |= landed;
         // A theme change (the setting, the system's, or `omarchy theme set`) redraws the window
         // and the diagrams and formulas in it.
         if crate::omarchy::revision() != self.theme_revision {
@@ -863,13 +925,18 @@ impl App {
             self.assets_palette = Some(palette);
             self.assets_dirty = true;
         }
-        if self.assets_dirty {
+        self.scale = tx.scale();
+        self.assets_dirty |= std::mem::take(&mut self.media.short);
+        if self.assets_dirty || self.assets_fit != self.picture_fit() {
             self.assets_dirty = false;
             self.request_assets();
         }
-        let changes = self.watcher.changes();
-        if !changes.is_empty() && self.handle_changes(&changes, tx) {
-            changed = true;
+        let mut changes = self.watcher.changes();
+        if std::mem::take(&mut self.watcher.missed) {
+            changes.extend(self.look_again(tx));
+        }
+        if !changes.is_empty() {
+            self.handle_changes(&changes, tx);
         }
         if self.sync_notion(tx) {
             changed = true;
@@ -877,9 +944,18 @@ impl App {
         if !self.reloads.is_empty() && self.reload_changed(tx) {
             changed = true;
         }
-        if self.watch_dirty {
-            self.watch_dirty = false;
+        if !self.rescans.is_empty() && self.rescan_changed(tx) {
+            changed = true;
+        }
+        let moved = std::mem::take(&mut self.watch_dirty);
+        if moved {
             self.update_watches();
+        }
+        if moved || landed {
+            self.let_pictures_go(moved);
+        }
+        if std::mem::take(&mut self.watcher.edited) {
+            self.folder_search.rescan();
         }
         changed |= self.copy.poll(now);
         if self.poll_toast(tx) {
@@ -917,20 +993,26 @@ impl App {
 
     /// Asks what the recents are now as they come into view or change, and as the window comes
     /// forward: files are deleted in other apps.
-    fn sync_recents(&mut self) -> bool {
+    fn sync_recents(&mut self, tx: &mut Tx) -> bool {
         let listed = self.sidebar_shown() && self.prefs.sidebar_mode == SidebarMode::Recents;
         let shown = listed || self.tab().panes.iter().any(|p| p.doc.is_none());
         let looked = self.looked.as_ref().map(|(front, paths)| (*front, &paths[..]));
         let now =
             (shown && self.panel.is_none()).then_some((self.focused, &self.prefs.recents[..]));
-        if looked != now {
+        let enough = if listed { recents::ALL } else { crate::welcome::CARDS };
+        if looked != now || self.looked_for != enough {
             self.looked = now.map(|(front, paths)| (front, paths.to_vec()));
+            self.looked_for = enough;
             if let Some((_, paths)) = &self.looked {
-                recents::look(paths);
+                recents::look(paths, enough);
             }
         }
         let revision = recents::revision();
-        std::mem::replace(&mut self.recents_revision, revision) != revision
+        let news = std::mem::replace(&mut self.recents_revision, revision) != revision;
+        if news {
+            crate::quick_open::answered(self, tx);
+        }
+        news
     }
 
     /// Keeps the Notion pages in front current, and shows what was read of them.
@@ -1053,7 +1135,13 @@ impl App {
             }
             paths
         };
-        if self.folder_search.poll(tab.folder.as_deref(), paths, self.waker.clone()) {
+        // The theme picker takes the sidebar's place.
+        if !self.sidebar_shown()
+            || self.themes.is_some()
+            || self.prefs.sidebar_mode != SidebarMode::Search
+        {
+            self.folder_search.poll_hidden(tab.folder.as_deref());
+        } else if self.folder_search.poll(tab.folder.as_deref(), paths, self.waker.clone()) {
             changed = true;
         }
         if self.sync_web_views() {
@@ -1098,9 +1186,18 @@ impl App {
     pub fn sync_files(&mut self) -> bool {
         let front = self.front();
         let tab = &mut self.tabs[front];
+        tab.files();
         let doc = tab.panes[tab.focused()].path();
-        let Some(folder) = &tab.folder else { return false };
-        tab.files.sync(folder, &self.files_filter.text, doc)
+        let (Some(folder), Some(files)) = (&tab.folder, tab.files.get_mut()) else {
+            return false;
+        };
+        files.sync(folder, &self.files_filter.text, doc)
+    }
+
+    /// The most pixels a picture in a document is drawn across: its column's, were the window all
+    /// document.
+    fn picture_fit(&self) -> f32 {
+        self.prefs.column_width(self.window_width.get()) * self.scale
     }
 
     fn request_assets(&mut self) {
@@ -1116,8 +1213,19 @@ impl App {
                 }
             }
         }
+        let first = self.assets_fit.is_infinite();
+        self.assets_fit = self.picture_fit();
+        self.media.fit = self.assets_fit;
+        if first && cfg!(target_os = "linux") {
+            // Wayland tells a window its scale only once it has drawn, too late for the pictures
+            // it opens with, which would all be loaded twice.
+            let densest = rune::displays().iter().fold(self.scale, |s, d| s.max(d.scale as f32));
+            self.media.fit *= densest / self.scale;
+        }
         for w in &wanted {
             match w {
+                // The first frame hasn't said how wide the window is.
+                Wanted::Image(_) if self.assets_fit.is_infinite() => {}
                 // Still on its way from Notion.
                 Wanted::Image(doc::ImageSrc::File(path)) if notion::awaits(path) => {}
                 Wanted::Image(src) => self.media.request_image(src),
@@ -1129,6 +1237,17 @@ impl App {
         let keys =
             palettes.into_iter().flatten().flat_map(|id| wanted.iter().map(move |w| w.key(id)));
         self.media.retain(&keys.collect());
+    }
+
+    fn let_pictures_go(&mut self, changed: bool) {
+        let st = self.read_style();
+        let docs = self.tabs.iter().flat_map(|t| &t.panes).filter_map(|p| p.doc.as_ref());
+        self.media.let_go(changed, || {
+            let mut shown = Vec::new();
+            docs.flat_map(|d| &d.doc.blocks)
+                .for_each(|b| reader::blocks::wanted(b, &st, &mut shown));
+            shown.iter().map(|w| w.key(0)).collect()
+        });
     }
 
     fn update_watches(&mut self) {
@@ -1148,23 +1267,37 @@ impl App {
                 folders.extend(tab.folder.clone());
             } else if let Some(scan) = &tab.scan {
                 dirs.extend(scan.dirs.iter().cloned());
+                self.watcher.known.extend(scan.known());
             }
         }
         self.watcher.set(files, folders, dirs);
     }
 
-    pub(crate) fn handle_changes(&mut self, changes: &[PathBuf], tx: &mut Tx) -> bool {
-        let mut changed = false;
-        let reload = self.prefs.reload_on_change;
+    /// After changes the watcher missed: reads the folders again, and gives every open document as
+    /// changed. One that's as it was isn't loaded again.
+    fn look_again(&mut self, tx: &mut Tx) -> Vec<PathBuf> {
+        let folders: HashSet<PathBuf> = self.tabs.iter().filter_map(|t| t.folder.clone()).collect();
+        for folder in folders {
+            self.rescan(folder, tx).missed = true;
+        }
+        let panes = self.tabs.iter().flat_map(|t| &t.panes);
+        panes.filter_map(|p| p.path().map(Path::to_path_buf)).collect()
+    }
+
+    pub(crate) fn handle_changes(&mut self, changes: &[PathBuf], tx: &mut Tx) {
+        let now = self.clock;
         // FSEvents reports resolved paths (/private/tmp, not /tmp), so compare those.
         let real = files::real;
         let changes: Vec<PathBuf> = changes.iter().map(|c| real(c)).collect();
-        let mut rescans = Vec::new();
-        let front = self.front();
-        for (ti, tab) in self.tabs.iter().enumerate() {
+        let mut seen = HashSet::new();
+        let mut found = Vec::new();
+        for tab in &self.tabs {
             let (Some(folder), Some(scan)) = (tab.folder.as_deref(), tab.scan.as_ref()) else {
                 continue;
             };
+            if !seen.insert(folder) {
+                continue;
+            }
             let real_folder = real(folder);
             // The scan lists paths under the folder as it was opened.
             let paths: Vec<PathBuf> = changes
@@ -1172,19 +1305,26 @@ impl App {
                 .filter_map(|c| c.strip_prefix(&real_folder).ok())
                 .map(|rel| folder.join(rel))
                 .collect();
-            if paths.iter().any(|p| scan.changed_by(folder, p)) {
-                rescans.push(ti);
-            } else if ti == front && paths.iter().any(|p| scan.lists_document(p)) {
-                // An edit leaves the listing as it was, but not what search finds.
-                self.folder_search.rescan();
+            if !paths.is_empty() {
+                let lost = paths.iter().any(|p| scan.lost_folder(p));
+                found.push((folder.to_path_buf(), paths, lost));
             }
         }
-        for ti in rescans {
-            self.rescan_tab(ti);
-            changed = true;
+        for (folder, paths, lost) in found {
+            // An edit leaves the listing as it was, but not what search finds.
+            let tab = self.tab();
+            if tab.folder.as_ref() == Some(&folder)
+                && let Some(scan) = &tab.scan
+                && paths.iter().any(|p| scan.lists_document(p))
+            {
+                self.folder_search.rescan();
+            }
+            let r = self.rescan(folder, tx);
+            r.changed.extend(paths);
+            r.missed |= lost;
         }
-        if !reload {
-            return changed;
+        if !self.prefs.reload_on_change {
+            return;
         }
         self.files_changed = true;
         let open: HashSet<PathBuf> = self
@@ -1198,19 +1338,104 @@ impl App {
             .map(Path::to_path_buf)
             .collect();
         for path in open {
-            let now = self.clock;
             let i = self.reloads.iter().position(|r| r.path == path).unwrap_or_else(|| {
                 self.reloads.push(Reload { path, due: now, since: now, doubted: false });
                 self.reloads.len() - 1
             });
             let r = &mut self.reloads[i];
-            r.due = (now + RELOAD_WAIT).min((r.since + RELOAD_WAIT_MAX).max(now));
+            r.due = settled(now, r.since);
             r.doubted = false;
             tx.wake_at(r.due);
         }
-        if changed {
-            self.refresh_find();
-            tx.set_title(self.window_title());
+    }
+
+    /// Has `folder` looked at once it settles, or after the look it's having.
+    fn rescan(&mut self, folder: PathBuf, tx: &mut Tx) -> &mut Rescan {
+        let now = self.clock;
+        let i = self.rescans.iter().position(|r| r.folder == folder).unwrap_or_else(|| {
+            self.rescans.push(Rescan {
+                folder,
+                changed: HashSet::new(),
+                missed: false,
+                due: now,
+                since: now,
+                running: None,
+                asked: Default::default(),
+            });
+            self.rescans.len() - 1
+        });
+        let r = &mut self.rescans[i];
+        if r.running.is_none() {
+            r.due = settled(now, r.since);
+            tx.wake_at(r.due);
+        }
+        r
+    }
+
+    fn rescan_changed(&mut self, tx: &mut Tx) -> bool {
+        let now = self.clock;
+        let mut changed = false;
+        for mut r in std::mem::take(&mut self.rescans) {
+            let Some(ti) = self.tabs.iter().position(|t| t.folder.as_ref() == Some(&r.folder))
+            else {
+                continue;
+            };
+            if let Some(found) = &r.running {
+                let before = self.tabs[ti].scan.as_deref();
+                let found = match found.try_recv() {
+                    Err(TryRecvError::Empty) => {
+                        self.rescans.push(r);
+                        continue;
+                    }
+                    Ok(found) => found,
+                    // It had no thread, or came to grief on it: done here.
+                    Err(TryRecvError::Disconnected) => {
+                        before.and_then(|scan| files::scan_changed(&r.folder, scan, &r.asked))
+                    }
+                };
+                if let Some(scan) = found {
+                    // One new to this scan may have been swapped for another since it was read.
+                    // Only a new one, or a folder that keeps changing would never be done.
+                    let new = |p: &PathBuf| {
+                        scan.lists_folder(p) && !before.is_some_and(|b| b.lists_folder(p))
+                    };
+                    r.missed |= r.changed.iter().any(new);
+                    self.take_scan(ti, scan);
+                    changed = true;
+                }
+                r.running = None;
+                if r.changed.is_empty() && !r.missed {
+                    continue;
+                }
+                // Counted from here, so a slow disk rests between two scans.
+                r.since = now;
+                r.due = settled(now, now);
+            }
+            if now < r.due {
+                tx.wake_at(r.due);
+            } else if let Some(scan) = self.tabs[ti].scan.clone() {
+                let (send, found) = channel();
+                let (folder, waker) = (r.folder.clone(), self.waker.clone());
+                r.asked = Arc::new((std::mem::take(&mut r.changed), r.missed));
+                let asked = r.asked.clone();
+                let look = move || {
+                    let _ = catch_unwind(AssertUnwindSafe(|| {
+                        let _ = send.send(files::scan_changed(&folder, &scan, &asked));
+                    }));
+                    drop(send);
+                    if let Some(waker) = waker {
+                        waker();
+                    }
+                };
+                let thread = std::thread::Builder::new().name("scan".into());
+                #[cfg(test)]
+                let thread = if NO_THREAD.get() { thread.stack_size(1 << 60) } else { thread };
+                if thread.spawn(look).is_err() {
+                    tx.wake_at(now);
+                }
+                (r.missed, r.running) = (false, Some(found));
+            }
+            self.rescans.push(r);
         }
         changed
     }
@@ -1284,24 +1509,39 @@ impl App {
             if self.zoomed.is_some_and(|z| !crate::zoom::shows(self, z)) {
                 self.zoomed = None;
             }
+            self.let_pictures_go(true);
             self.refresh_find();
             tx.set_title(self.window_title());
         }
         changed
     }
 
-    /// Scans tab `ti`'s folder again, keeping the Files tree's open folders, and searches it
-    /// again.
+    /// Scans tab `ti`'s folder again, for every tab on it, keeping the Files trees' open folders.
     fn rescan_tab(&mut self, ti: usize) {
-        let tab = &mut self.tabs[ti];
-        if let Some(folder) = &tab.folder {
-            let scan = files::scan_folder(folder);
-            tab.files.rescan(&scan.tree);
-            tab.scan = Some(scan);
+        if let Some(folder) = &self.tabs[ti].folder {
+            self.take_scan(ti, files::scan_folder(folder));
         }
-        self.folder_search.rescan();
+    }
+
+    /// Shows a new `scan` of tab `ti`'s folder in every tab on it.
+    fn take_scan(&mut self, ti: usize, scan: Scan) {
+        if let Some(folder) = self.tabs[ti].folder.clone() {
+            self.share_scan(&folder, scan);
+        }
         // New folders in it need watching.
         self.watch_dirty = true;
+    }
+
+    /// Shows a new `scan` of `folder` in every tab on it, and searches it again.
+    fn share_scan(&mut self, folder: &Path, scan: Scan) {
+        // What was waiting is in it, and what a thread finds is older.
+        self.rescans.retain(|r| r.folder != folder);
+        let scan = Arc::new(scan);
+        for tab in self.tabs.iter_mut().filter(|t| t.folder.as_deref() == Some(folder)) {
+            tab.set_scan(scan.clone());
+        }
+        self.sync_files();
+        self.folder_search.rescan();
     }
 
     // MARK: Opening
@@ -1314,14 +1554,14 @@ impl App {
             Some(t) => (t.folder.clone(), t.scan.clone()),
             None => (None, None),
         };
-        let files = scan.as_ref().map(|s| FilesTree::new(&s.tree)).unwrap_or_default();
         self.tabs.push(Tab {
             id,
             panes: vec![Pane::new(pane)],
             focus: 0,
             folder,
             scan,
-            files,
+            files: OnceCell::new(),
+            open: Vec::new(),
             split: 0.5,
         });
         self.active = self.tabs.len() - 1;
@@ -1403,8 +1643,8 @@ impl App {
         let first = first_document(&scan.tree, &folder);
         let tab = self.tab_mut();
         tab.folder = Some(folder.clone());
-        tab.files = FilesTree::new(&scan.tree);
-        tab.scan = Some(scan);
+        (tab.files, tab.open) = Default::default();
+        self.share_scan(&folder, scan);
         self.prefs = prefs::update(|p| {
             p.note_recent(&folder);
             p.sidebar_open = true;
@@ -1778,6 +2018,7 @@ impl App {
             crate::webview::reload(&self.key, id);
         }
         self.assets_dirty = true;
+        self.let_pictures_go(true);
         self.refresh_find();
     }
 

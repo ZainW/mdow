@@ -146,6 +146,7 @@ pub enum Msg {
     Close
     Toggle(bool)
     Select(bool, u64)
+    Bar(kit.BarAct)
 }
 
 pub fn on(mut g: mdow.Shared, mut s: mdow.App, move m: Msg, mut tx: mdow.Tx) needs { std.sys.Fs } {
@@ -168,6 +169,7 @@ pub fn on(mut g: mdow.Shared, mut s: mdow.App, move m: Msg, mut tx: mdow.Tx) nee
     defer { if !close { s.themes = .Some(move t) } }
     match move m {
         .Toggle(_) | .Select(_, _) => return
+        .Bar(act) => { mdow.pages.bar_act(mut s.bars.themes, move act, "themes-list", g, mut tx); return }
         .Edit(act) => {
             let edited = t.query.apply(move act)
             if !edited.copy.is_empty() { tx.copy_text(move edited.copy) }
@@ -188,7 +190,7 @@ pub fn on(mut g: mdow.Shared, mut s: mdow.App, move m: Msg, mut tx: mdow.Tx) nee
         }
         .Pick(c) => t.highlighted = move c
         .Keep => {}
-        .Close => { close = true; tx.blur(); return }
+        .Close => { close = true; s.bars.themes = kit.Bar {}; tx.blur(); return }
     }
     // A passing pointer doesn't change what Return keeps.
     if !t.choices().contains(t.highlighted) { return }
@@ -281,7 +283,9 @@ pub fn view(g: mdow.Shared, s: mdow.App, t: ThemePicker, p: look.Palette, height
                         v.on_key(.Escape, ui.Mods {}, .Themes(.Close))
                     }
                 }
-                v.scroll("themes-list", ui.Box { h: .Fill }) { mut v =>
+                let bar_look = mdow.pages.bar_look(g, p)
+                kit.scrolled(mut v, "themes-list", ui.Box { h: .Fill }, s.bars.themes, bar_look,
+                    { move a => mdow.Msg.Themes(mdow.themes.Msg.Bar(move a)) }) { mut v =>
                     v.col("list", ui.Box { pad: ui.Insets.all(6.0) }) { mut v =>
                         kit.say(mut v, "Themes", 0, "")
                         v.part(.Listbox)

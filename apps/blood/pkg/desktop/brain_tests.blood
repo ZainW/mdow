@@ -281,10 +281,10 @@ test "the theme and motion are read at the start and followed" {
     b.reply("GetNameOwner", dbus.BUS, [dbus.text(PORTAL_AT)])?
     let group = dbus.Value.Dict { pair: "sa{sv}", entries: [
         dbus.Entry { key: dbus.text(APPEARANCE), value: dbus.options([dbus.entry("color-scheme", .U32(1)), dbus.entry("contrast", .U32(1))]) },
-        dbus.Entry { key: dbus.text(GNOME), value: dbus.options([dbus.entry("enable-animations", .Bool(true))]) }
+        dbus.Entry { key: dbus.text(GNOME), value: dbus.options([dbus.entry("enable-animations", .Bool(true)), dbus.entry("overlay-scrolling", .Bool(false))]) }
     ] }
     b.reply("ReadAll", PORTAL_AT, [move group])?
-    assert b.said() == [Event.Dark(true), .Reduced(false)].to_vec()
+    assert b.said() == [Event.Dark(true), .Reduced(false), .ScrollBars(true)].to_vec()
     let from = portal(PORTAL_SETTINGS)
     b.signal(PORTAL_AT, from, "SettingChanged", [dbus.text(APPEARANCE), dbus.text("color-scheme"), dbus.variant(.U32(2))])?
     b.signal(PORTAL_AT, from, "SettingChanged", [dbus.text(APPEARANCE), dbus.text("color-scheme"), dbus.variant(.U32(0))])?
@@ -292,6 +292,8 @@ test "the theme and motion are read at the start and followed" {
     b.signal(PORTAL_AT, from, "SettingChanged", [dbus.text(APPEARANCE), dbus.text("reduced-motion"), dbus.variant(.U32(1))])?
     b.signal(PORTAL_AT, from, "SettingChanged", [dbus.text(APPEARANCE), dbus.text("color-scheme"), dbus.variant(dbus.text("dark"))])?
     assert b.said() == [Event.Dark(false), .Reduced(true)].to_vec()
+    b.signal(PORTAL_AT, from, "SettingChanged", [dbus.text(GNOME), dbus.text("overlay-scrolling"), dbus.variant(.Bool(true))])?
+    assert b.said() == [Event.ScrollBars(false)].to_vec()
 }
 
 test "a second launch tells the first to come forward, with its token, and says so" {

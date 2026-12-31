@@ -1,4 +1,4 @@
-Copied from Blood v0.0.26 (`5e39bf1df33b6f948a10ad29dc8060682bf0233d`), `pkg/md` (see LICENSE). Mdow uses
+Copied from Blood v0.0.28 (`c3b7430d145ebedb7248e0b92a86780d14c8c211`), `pkg/md` (see LICENSE). Mdow uses
 the event stream.
 
 - The terminal renderer is gone (`render_ansi.blood`, `Renderer.ansi`, `to_ansi`, `RenderMode.Ansi`),
@@ -33,3 +33,10 @@ the event stream.
   decoded-email matching.
   Known difference: after an unmatched `[` with an unmatched `~~` or `**` behind it (`[a ~~me@x.org`),
   the address is a link here and plain text in comrak.
+
+## 0.0.28 merge
+
+Upstream 0.0.28's parser changes (BTreeMap reference bookkeeping, scan `PendingGap`, stream
+handling and its new tests) are taken. The ANSI renderer stays deleted (`render_ansi.blood`,
+`render_ansi_tests.blood` and the ANSI test assertions); all local patches above are kept.
+`to_html`/`github` keep upstream 0.0.26's decoded-email matching (unchanged by 0.0.28).

@@ -36,6 +36,16 @@ priv layer FakeSettings(scheme: str): GSettings {
     fn interface(key: str) -> str { if key == "color-scheme" { scheme.clone() } else { "" } }
 }
 
+priv layer FakeOverlay(overlay: str): GSettings {
+    fn interface(key: str) -> str { if key == "overlay-scrolling" { overlay.clone() } else { "" } }
+}
+
+test "gnome_overlay_scrolling_maps_to_always_shown_bars" {
+    provide { FakeOverlay("false") } { assert read_overlay_scrolling_fallback() == .Some(true) }
+    provide { FakeOverlay("true") } { assert read_overlay_scrolling_fallback() == .Some(false) }
+    provide { FakeOverlay("") } { assert read_overlay_scrolling_fallback().is_none() }
+}
+
 test "fallback_precedence_skips_gsettings_on_kde_and_stays_none_when_all_sources_missing" {
     provide { std.sys.MemFs } {
         let env = std.sys.EnvMap.from([("XDG_CONFIG_HOME", "/cfg")])?

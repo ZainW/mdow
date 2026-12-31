@@ -1,8 +1,7 @@
-import type { ReleaseInfo } from '~/lib/latest-release'
 import { Download } from './download'
 import { Pile } from './pile'
 
-export function Hero({ release }: { release: ReleaseInfo }) {
+export function Hero() {
   return (
     <section className="hero">
       <h1>
@@ -18,7 +17,7 @@ export function Hero({ release }: { release: ReleaseInfo }) {
           it’s all for you. Mdow is a fast native reader that makes it look like something worth
           reading.
         </p>
-        <Download release={release} />
+        <Download />
         <p className="fine-print">Free. Mac, Windows and Linux.</p>
       </div>
       <Pile />

@@ -416,6 +416,21 @@ pub fn Decl.drifting(d: ui.engine.Decl) -> bool {
     any
 }
 
+/// Whether a stroke that moves with time looks other at `now_ns` than at `shown_ns`: one that steps
+/// stays as it is until its next step.
+@budget(max_heap_allocs: 0)
+pub fn Decl.drifted(d: ui.engine.Decl, shown_ns: u64, now_ns: u64) -> bool {
+    let stepped = now_ns / ui.canvas.STEP_NS != shown_ns / ui.canvas.STEP_NS
+    for rec in d.canvases {
+        if !rec.drifts { continue }
+        if stepped { return true }
+        for i in rec.from.to_u64()..rec.to.to_u64() {
+            if !d.drift[i].steps() && !(d.drift[i] is ui.canvas.Drift.Still) { return true }
+        }
+    }
+    false
+}
+
 @budget(max_heap_allocs: 0)
 pub fn Decl.clear(mut d: ui.engine.Decl) {
     d.window_key = false

@@ -838,10 +838,7 @@ priv fn index_definitions(
 
 @overflow(wrap)
 priv fn span_hash(data: [u8], s: Span) -> u64 {
-    let h: u64 = 14695981039346656037u64
-    for i in s.start..s.end {
-        h = (h ^ data[i].to_u64()) * 1099511628211u64
-    }
+    let h: u64 = std.hash.fnv1a(data[s.start..s.end])
     h ^= h >> 30u64
     h *= 0xbf58476d1ce4e5b9u64
     h ^ (h >> 27u64)
@@ -900,6 +897,11 @@ priv fn find_span_index<T>(data: [u8], items: [T], tbl: [u64], id: Span, key_of:
         if spans_eq(data, key_of(items[i]), id) { return .Some(i) }
     }
     .None
+}
+
+priv fn clear_span_indexes(mut ctx: Context) {
+    ctx.grad_index.clear()
+    ctx.id_index.clear()
 }
 
 priv fn find_grad_index(data: [u8], grads: [LinearGradient], tbl: [u64], id: Span) -> Option<u64> {
@@ -1648,7 +1650,17 @@ priv fn render_subtree(
                 if st.switching == 1 { ctx.state_stack[above].switching = 2 }
                 else if st.switching == 2 { st.in_defs = true }
                 st.switching = if kind is .Switch { 1 } else { 0 }
-                if !st.in_defs { apply_element(data, ev_idx, attrs, mut st, mut ctx, tag) }
+                if !st.in_defs {
+                    apply_element(data, ev_idx, attrs, mut st, mut ctx, tag)
+                } else if attrs.len() > 0 {
+                    if !charge_path_commands(mut ctx.path_commands, attrs.len()) { break }
+                    let attr_bytes: u64 = 0
+                    for a in attrs {
+                        attr_bytes = attr_bytes.saturating_add(a.name.len()).saturating_add(a.val.len())
+                    }
+                    let attr_cost = attr_bytes_cost(attr_bytes)
+                    if attr_cost > 0 && !charge_path_commands(mut ctx.path_commands, attr_cost) { break }
+                }
                 if ctx.path_commands > MAX_TOTAL_PATH_COMMANDS { break }
                 let elem_op = st.group_opacity
                 if elem_op <= 1e-6 { st.display_none = true }
@@ -1765,8 +1777,10 @@ priv fn probe_root(data: [u8], req_w: u64, req_h: u64, own: Own) -> Viewport fai
                 attrs.clear()
                 collect_token_attrs(token, buf, mut attrs)?
                 let norm = {
+                    let saved: Vec<(u64, Span)> = []
+                    let scratch = std.bytes.Bytes.new()
                     let s = attrs.slice_mut(0, attrs.len())
-                    decode_root_attrs(buf, mut s)
+                    decode_event_attrs(buf, mut s, .RootViewport, mut saved, mut scratch)
                 }
                 let doc: [u8] = if norm.is_empty() { buf } else { norm.view_of() }
                 return parse_viewport(doc, attrs.view_of(), req_w, req_h, own)?
@@ -1926,9 +1940,8 @@ priv fn render_events(data: [u8], events: [XmlEvent], event_attrs: [XmlAttr], vp
         index_definitions(data, events, event_attrs, vp.ref_w, vp.ref_h, mode, mut ctx)
     } else {
         ctx.gradients.clear()
-        ctx.grad_index.clear()
         ctx.ids.clear()
-        ctx.id_index.clear()
+        clear_span_indexes(mut ctx)
     }
     for idx in 0..events.len() {
         if events[idx] is .Open { name, self_close, attr_start, attr_len: attr_count } {
