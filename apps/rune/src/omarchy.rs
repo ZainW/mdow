@@ -110,10 +110,12 @@ fn follow(
     }
 }
 
-/// Whether a theme was moved into place, which Omarchy does once its files are all written. One
-/// written where it is may be half there.
+/// Whether `next-theme` became `theme`, as Omarchy does once its files are all written. One written
+/// where it is may be half there. A rename with one path may be the old theme moved away.
 fn moved_in(event: &WatchEvent) -> bool {
-    event.kind.is_rename() && event.paths.last().is_some_and(|path| path.ends_with("theme"))
+    event.kind.is_rename()
+        && matches!(&event.paths[..], [from, to]
+            if from.ends_with("next-theme") && to.ends_with("theme"))
 }
 
 /// Hyprland's `decoration:rounding`, which Omarchy's own surfaces mirror.
@@ -371,10 +373,15 @@ mod tests {
                 });
             });
             // It's watching once a change is answered.
-            while desktop.steps.recv_timeout(Duration::from_secs(1)).is_err() {
+            for _ in 0..20 {
                 std::fs::write(desktop.dir.join("theme.name"), "").unwrap();
+                match desktop.steps.recv_timeout(Duration::from_secs(1)) {
+                    Ok(_) => return desktop,
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(mpsc::RecvTimeoutError::Disconnected) => panic!("nothing is watched"),
+                }
             }
-            desktop
+            panic!("no change is answered");
         }
 
         fn write(&self, folder: &str, background: &str) {
@@ -434,12 +441,12 @@ mod tests {
         assert_eq!(desktop.done(), corners_last);
     }
 
-    #[test]
+    /// The old theme goes with `clear`, and the next is written in its place, half at first.
     #[cfg(target_os = "linux")]
-    fn a_theme_written_in_place_shows_once_its_whole() {
+    fn written_in_place(clear: impl Fn(&Path)) {
         let desktop = Desktop::new("theme-half");
         let theme = desktop.dir.join("theme");
-        std::fs::remove_dir_all(&theme).unwrap();
+        clear(&theme);
         std::fs::create_dir(&theme).unwrap();
         std::fs::write(theme.join("colors.toml"), "background = \"#fff").unwrap();
         std::fs::write(desktop.dir.join("theme.name"), "half").unwrap();
@@ -448,6 +455,19 @@ mod tests {
         desktop.write("theme", "#404040");
         std::fs::write(desktop.dir.join("theme.name"), "whole").unwrap();
         assert_eq!(desktop.done(), [Step::AskedHyprland, shown("#404040", 4.0)]);
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_theme_written_in_place_shows_once_its_whole() {
+        written_in_place(|theme| std::fs::remove_dir_all(theme).unwrap());
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_theme_written_where_one_was_moved_away_shows_once_its_whole() {
+        let away = crate::tests::TempDir::new("theme-away");
+        written_in_place(|theme| std::fs::rename(theme, away.join("theme")).unwrap());
     }
 
     #[test]
