@@ -3549,7 +3549,11 @@ pub fn View.spring_from<Msg>(mut v: ui.View<Msg>, name: str, from: f32, target: 
 
 /// Whether the window was asked for less motion (`Scene.prefer`), so what moves for its own sake should stand still.
 @budget(max_heap_allocs: 0)
-pub fn View.still<Msg>(v: ui.View<Msg>) -> bool { !(v.springs.pref is .Full) }
+pub fn View.still<Msg>(mut v: ui.View<Msg>) -> bool {
+    v.springs.asked = true
+    v.memo.recording = .None // A memo that asked isn't kept.
+    !(v.springs.pref is .Full)
+}
 
 /// Interpolate the fixed width and/or height of the target node (open container, just-closed
 /// container, or leaf) before placement. Fill and Hug remain constraints. Use the style's

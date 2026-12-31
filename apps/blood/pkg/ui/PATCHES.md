@@ -377,7 +377,8 @@ Blood:
 - `Drift.Breathe.behind_ns` and `Drift.Radar` (`canvas.blood`): strokes that breathe one after another,
   and the dots of rune-kit's spinner. Both step 30 times a second, and a window in which nothing else moves
   is painted only as they step (`Decl.drifted` in `slab/slab.blood`, `moving` in `step.blood`).
-- `View.still` (`view.blood`): whether the window was asked for less motion.
+- `View.still` (`view.blood`): whether the window was asked for less motion. `Scene.prefer` (`step.blood`) has a
+  window that asked drawn again when the answer changes.
 - `View.spring_from(name, from, …)` (`view.blood`, `motion/book.blood`): a number for something that comes into an
   open window, which starts at `from`. A tab grows with it.
 
