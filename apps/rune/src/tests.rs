@@ -566,12 +566,13 @@ fn everything_is_looked_at_again_when_the_watcher_missed_changes() {
     // Not the time it was first written, however quick this was.
     readme.set_modified(std::time::SystemTime::UNIX_EPOCH).unwrap();
     std::fs::write(dir.join("late.md"), "").unwrap();
-    let scans = crate::files::SCANS.get();
+    let scans = crate::files::scans_in(&dir);
     rt.state.watcher.missed = true;
     for _ in 0..60 {
         rt.frame(1.0 / 60.0);
     }
-    assert_eq!(crate::files::SCANS.get() - scans, 1, "once for both tabs");
+    finish_scan(&mut rt);
+    assert_eq!(crate::files::scans_in(&dir) - scans, 1, "once for both tabs");
     let late = crate::files::normalize(&dir.join("late.md"));
     assert!(rt.state.tab().scan.as_ref().unwrap().lists_document(&late));
     assert!(blocks(&rt) < before);
@@ -657,7 +658,7 @@ fn a_deleted_file_leaves_the_folder() {
     assert!(rt.state.tab().scan.as_ref().unwrap().lists_document(&gone));
     std::fs::remove_file(&gone).unwrap();
     change(&mut rt, &gone);
-    rt.frame(0.12);
+    settle(&mut rt);
     assert!(!rt.state.tab().scan.as_ref().unwrap().lists_document(&gone));
 }
 
@@ -668,6 +669,22 @@ fn change(rt: &mut Runtime<App>, path: &Path) {
     });
 }
 
+/// Lets a scan that a thread is at come back.
+fn finish_scan(rt: &mut Runtime<App>) {
+    let began = std::time::Instant::now();
+    while rt.state.rescans.iter().any(|r| r.running.is_some()) {
+        assert!(began.elapsed().as_secs() < 60, "the scan never came back");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        rt.frame(0.0);
+    }
+}
+
+/// Lets what changed settle, and be scanned.
+fn settle(rt: &mut Runtime<App>) {
+    rt.frame(0.12);
+    finish_scan(rt);
+}
+
 fn add(rt: &mut Runtime<App>, path: &Path) {
     std::fs::write(path, "# New\n").unwrap();
     change(rt, path);
@@ -676,7 +693,7 @@ fn add(rt: &mut Runtime<App>, path: &Path) {
 #[test]
 fn a_change_scans_each_folder_once_however_many_tabs_show_it() {
     let dir = fixture();
-    let scans = || crate::files::SCANS.get();
+    let scans = || crate::files::scans_in(&dir);
     let mut rt = runtime(Vec::new());
     rt.update(|s, tx| {
         s.set_folder(&dir);
@@ -692,14 +709,14 @@ fn a_change_scans_each_folder_once_however_many_tabs_show_it() {
     let (top, deep) = (dir.join("new.md"), dir.join("guide/new.md"));
     let before = scans();
     add(&mut rt, &top);
-    rt.frame(0.12);
+    settle(&mut rt);
     assert_eq!(lists(&rt, &top), [true, true, false, false]);
     assert_eq!(scans() - before, 1);
 
     // In both folders, one inside the other.
     let before = scans();
     add(&mut rt, &deep);
-    rt.frame(0.12);
+    settle(&mut rt);
     assert_eq!(lists(&rt, &deep), [true; 4]);
     assert_eq!(scans() - before, 2);
 
@@ -719,8 +736,8 @@ fn a_change_scans_each_folder_once_however_many_tabs_show_it() {
         } else {
             rt.state.watcher.missed = true;
         }
-        rt.frame(0.12);
-        rt.frame(1.0);
+        settle(&mut rt);
+        settle(&mut rt);
         assert_eq!(scans() - before, 2, "each folder once: {name}");
     }
 }
@@ -728,7 +745,7 @@ fn a_change_scans_each_folder_once_however_many_tabs_show_it() {
 #[test]
 fn files_that_come_together_are_scanned_together() {
     let dir = fixture();
-    let scans = || crate::files::SCANS.get();
+    let scans = || crate::files::scans_in(&dir);
     let mut rt = runtime(Vec::new());
     rt.update(|s, _| s.set_folder(&dir));
     rt.frame(1.0 / 60.0);
@@ -741,7 +758,7 @@ fn files_that_come_together_are_scanned_together() {
     }
     assert_eq!(scans(), before, "it waits for them to stop");
     assert!(rt.next_wake().unwrap().as_secs_f64() <= 0.1, "and looks without another change");
-    rt.frame(0.12);
+    settle(&mut rt);
     assert!((0..20).all(|i| listed(&rt).lists_document(&path(i))));
     assert_eq!(scans() - before, 1);
 
@@ -750,9 +767,10 @@ fn files_that_come_together_are_scanned_together() {
     for i in 20..80 {
         add(&mut rt, &path(i));
         rt.frame(0.05);
+        finish_scan(&mut rt);
         assert!(i < 45 || listed(&rt).lists_document(&path(i - 24)));
     }
-    rt.frame(0.12);
+    settle(&mut rt);
     assert!(listed(&rt).lists_document(&path(79)));
     assert!((3..=4).contains(&(scans() - before)), "{}", scans() - before);
 }
@@ -770,7 +788,7 @@ fn a_tab_coming_forward_shows_what_changed_behind_it() {
     rt.frame(1.0 / 60.0);
 
     add(&mut rt, &dir.join("guide/new.md"));
-    rt.frame(0.12);
+    settle(&mut rt);
     assert!(rt.find(&id("guide/new.md")).is_none(), "this tab's folder is closed");
     rt.click(&first);
     let model = &rt.state.tab().files().model;
@@ -786,11 +804,152 @@ fn a_tab_coming_forward_shows_what_changed_behind_it() {
     std::fs::remove_dir_all(dir.join("guide")).unwrap();
     change(&mut rt, &dir.join("guide"));
     add(&mut rt, &dir.join("newer.md"));
-    rt.frame(0.12);
+    settle(&mut rt);
     rt.click(&first);
     let model = &rt.state.tab().files().model;
     assert!(model.is_filtering() && !model.contains(&id("guide")));
     assert!(rt.find(&id("newer.md")).is_some() && rt.find(&id("README.md")).is_none());
+}
+
+#[test]
+fn a_scan_that_has_no_thread_or_panics_on_it_is_done_here() {
+    let dir = fixture();
+    let mut rt = runtime(Vec::new());
+    let woke = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let waker = woke.clone();
+    rt.update(|s, _| {
+        s.waker = Some(std::sync::Arc::new(move || {
+            waker.store(true, std::sync::atomic::Ordering::SeqCst);
+        }));
+        s.set_folder(&dir);
+    });
+    rt.frame(1.0 / 60.0);
+    std::fs::write(dir.join(".panic"), "").unwrap();
+    for no_thread in [true, false] {
+        crate::app::NO_THREAD.set(no_thread);
+        let new = dir.join(format!("{no_thread}.md"));
+        add(&mut rt, &new);
+        rt.frame(0.12);
+        let began = std::time::Instant::now();
+        // Nothing else has the window look.
+        while !(rt.next_wake().is_some_and(|w| w.is_zero())
+            || woke.swap(false, std::sync::atomic::Ordering::SeqCst))
+        {
+            assert!(began.elapsed().as_secs() < 60, "nobody said so; no thread: {no_thread}");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        rt.frame(0.0);
+        assert!(rt.state.tab().scan.as_ref().unwrap().lists_document(&new));
+        assert!(rt.state.rescans.is_empty());
+    }
+    crate::app::NO_THREAD.set(true);
+    let before = crate::files::scans_in(&dir);
+    change(&mut rt, &dir.join("app.log"));
+    settle(&mut rt);
+    assert_eq!(crate::files::scans_in(&dir), before, "a log is looked at, not scanned for");
+}
+
+#[test]
+fn a_folder_swapped_before_a_thread_looks_shows_what_is_in_it_now() {
+    let dir = fixture();
+    let guide = dir.join("guide");
+    let open = || {
+        let mut rt = runtime(Vec::new());
+        rt.update(|s, _| s.set_folder(&dir));
+        rt.frame(1.0 / 60.0);
+        rt
+    };
+    // Only the folder is named, as when one's moved away and another in.
+    let swap = |rt: &mut Runtime<App>, folder: &Path, name: &str| {
+        if folder.exists() {
+            std::fs::remove_dir_all(folder).unwrap();
+            change(rt, folder);
+        }
+        std::fs::create_dir(folder).unwrap();
+        std::fs::write(folder.join(name), "").unwrap();
+        change(rt, folder);
+    };
+    let lists = |rt: &Runtime<App>, path: PathBuf| {
+        rt.state.tab().scan.as_ref().unwrap().lists_document(&path)
+    };
+    let mut rt = open();
+    swap(&mut rt, &guide, "other.md");
+    settle(&mut rt);
+    assert!(lists(&rt, guide.join("other.md")) && !lists(&rt, guide.join("intro.md")));
+
+    // One that only the scan under way has seen, also with a document's name.
+    for name in ["new", "new.md"] {
+        let mut rt = open();
+        let new = dir.join(name);
+        swap(&mut rt, &new, "first.md");
+        let (send, found) = hold_scan(&mut rt, &dir);
+        swap(&mut rt, &new, "second.md");
+        send.send(Some(found)).unwrap();
+        rt.frame(0.0);
+        assert!(lists(&rt, new.join("first.md")));
+        settle(&mut rt);
+        assert!(lists(&rt, new.join("second.md")) && !lists(&rt, new.join("first.md")), "{name}");
+    }
+}
+
+/// Starts the scan that's due, and holds it: what it finds, and where to send that.
+fn hold_scan(
+    rt: &mut Runtime<App>,
+    dir: &Path,
+) -> (std::sync::mpsc::Sender<Option<crate::files::Scan>>, crate::files::Scan) {
+    let before = crate::files::scans_in(dir);
+    let (send, held) = std::sync::mpsc::channel();
+    // A frame may look twice, and take what the thread found in between.
+    rt.update(|s, tx| {
+        s.poll(s.clock + 0.2, tx);
+        assert!(s.rescans[0].running.replace(held).is_some());
+    });
+    let began = std::time::Instant::now();
+    while crate::files::scans_in(dir) == before {
+        assert!(began.elapsed().as_secs() < 60, "the scan never started");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    (send, crate::files::scan_folder(&crate::files::normalize(dir)))
+}
+
+#[test]
+fn what_is_written_during_each_scan_doesnt_scan_for_ever() {
+    let dir = fixture();
+    let (new, log) = (dir.join("new"), dir.join("app.log"));
+    let mut rt = runtime(Vec::new());
+    rt.update(|s, _| s.set_folder(&dir));
+    rt.frame(1.0 / 60.0);
+    // Windows also names the folder when a file comes or goes in it.
+    let write = |rt: &mut Runtime<App>, folder: &Path| {
+        for path in [&log, &folder.join("app.log")] {
+            std::fs::write(path, "more").unwrap();
+            change(rt, path);
+        }
+        change(rt, folder);
+    };
+    add(&mut rt, &dir.join("first.md"));
+    let (send, found) = hold_scan(&mut rt, &dir);
+    write(&mut rt, &dir.join("guide"));
+    let before = crate::files::scans_in(&dir);
+    send.send(Some(found)).unwrap();
+    rt.frame(0.0);
+    settle(&mut rt);
+    assert_eq!(crate::files::scans_in(&dir), before, "nothing listed came or went");
+    assert!(rt.state.rescans.is_empty());
+
+    // A new folder may have been swapped, so it's scanned for once more, and only once.
+    std::fs::create_dir(&new).unwrap();
+    add(&mut rt, &new.join("doc.md"));
+    for _ in 0..2 {
+        let (send, found) = hold_scan(&mut rt, &dir);
+        write(&mut rt, &new);
+        send.send(Some(found)).unwrap();
+        rt.frame(0.0);
+    }
+    let before = crate::files::scans_in(&dir);
+    settle(&mut rt);
+    assert_eq!(crate::files::scans_in(&dir), before);
+    assert!(rt.state.rescans.is_empty());
 }
 
 /// Every row of a Files tree, open or not.
@@ -800,7 +959,8 @@ fn rows(m: &rune_kit::TreeModel<crate::files::FileEntry>, at: Option<&str>) -> V
 
 /// Tabs over shared, nested and separate folders come, go and take turns while files change, with
 /// the change named or missed. The tree a tab gives is always its scan's, and once it's quiet, the
-/// disk's, as when each change was scanned for at once. `MDOW_CASES=5000` for more of them.
+/// disk's, as when each change was scanned for at once. Some scans are held here: they come back
+/// late, twice, or not at all. `MDOW_CASES=5000` for more of them.
 #[test]
 fn whatever_happens_each_tab_lists_what_is_on_the_disk() {
     let cases = std::env::var("MDOW_CASES").map_or(20, |n| n.parse().unwrap());
@@ -817,11 +977,13 @@ fn whatever_happens_each_tab_lists_what_is_on_the_disk() {
         }
         let mut rt = runtime(Vec::new());
         rt.update(|s, _| s.set_folder(&folders[0]));
+        let mut held = Vec::new();
+        let mut replaced = Vec::new();
         for step in 0..60 {
-            let place = folders[any(3)].join(["", "p", "p/q", "r"][any(4)]);
+            let place = folders[any(3)].join(["", "p", "p/q", "r.md"][any(4)]);
             let doc = place.join(["1.md", "2.md", "3.md"][any(3)]);
             let mut changed = Vec::new();
-            match any(12) {
+            match any(13) {
                 0 => rt.update(|s, tx| s.run(Cmd::NewTab, tx)),
                 1 => rt.update(|s, _| s.set_folder(&folders[any(3)])),
                 2 if rt.state.tabs.len() > 1 => {
@@ -836,6 +998,10 @@ fn whatever_happens_each_tab_lists_what_is_on_the_disk() {
                 8 if !folders.contains(&place) => {
                     let _ = std::fs::remove_dir_all(&place);
                     changed.push(place);
+                }
+                9 if place.is_dir() => {
+                    std::fs::write(place.join("app.log"), "").unwrap();
+                    changed.extend([place.join("app.log"), place]);
                 }
                 _ => {
                     // The watcher names the first folder that's new.
@@ -856,18 +1022,137 @@ fn whatever_happens_each_tab_lists_what_is_on_the_disk() {
             for tab in &rt.state.tabs {
                 let scan = tab.scan.as_ref().unwrap();
                 assert_eq!(rows(&tab.files().model, None), tree(&scan.tree), "{case}, {step}");
+                assert_eq!(scan.dirs.first(), tab.folder.as_ref(), "{case}, {step}");
             }
             rt.frame([0.0, 0.03, 0.12][any(3)]);
-            if any(8) == 0 {
-                rt.frame(0.0);
-                rt.frame(1.1);
+            for r in rt.state.rescans.iter_mut().filter(|r| r.running.is_some()) {
+                if any(2) == 0 {
+                    let (send, found) = std::sync::mpsc::channel();
+                    held.push((send, crate::files::scan_folder(&r.folder)));
+                    replaced.extend(r.running.replace(found));
+                }
+            }
+            let quiet = any(8) == 0;
+            while !held.is_empty() && (quiet || any(3) == 0) {
+                let (send, scan) = held.swap_remove(any(held.len()));
+                // None of them has it panic.
+                for _ in 0..any(3) {
+                    let _ = send.send(Some(scan.clone()));
+                }
+            }
+            if quiet {
+                for _ in 0..3 {
+                    finish_scan(&mut rt);
+                    rt.frame(1.1);
+                }
+                assert!(rt.state.rescans.is_empty(), "{case}, {step}");
                 for tab in &rt.state.tabs {
                     let disk = crate::files::scan_folder(tab.folder.as_ref().unwrap());
                     assert_eq!(rows(&tab.files().model, None), tree(&disk.tree), "{case}, {step}");
                 }
+                // Threads whose place was taken may still be scanning.
+                replaced.drain(..).for_each(|r| while r.recv().is_ok() {});
+                // A log that's written to all the while isn't scanned for.
+                let before = crate::files::scans_in(&dir);
+                for _ in 0..3 {
+                    change(&mut rt, &folders[any(3)].join("app.log"));
+                    rt.frame([0.0, 0.12][any(2)]);
+                }
+                settle(&mut rt);
+                settle(&mut rt);
+                assert_eq!(crate::files::scans_in(&dir), before, "{case}, {step}");
             }
         }
     }
+}
+
+#[test]
+fn what_changes_during_a_scan_is_scanned_once_after_it() {
+    let dir = fixture();
+    let mut rt = runtime(Vec::new());
+    rt.update(|s, _| s.set_folder(&dir));
+    rt.frame(1.0 / 60.0);
+    // The first scan is held here, so it lasts as long as the test likes.
+    add(&mut rt, &dir.join("first.md"));
+    let (send, first) = hold_scan(&mut rt, &dir);
+    let before = crate::files::scans_in(&dir);
+    let path = |i: usize| dir.join(format!("new-{i}.md"));
+    for i in 0..20 {
+        add(&mut rt, &path(i));
+        rt.frame(0.2);
+    }
+    assert_eq!(crate::files::scans_in(&dir), before, "one at a time");
+    let listed =
+        |rt: &Runtime<App>, p: &Path| rt.state.tab().scan.as_ref().unwrap().lists_document(p);
+    send.send(Some(first)).unwrap();
+    rt.frame(0.01);
+    assert!(listed(&rt, &dir.join("first.md")) && !listed(&rt, &path(0)), "shown as it comes");
+    settle(&mut rt);
+    assert!((0..20).all(|i| listed(&rt, &path(i))));
+    assert_eq!(crate::files::scans_in(&dir) - before, 1);
+    assert!(rt.state.rescans.is_empty());
+}
+
+/// The watcher says so once every folder is watched again, and a scan under way may have read one
+/// before that.
+#[test]
+fn changes_missed_during_a_scan_are_looked_for_after_it() {
+    let dir = fixture();
+    let gone = dir.join("gone.md");
+    std::fs::write(&gone, "").unwrap();
+    let mut rt = runtime(Vec::new());
+    rt.update(|s, _| s.set_folder(&dir));
+    rt.frame(1.0 / 60.0);
+    let listed =
+        |rt: &Runtime<App>, p: &Path| rt.state.tab().scan.as_ref().unwrap().lists_document(p);
+    for found in [true, false] {
+        std::fs::write(&gone, "").unwrap();
+        rt.update(|s, tx| s.run(Cmd::Reload, tx));
+        add(&mut rt, &dir.join(format!("{found}.md")));
+        // Held here, as in the test above, with the document still in it.
+        let (send, older) = hold_scan(&mut rt, &dir);
+        std::fs::remove_file(&gone).unwrap();
+        rt.state.watcher.missed = true;
+        rt.frame(1.0 / 60.0);
+        send.send(found.then_some(older)).unwrap();
+        rt.frame(1.0 / 60.0);
+        assert!(listed(&rt, &gone), "nothing named it");
+        settle(&mut rt);
+        assert!(!listed(&rt, &gone));
+        assert!(rt.state.rescans.is_empty());
+    }
+}
+
+#[test]
+fn a_scan_older_than_a_reload_or_of_a_folder_left_is_dropped() {
+    let dir = fixture();
+    let new = dir.join("new.md");
+    let mut rt = runtime(Vec::new());
+    // Starts a scan and holds it here, with the new document in it.
+    let start = |rt: &mut Runtime<App>| {
+        std::fs::write(&new, "").unwrap();
+        change(rt, &new);
+        let (send, older) = hold_scan(rt, &dir);
+        assert!(older.lists_document(&new));
+        (send, older)
+    };
+    rt.update(|s, _| s.set_folder(&dir));
+    rt.frame(1.0 / 60.0);
+    let (send, older) = start(&mut rt);
+    std::fs::remove_file(&new).unwrap();
+    rt.update(|s, tx| s.run(Cmd::Reload, tx));
+    // Nobody may be waiting for it any more.
+    let _ = send.send(Some(older));
+    rt.frame(1.0);
+    assert!(!rt.state.tab().scan.as_ref().unwrap().lists_document(&new));
+
+    let (send, older) = start(&mut rt);
+    let guide = crate::files::normalize(&dir.join("guide"));
+    rt.update(|s, _| s.set_folder(&guide));
+    let _ = send.send(Some(older));
+    rt.frame(1.0);
+    assert_eq!(rt.state.tab().scan.as_ref().unwrap().dirs, [guide]);
+    assert!(rt.state.rescans.is_empty());
 }
 
 #[test]
@@ -888,6 +1173,7 @@ fn a_folder_opened_again_is_the_same_in_every_tab() {
 #[test]
 fn a_folder_opened_again_is_searched_again() {
     let dir = fixture();
+    let total = |rt: &Runtime<App>| rt.state.folder_search.results.as_ref().unwrap().total;
     let mut rt = runtime(Vec::new());
     rt.update(|s, tx| {
         s.set_folder(&dir);
@@ -895,17 +1181,21 @@ fn a_folder_opened_again_is_searched_again() {
         s.folder_search.query.replace_text("needle");
     });
     finish_search(&mut rt);
-    assert_eq!(rt.state.folder_search.results.as_ref().unwrap().total, 0);
-    // Still waiting to be scanned as the folder is opened.
-    let new = dir.join("new.md");
-    std::fs::write(&new, "A needle.\n").unwrap();
-    change(&mut rt, &new);
-    rt.update(|s, tx| {
-        s.set_folder(&dir);
-        s.run(Cmd::FindInFolder, tx);
-    });
-    finish_search(&mut rt);
-    assert_eq!(rt.state.folder_search.results.as_ref().unwrap().total, 1);
+    assert_eq!(total(&rt), 0);
+    // What's new is still waiting as the folder is opened, then being scanned.
+    for (n, scanning) in [(1, false), (2, true)] {
+        let new = dir.join(format!("new-{n}.md"));
+        std::fs::write(&new, "A needle.\n").unwrap();
+        change(&mut rt, &new);
+        let _held = scanning.then(|| hold_scan(&mut rt, &dir));
+        assert_eq!(rt.state.rescans[0].running.is_some(), scanning);
+        rt.update(|s, tx| {
+            s.set_folder(&dir);
+            s.run(Cmd::FindInFolder, tx);
+        });
+        finish_search(&mut rt);
+        assert_eq!(total(&rt), n);
+    }
 }
 
 #[test]
@@ -2663,6 +2953,7 @@ fn bench_changes() {
             let mut took = step(now, &[path]);
             for _ in 0..30 {
                 now += FRAME;
+                std::thread::sleep(std::time::Duration::from_secs_f64(FRAME));
                 took += step(now, &[]);
             }
             times.push(took * 1000.0);
@@ -2679,6 +2970,7 @@ fn bench_changes() {
             let took = step(now, &paths);
             total += took;
             worst = worst.max(took);
+            std::thread::sleep(std::time::Duration::from_secs_f64((FRAME - took).max(0.0)));
             now += took.max(FRAME);
         }
         for i in 0..made {

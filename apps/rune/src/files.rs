@@ -4,6 +4,7 @@
 
 use crate::watch::Known;
 use std::cmp::Ordering;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 pub const MD_EXTENSIONS: [&str; 3] = ["md", "markdown", "mdx"];
@@ -129,8 +130,7 @@ impl Scan {
     /// scan would list. An edit to a listed document doesn't, so a file being written to over and
     /// over doesn't rescan its folder each time.
     pub fn changed_by(&self, root: &Path, path: &Path) -> bool {
-        let Ok(rel) = path.strip_prefix(root) else { return false };
-        if rel.components().any(|c| skip(&c.as_os_str().to_string_lossy())) {
+        if skipped(root, path) {
             return false;
         }
         // A folder's name can have a dot in it, so it's told from a document by what it is.
@@ -140,6 +140,16 @@ impl Scan {
             (is_document(path) && path.is_file()).then_some(false)
         };
         now != self.listed.get(path).copied()
+    }
+
+    /// Whether `path` is a listed folder that's gone. Another may take its place before a thread
+    /// looks, which would find a folder where one is listed.
+    pub fn lost_folder(&self, path: &Path) -> bool {
+        self.lists_folder(path) && !path.is_dir()
+    }
+
+    pub fn lists_folder(&self, path: &Path) -> bool {
+        self.listed.get(path) == Some(&true)
     }
 
     pub fn lists_document(&self, path: &Path) -> bool {
@@ -167,6 +177,12 @@ fn skip(name: &str) -> bool {
     name.starts_with('.') || IGNORED_DIRS.contains(&name)
 }
 
+/// Whether a scan of `root` leaves `path` out, by the names on the way to it.
+fn skipped(root: &Path, path: &Path) -> bool {
+    path.strip_prefix(root)
+        .map_or(true, |rel| rel.components().any(|c| skip(&c.as_os_str().to_string_lossy())))
+}
+
 struct Walk {
     count: usize,
     truncated: bool,
@@ -174,7 +190,7 @@ struct Walk {
     passed: Vec<(PathBuf, bool)>,
     began: std::time::Instant,
     /// The real path of every folder scanned, so a symlink back into the tree isn't followed.
-    seen: std::collections::HashSet<PathBuf>,
+    seen: HashSet<PathBuf>,
     root: PathBuf,
 }
 
@@ -185,15 +201,23 @@ pub fn compare_names(a: &str, b: &str) -> Ordering {
 }
 
 #[cfg(test)]
-thread_local! {
-    /// How many folders this test has scanned.
-    pub static SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+static SCANS: std::sync::Mutex<std::collections::BTreeMap<PathBuf, usize>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// How many times `dir` or a folder in it was scanned, on any thread.
+#[cfg(test)]
+pub fn scans_in(dir: &Path) -> usize {
+    SCANS.lock().unwrap().iter().filter(|(p, _)| p.starts_with(dir)).map(|(_, n)| n).sum()
 }
 
 /// Documents under `root`, folders first, empty folders dropped, capped at `MAX_FILES`.
 pub fn scan_folder(root: &Path) -> Scan {
     #[cfg(test)]
-    SCANS.set(SCANS.get() + 1);
+    {
+        *SCANS.lock().unwrap().entry(root.to_path_buf()).or_default() += 1;
+        let on_thread = std::thread::current().name() == Some("scan");
+        assert!(!on_thread || !root.join(".panic").exists(), "a test asked for this");
+    }
     let mut walk = Walk {
         count: 0,
         truncated: false,
@@ -220,6 +244,16 @@ pub fn scan_folder(root: &Path) -> Scan {
         passed: walk.passed,
         began: Some(walk.began),
     }
+}
+
+/// Scans `folder` again if any of `changed` came or went since `scan`, or if some were `missed`.
+pub fn scan_changed(
+    folder: &Path,
+    scan: &Scan,
+    (changed, missed): &(HashSet<PathBuf>, bool),
+) -> Option<Scan> {
+    let scans = *missed || changed.iter().any(|p| scan.changed_by(folder, p));
+    scans.then(|| scan_folder(folder))
 }
 
 /// Scans `dir`, whose path with every symlink resolved is `real`.
