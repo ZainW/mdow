@@ -887,7 +887,13 @@ impl App {
             }
             paths
         };
-        if self.folder_search.poll(tab.folder.as_deref(), paths, self.waker.clone()) {
+        // The theme picker takes the sidebar's place.
+        if !self.sidebar_shown()
+            || self.themes.is_some()
+            || self.prefs.sidebar_mode != SidebarMode::Search
+        {
+            self.folder_search.poll_hidden(tab.folder.as_deref());
+        } else if self.folder_search.poll(tab.folder.as_deref(), paths, self.waker.clone()) {
             changed = true;
         }
         if self.sync_web_views() {
