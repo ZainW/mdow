@@ -4,7 +4,11 @@ use crate::app::{App, Cmd};
 use crate::reader::blocks::Wanted;
 use rune::{Env, Runtime};
 use std::collections::HashSet;
+use std::io::{BufRead, BufReader, Write};
+use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use std::sync::{Arc, Mutex};
 
 /// A folder of its own under the system's temporary one, removed with what's in it when dropped.
 pub struct TempDir(PathBuf);
@@ -32,6 +36,72 @@ impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
+}
+
+/// A server on this computer for pictures' addresses.
+pub struct Server {
+    pub url: String,
+    /// The requests it got, as far as their headers go.
+    pub asked: Arc<Mutex<Vec<String>>>,
+    pub connections: Arc<AtomicUsize>,
+}
+
+impl Server {
+    /// `answer` is given a request and how many came before it, and says whether the connection
+    /// stays open.
+    pub fn new(
+        answer: impl Fn(&str, usize, &mut TcpStream) -> bool + Send + Sync + 'static,
+    ) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = Server { url, asked: Default::default(), connections: Default::default() };
+        let (asked, connections) = (server.asked.clone(), server.connections.clone());
+        let answer = Arc::new(answer);
+        let spawn = |work: Box<dyn FnOnce() + Send>| {
+            std::thread::Builder::new().name("test-server".into()).spawn(work).unwrap();
+        };
+        spawn(Box::new(move || {
+            for stream in listener.incoming() {
+                connections.fetch_add(1, Relaxed);
+                let (mut stream, asked, answer) = (stream.unwrap(), asked.clone(), answer.clone());
+                spawn(Box::new(move || {
+                    let mut lines = BufReader::new(stream.try_clone().unwrap());
+                    loop {
+                        let mut head = String::new();
+                        while !head.ends_with("\r\n\r\n") {
+                            if lines.read_line(&mut head).unwrap_or(0) == 0 {
+                                return;
+                            }
+                        }
+                        let before = {
+                            let mut asked = asked.lock().unwrap();
+                            asked.push(head.clone());
+                            asked.len() - 1
+                        };
+                        if !answer(&head, before, &mut stream) {
+                            return;
+                        }
+                    }
+                }));
+            }
+        }));
+        server
+    }
+
+    pub fn picture(&self, name: impl std::fmt::Display) -> crate::doc::ImageSrc {
+        crate::doc::ImageSrc::Remote(format!("{}/{name}.svg", self.url))
+    }
+
+    pub fn asked(&self) -> usize {
+        self.asked.lock().unwrap().len()
+    }
+}
+
+/// Answers with `status`, `headers`, each with its line's end, and a picture of `width`.
+pub fn answer(stream: &mut TcpStream, status: &str, headers: &str, width: u32) -> bool {
+    let body = format!("<svg xmlns='http://www.w3.org/2000/svg' width='{width}' height='20'/>");
+    let length = body.len();
+    write!(stream, "HTTP/1.1 {status}\r\n{headers}Content-Length: {length}\r\n\r\n{body}").is_ok()
 }
 
 /// A grey JPEG `w` by `h` pixels before its Exif `orientation` turns it. Each `n` is another file.
@@ -73,7 +143,7 @@ fn runtime(paths: Vec<PathBuf>) -> Runtime<App> {
 
 /// A window of its own key, for a test that sends its window a command: every `"test"` window
 /// reads the same queue.
-fn runtime_keyed(key: &str, paths: Vec<PathBuf>) -> Runtime<App> {
+pub fn runtime_keyed(key: &str, paths: Vec<PathBuf>) -> Runtime<App> {
     let env = Env { system_dark: false, scale: 2.0 };
     let init = || App::new("test".into(), Vec::new());
     let spec = rune::AppSpec::new("test", (1100.0, 800.0), init, crate::ui::view);
@@ -1970,6 +2040,135 @@ fn a_document_opened_in_anothers_place_lets_its_pictures_go_as_its_own_come() {
     rt.update(|s, _| s.show(&dir.join("b.md")));
     until(&mut rt, "the second one's load", |s| held(s, 3..6) == 3);
     assert_eq!(held(&rt.state, 0..3), 0);
+}
+
+#[test]
+fn opening_or_reloading_a_document_tries_its_failed_pictures_again() {
+    use crate::media::{Asset, image_key};
+    let up = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let server = Server::new({
+        let up = up.clone();
+        move |_, _, stream| {
+            answer(stream, if up.load(Relaxed) { "200 OK" } else { "503 Busy" }, "", 40)
+        }
+    });
+    let dir = fixture();
+    let (a, b) = (server.picture("a"), server.picture("b"));
+    let line = |src: &crate::doc::ImageSrc| match src {
+        crate::doc::ImageSrc::Remote(url) => format!("![Picture]({url})\n\n"),
+        _ => unreachable!(),
+    };
+    std::fs::write(dir.join("a.md"), line(&a)).unwrap();
+    std::fs::write(dir.join("b.md"), line(&b)).unwrap();
+    let mut rt = runtime(vec![dir.join("a.md")]);
+    rt.update(|s, _| s.media.setup(Arc::new(|| {})));
+    let land = |rt: &mut Runtime<App>| {
+        // Long enough for one tried again by itself to ask the server again.
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let began = std::time::Instant::now();
+        while rt.state.media.loading() {
+            assert!(began.elapsed().as_secs() < 10, "everything lands");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            rt.frame(1.0 / 60.0);
+        }
+    };
+    let shows = |rt: &Runtime<App>, src| {
+        matches!(rt.state.media.get(&image_key(src)), Some(Asset::Ready(..)))
+    };
+    land(&mut rt);
+    assert!(!shows(&rt, &a));
+    assert_eq!(server.asked(), 1, "it isn't asked for again by itself");
+    rt.update(|s, tx| s.run(Cmd::Reload, tx));
+    land(&mut rt);
+    assert_eq!(server.asked(), 2, "a reload asks once");
+    rt.update(|s, tx| s.open_in_front(&dir.join("b.md"), false, tx));
+    land(&mut rt);
+    assert_eq!(server.asked(), 3, "another document's failed picture isn't tried");
+
+    up.store(true, Relaxed);
+    rt.update(|s, tx| s.run(Cmd::Reload, tx));
+    land(&mut rt);
+    assert!(shows(&rt, &b) && !shows(&rt, &a));
+    rt.update(|s, tx| s.run(Cmd::Back, tx));
+    land(&mut rt);
+    assert!(shows(&rt, &a), "going back opens it again");
+    rt.update(|s, tx| s.run(Cmd::Reload, tx));
+    land(&mut rt);
+    assert_eq!(server.asked(), 5, "one that's here isn't fetched again");
+}
+
+#[test]
+fn opening_a_document_thats_showing_tries_its_pictures_again_and_leaves_its_place() {
+    let server = Server::new(|_, _, stream| answer(stream, "503 Busy", "", 40));
+    let dir = fixture();
+    let [a, b] = ["a", "b"].map(|name| {
+        let path = dir.join(format!("{name}.md"));
+        let text = format!("![Picture]({}/{name}.svg)\n\n", server.url) + &"Line\n\n".repeat(200);
+        std::fs::write(&path, text).unwrap();
+        path
+    });
+    let mut rt = runtime(vec![a.clone()]);
+    rt.update(|s, _| s.media.setup(Arc::new(|| {})));
+    let asked = |rt: &mut Runtime<App>| {
+        let began = std::time::Instant::now();
+        rt.frame(1.0 / 60.0);
+        while rt.state.media.loading() {
+            assert!(began.elapsed().as_secs() < 10, "they fail");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            rt.frame(1.0 / 60.0);
+        }
+        let asked = std::mem::take(&mut *server.asked.lock().unwrap());
+        let path = |head: &String| head.split(' ').nth(1).unwrap().to_string();
+        asked.iter().map(path).collect::<Vec<_>>()
+    };
+    rt.update(|s, tx| s.open_in_front(&b, false, tx));
+    asked(&mut rt);
+
+    // From Quick Open or the Files sidebar, scrolled down and with a page to go back to.
+    let pane = rt.state.tab().pane().id;
+    rt.update(|_, tx| tx.scroll_to_instant(crate::reader::scroll_key(pane), 0.0, 2000.0));
+    assert_eq!(asked(&mut rt), [""; 0]);
+    let place = |rt: &Runtime<App>| {
+        let pane = rt.state.tab().pane();
+        (pane.visible.clone(), pane.back.len(), pane.forward.len())
+    };
+    let before = place(&rt);
+    assert!(before.0.start > 10 && before.1 == 1, "{before:?}");
+    rt.update(|s, tx| s.open_in_front(&b, false, tx));
+    assert_eq!(asked(&mut rt), ["/b.svg"]);
+    assert_eq!(place(&rt), before);
+
+    // From the file manager, in the half of a split that doesn't have the keyboard.
+    rt.update(|s, _| s.open_split_of(&a));
+    asked(&mut rt);
+    assert_eq!(current(&rt), Some(a));
+    rt.update(|s, tx| s.open_paths(&[b], tx));
+    assert_eq!(asked(&mut rt), ["/b.svg"]);
+}
+
+#[test]
+fn a_page_of_many_remote_pictures_is_looked_through_once_not_for_each() {
+    const MANY: usize = 2000;
+    let server = Server::new(|_, _, _| {
+        std::thread::sleep(std::time::Duration::from_secs(60));
+        false
+    });
+    let dir = fixture();
+    let text: String = (0..MANY).map(|i| format!("![]({}/{i}.svg) ", server.url)).collect();
+    std::fs::write(dir.join("many.md"), text).unwrap();
+    let mut rt = runtime(Vec::new());
+    rt.update(|s, tx| {
+        s.media.setup(Arc::new(|| {}));
+        s.open_in_front(&dir.join("many.md"), false, tx);
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.media.loading());
+    // Once as they're started, and once each frame.
+    let looked = rt.state.media.looked();
+    assert!((MANY..20 * MANY).contains(&looked), "{looked}");
 }
 
 #[test]

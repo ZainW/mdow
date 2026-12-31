@@ -366,7 +366,10 @@ fn main() {
     } else {
         rune::prewarm_gpu();
     }
-    rune::fast_exit(companion::stop_server);
+    rune::fast_exit(|| {
+        companion::stop_server();
+        notion::finish_deleting();
+    });
     let app = ui::draw_menus(rune::App::new(spec(init_main)))
         .on_window(|w| webview::attach(windows::MAIN, w))
         .on_open_files(|_, paths, _| open_from_outside(paths.to_vec()))

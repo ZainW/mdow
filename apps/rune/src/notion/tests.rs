@@ -439,6 +439,194 @@ fn a_connection_outlives_the_app_until_it_is_ended() {
     assert!(!dir.join("notion").exists(), "the saved pages go too");
 }
 
+/// Connected, with a page saved, and its titles and token too.
+fn with_a_saved_page(dir: &Path) -> Arc<Server> {
+    let server = serve(dir);
+    connect_and_list();
+    read_now(PROPOSAL);
+    wait("saved", || dir.join("notion/library.json").is_file());
+    server
+}
+
+#[test]
+fn disconnecting_takes_the_pages_away_at_once_and_deletes_them_after() {
+    let dir = crate::tests::TempDir::new("notion-leaving");
+    let server = with_a_saved_page(&dir);
+    let (n, path) = (shared(), page_path(PROPOSAL));
+    let old = n.leaving().join(PROPOSAL).join(PAGE_FILE);
+
+    // Nothing is deleted while this is held, as when that takes long.
+    let saving = n.saving.lock().unwrap();
+    disconnect();
+    assert!(!n.root.exists(), "the pages and the titles are gone from where they're read");
+    assert!(old.is_file(), "the window didn't wait for them to be deleted");
+    disconnect();
+    assert!(!n.root.exists() && old.is_file(), "a second time changes nothing");
+
+    // Connected again at once, by the same member.
+    *server.text.lock().unwrap() = "New.\n".into();
+    connect(TOKEN.into());
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(status(), Status::Connecting, "it waits until the old pages are deleted");
+    assert_eq!((account().pages, path.exists()), (0, false), "and shows none of them");
+    drop(saving);
+    wait("connected", || status() == Status::On);
+    assert!(!n.leaving().exists());
+    read_now(PROPOSAL);
+    drop(n.saving.lock().unwrap());
+    assert!(std::fs::read_to_string(&path).unwrap().contains("New."), "the new page stays");
+
+    disconnect();
+    wait("deleted", || !n.leaving().exists());
+    assert!(!n.root.exists());
+    wait("the token deleted", || n.credentials.read(SERVICE).unwrap().is_none());
+}
+
+#[test]
+fn the_pages_are_deleted_though_connecting_again_was_given_up() {
+    let dir = crate::tests::TempDir::new("notion-given-up");
+    let _server = with_a_saved_page(&dir);
+    let n = shared();
+    let saving = n.saving.lock().unwrap();
+    disconnect();
+    connect(TOKEN.into());
+    cancel();
+    drop(saving);
+    wait("deleted", || !n.leaving().exists());
+    assert!(!n.root.exists());
+    assert_eq!(status(), Status::Off);
+}
+
+#[test]
+fn pages_that_cannot_be_moved_are_deleted_on_the_spot() {
+    let dir = crate::tests::TempDir::new("notion-unmoved");
+    let _server = with_a_saved_page(&dir);
+    let n = shared();
+    // Something is there already.
+    std::fs::create_dir_all(n.leaving().join("page")).unwrap();
+    let saving = n.saving.lock().unwrap();
+    disconnect();
+    assert!(!n.root.exists());
+    assert!(!n.leaving().join(PROPOSAL).exists(), "it wasn't moved there");
+    drop(saving);
+    wait("deleted", || !n.leaving().exists());
+}
+
+#[test]
+fn quitting_waits_until_the_pages_are_deleted() {
+    let dir = crate::tests::TempDir::new("notion-quitting");
+    let _server = with_a_saved_page(&dir);
+    let n = shared();
+    // With nothing to delete it waits for nothing.
+    let saving = n.saving.lock().unwrap();
+    finish_deleting();
+    disconnect();
+    assert!(n.leaving().exists());
+    // The titles were being saved, which makes the folder again.
+    make_private(&n.root).unwrap();
+    replace(&n.library_file(), b"{}").unwrap();
+    drop(saving);
+    finish_deleting();
+    assert!(!n.leaving().exists() && !n.root.exists());
+    assert_eq!(n.credentials.read(SERVICE).unwrap(), None);
+}
+
+#[test]
+fn quitting_deletes_the_pages_though_the_keychain_never_answers() {
+    let dir = crate::tests::TempDir::new("notion-keychain");
+    let _server = with_a_saved_page(&dir);
+    let n = shared();
+    // Held as by a thread that waits for the keychain.
+    let _saving = n.saving.lock().unwrap();
+    disconnect();
+    assert!(n.leaving().exists());
+    finish_deleting();
+    assert!(!n.leaving().exists() && !n.root.exists());
+}
+
+#[test]
+fn pages_still_there_when_mdow_was_killed_are_deleted_at_the_next_start() {
+    let dir = crate::tests::TempDir::new("notion-quit");
+    let kept = ["notion/page.md", "notion.deleting2/page.md", "other/page.md"].map(|f| dir.join(f));
+    for file in &kept {
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, "kept").unwrap();
+    }
+    for on in [false, true] {
+        reopen("http://127.0.0.1:1", &dir, Credentials::memory());
+        let n = shared();
+        let page = n.leaving().join(PROPOSAL);
+        std::fs::create_dir_all(&page).unwrap();
+        std::fs::write(page.join(PAGE_FILE), "private").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(dir.join("other"), page.join("link")).unwrap();
+        n.start(on);
+        wait("deleted", || !n.leaving().exists());
+    }
+    // The folder being a link itself, only the link goes.
+    #[cfg(unix)]
+    {
+        reopen("http://127.0.0.1:1", &dir, Credentials::memory());
+        std::os::unix::fs::symlink(dir.join("other"), shared().leaving()).unwrap();
+        shared().start(false);
+        wait("the link deleted", || shared().leaving().symlink_metadata().is_err());
+    }
+    for file in &kept {
+        assert_eq!(std::fs::read_to_string(file).unwrap(), "kept", "{}", file.display());
+    }
+}
+
+#[test]
+fn nothing_under_way_is_written_after_disconnecting() {
+    let dir = crate::tests::TempDir::new("notion-late");
+    let _server = with_a_saved_page(&dir);
+    let n = shared();
+    let (epoch, way) = {
+        let st = n.lock();
+        (st.epoch, st.way.clone().unwrap())
+    };
+    let saving = n.saving.lock().unwrap();
+    disconnect();
+    // A page read before that has its answer only now.
+    assert_eq!(n.download(epoch, &way, PROPOSAL), Ok(()));
+    assert!(!n.root.exists());
+    // The titles were being saved, which makes the folder again.
+    make_private(&n.root).unwrap();
+    replace(&n.library_file(), b"{}").unwrap();
+    drop(saving);
+    wait("deleted", || !n.root.exists() && !n.leaving().exists());
+    n.save_library(epoch);
+    assert!(!n.root.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn another_member_is_told_when_the_last_ones_pages_cannot_be_deleted() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = crate::tests::TempDir::new("notion-undeleted");
+    let server = with_a_saved_page(&dir);
+    let n = shared();
+    let set = |page: &Path, mode| {
+        std::fs::set_permissions(page, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    set(&n.root.join(PROPOSAL), 0o500);
+    *server.owner.lock().unwrap() = "u2";
+    for _ in 0..2 {
+        connect(TOKEN.into());
+        wait("told", || account().problem.is_some());
+        assert!(account().problem.unwrap().contains("couldn’t delete the pages"));
+        assert_ne!(library().owner, "u2");
+    }
+    for root in [n.leaving(), n.root.clone()] {
+        if root.join(PROPOSAL).exists() {
+            set(&root.join(PROPOSAL), 0o700);
+        }
+    }
+    connect(TOKEN.into());
+    wait("connected", || library().owner == "u2");
+    assert!(!page_path(PROPOSAL).exists() && !n.leaving().exists());
+}
+
 #[test]
 fn a_failed_keychain_write_deletes_the_old_token() {
     let dir = crate::tests::TempDir::new("notion-failed-write");
@@ -1557,6 +1745,32 @@ mod in_a_window {
         assert_eq!(rt.state.notion_page().as_deref(), Some(PROPOSAL));
         rt.update(|s, tx| s.run(Cmd::Back, tx));
         assert_eq!(rt.state.tab().pane().path(), Some(file.as_path()));
+    }
+
+    #[test]
+    fn a_page_in_a_tab_goes_before_it_is_deleted_and_comes_back_new() {
+        let dir = crate::tests::TempDir::new("notion-tab-leaving");
+        let server = serve(&dir);
+        connect_and_list();
+        let mut rt = runtime();
+        search_for(&mut rt, "queues ingest");
+        enter(&mut rt);
+        run(&mut rt, "it arrives", shown);
+
+        let n = shared();
+        let saving = n.saving.lock().unwrap();
+        disconnect();
+        run(&mut rt, "its text goes", |s| !shown(s));
+        rt.frame(0.05);
+        assert!(text(&rt).contains("Connect Notion") && !text(&rt).contains("Polling is"));
+        assert!(n.leaving().exists(), "though it isn't deleted yet");
+        drop(saving);
+
+        *server.text.lock().unwrap() = "Decided on queues.\n".into();
+        connect(TOKEN.into());
+        run(&mut rt, "it's read again", shown);
+        rt.frame(0.05);
+        assert!(text(&rt).contains("Decided on queues"));
     }
 
     #[test]
