@@ -2501,7 +2501,7 @@ fn documents_are_read_in_the_window_when_there_can_be_no_thread() {
 }
 
 /// Does `act` to files, unless they're gone. Windows may refuse while one is being read.
-fn change(act: &dyn Fn() -> std::io::Result<()>) {
+fn act_on_files(act: &dyn Fn() -> std::io::Result<()>) {
     let done = (0..500).any(|_| {
         let done = act().map_or_else(|e| e.kind() == std::io::ErrorKind::NotFound, |()| true);
         if !done {
@@ -2757,20 +2757,20 @@ fn random_session(seed: u64, steps: usize, behind: bool) -> (Vec<Vec<Page>>, Vec
                 told.push(doc);
             }
             19 => {
-                change(&|| std::fs::remove_file(&doc));
+                act_on_files(&|| std::fs::remove_file(&doc));
                 been_gone.insert(doc.clone());
                 told.push(doc);
             }
             20 => {
                 let to = docs[i % 9].clone();
-                change(&|| std::fs::rename(&doc, &to));
+                act_on_files(&|| std::fs::rename(&doc, &to));
                 been_gone.extend([doc.clone(), to.clone()]);
                 told.extend([doc, to]);
             }
             21 => {
                 // As a branch checked out does: other documents under the same names.
-                change(&|| std::fs::remove_dir_all(dir.join("old")));
-                change(&|| std::fs::rename(dir.join("sub"), dir.join("old")));
+                act_on_files(&|| std::fs::remove_dir_all(dir.join("old")));
+                act_on_files(&|| std::fs::rename(dir.join("sub"), dir.join("old")));
                 std::fs::create_dir(dir.join("sub")).unwrap();
                 docs.iter().skip(2).step_by(3).skip(i % 2).for_each(|p| write(p, "Another"));
                 been_gone.extend(docs.iter().skip(2).step_by(3).cloned());
