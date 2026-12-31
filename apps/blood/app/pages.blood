@@ -94,14 +94,100 @@ pub fn drawn(mut g: mdow.Shared, mut s: mdow.App, mut w: ui.Scene<mdow.Event>) -
         if rows is .Some(r) && s.rows_visible(g, id, r) { again = true }
     }
     if mdow.companion_view.drawn(mut s, mut w) { again = true }
+    if mdow.pages.follow_bars(g, mut s, w) { again = true }
     if mdow.frame.drawn(g, mut s) { again = true }
     again
+}
+
+/// The scroll bar colours and system preferences for a window in palette `p`.
+pub fn bar_look(g: mdow.Shared, p: look.Palette) -> kit.BarLook {
+    kit.BarLook { thumb: p.thumb, rest: p.line, always: g.scroll_bars_always, jumps: g.scroll_jumps }
+}
+
+/// Applies one scroll bar act to `b`, and asks the window to scroll `key` where it says.
+pub fn bar_act(mut b: kit.Bar, move act: kit.BarAct, key: str, g: mdow.Shared, mut tx: mdow.Tx) {
+    match move act {
+        .Area(id) => b.area = id
+        .Point { near, on_strip, now } => { let _ = b.point(near, on_strip, now) }
+        .Leave { now } => { let _ = b.leave(now) }
+        .Press { y, jump, now } => if b.press(y, jump, now, g.scroll_bars_always) is .Some(to) { tx.push(.ScrollTo(key.clone(), to)) }
+        .Drag { y, now } => if b.drag(y, now) is .Some(to) { tx.push(.ScrollTo(key.clone(), to)) }
+        .Release { now } => { let _ = b.release(now) }
+    }
+}
+
+fn follow_bar(mut b: kit.Bar, w: ui.Scene<mdow.Event>, always: bool, now_ns: u64) -> bool {
+    let followed = b.follow(w, always)
+    let advanced = b.advance(now_ns, always)
+    followed || advanced
+}
+
+/// Updates the plain scroll areas' bars from what the last frame drew.
+pub fn follow_bars(g: mdow.Shared, mut s: mdow.App, w: ui.Scene<mdow.Event>) -> bool {
+    mdow.pages.follow_bars_at(g, mut s, w, w.now_ns)
+}
+
+/// Updates the plain scroll areas' bars at `now_ns`: before a draw, so a bar moves with what
+/// the scene already scrolled to, and after one to read back its new size and offset.
+pub fn follow_bars_at(g: mdow.Shared, mut s: mdow.App, w: ui.Scene<mdow.Event>, now_ns: u64) -> bool {
+    let changed = false
+    if s.sheet.is_some() || s.panel.is_some() {
+        if follow_bar(mut s.bars.sheet, w, g.scroll_bars_always, now_ns) { changed = true }
+    }
+    if s.panel.is_none() {
+        if s.quick_open.is_some() && follow_bar(mut s.bars.quick_open, w, g.scroll_bars_always, now_ns) { changed = true }
+        if s.themes.is_some() && follow_bar(mut s.bars.themes, w, g.scroll_bars_always, now_ns) { changed = true }
+        if s.sidebar_shown() || s.themes.is_some() {
+            match s.prefs.sidebar_mode {
+                .Outline => if follow_bar(mut s.bars.outline, w, g.scroll_bars_always, now_ns) { changed = true }
+                .Files => if follow_bar(mut s.bars.files, w, g.scroll_bars_always, now_ns) { changed = true }
+                .Recents => if follow_bar(mut s.bars.recents, w, g.scroll_bars_always, now_ns) { changed = true }
+                .Search => if follow_bar(mut s.bars.search, w, g.scroll_bars_always, now_ns) { changed = true }
+            }
+        }
+    }
+    changed
+}
+
+fn poll_bar(mut b: kit.Bar, now_ns: u64, always: bool, key: str, mut tx: mdow.Tx) -> bool {
+    let changed = b.advance(now_ns, always)
+    let tick = b.page_tick(now_ns)
+    if tick.to is .Some(to) { tx.push(.ScrollTo(key.clone(), to)) }
+    if tick.changed { changed = true }
+    if tick.wake is .Some(at) { tx.wake_at(at.to_f64() / 1.0e9) }
+    if b.due() is .Some(at) { tx.wake_at(at.to_f64() / 1.0e9) }
+    if b.ready_due() is .Some(at) { tx.wake_at(at.to_f64() / 1.0e9) }
+    changed
+}
+
+/// Puts the plain scroll areas' bars away when their time is up, and pages a held track. Whether anything changed.
+pub fn poll_bars(g: mdow.Shared, mut s: mdow.App, now: f64, mut tx: mdow.Tx) -> bool {
+    let ns = mdow.nanoseconds(now)
+    let changed = false
+    if s.sheet.is_some() || s.panel.is_some() {
+        if poll_bar(mut s.bars.sheet, ns, g.scroll_bars_always, mdow.sheets.BODY, mut tx) { changed = true }
+    }
+    if s.panel.is_none() {
+        if s.quick_open.is_some() && poll_bar(mut s.bars.quick_open, ns, g.scroll_bars_always, "quick-open-list", mut tx) { changed = true }
+        if s.themes.is_some() && poll_bar(mut s.bars.themes, ns, g.scroll_bars_always, "themes-list", mut tx) { changed = true }
+        if s.sidebar_shown() || s.themes.is_some() {
+            match s.prefs.sidebar_mode {
+                .Outline => if poll_bar(mut s.bars.outline, ns, g.scroll_bars_always, "outline", mut tx) { changed = true }
+                .Files => if poll_bar(mut s.bars.files, ns, g.scroll_bars_always, "viewport", mut tx) { changed = true }
+                .Recents => if poll_bar(mut s.bars.recents, ns, g.scroll_bars_always, "recents", mut tx) { changed = true }
+                .Search => if poll_bar(mut s.bars.search, ns, g.scroll_bars_always, "search-results", mut tx) { changed = true }
+            }
+        }
+    }
+    changed
 }
 
 /// Hands the window the pictures made for it, and shows the frames of moving ones that are due.
 /// Whether anything changed.
 pub fn pictures(mut s: mdow.App, mut sh: ui.Window, now: u64, mut tx: mdow.Tx) -> bool needs { ui.WindowHost } {
     let changed = s.media.upload(mut sh, now)
+    // The next poll sees to them, and nothing else need wake the loop.
+    if s.media.unsettled() { tx.wake_at(now.to_f64() / 1.0e9) }
     if s.companion_panel.broken.sync(mut sh) { changed = true }
     if s.media.due(now) is .Some(due) { tx.wake_at(due.to_f64() / 1.0e9) }
     changed

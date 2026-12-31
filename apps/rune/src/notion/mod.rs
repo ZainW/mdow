@@ -21,6 +21,7 @@ use rune::SecretString;
 use rune::credentials::Credentials;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -197,7 +198,13 @@ pub struct Notion {
     ntn: Option<Ntn>,
     /// Held while the titles are saved, so an older list never lands on a newer one.
     saving: Mutex<()>,
+    /// Each hears from a thread that a disconnect left work to once the token is deleted, and hangs
+    /// up when all is.
+    ending: Mutex<Vec<Receiver<()>>>,
 }
+
+/// How long quitting waits for a token to be deleted: a keychain may never answer.
+const TOKEN_WAIT: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 5 });
 
 #[cfg(not(test))]
 fn shared() -> Arc<Notion> {
@@ -238,6 +245,7 @@ impl Notion {
             credentials: Credentials::system(),
             ntn: None,
             saving: Mutex::new(()),
+            ending: Mutex::default(),
         }
     }
 
@@ -271,6 +279,43 @@ impl Notion {
         self.root.join(id).join(PAGE_FILE)
     }
 
+    /// Where the saved pages wait to be deleted, on the same disk.
+    fn leaving(&self) -> PathBuf {
+        self.root.with_extension("deleting")
+    }
+
+    /// Takes everything saved away at once, for [`Self::sweep`] to delete. If it can't be moved,
+    /// it's deleted here.
+    fn clear(&self) -> std::io::Result<()> {
+        std::fs::rename(&self.root, self.leaving())
+            .or_else(|_| deleted(std::fs::remove_dir_all(&self.root)))
+    }
+
+    /// Deletes what [`Self::clear`] took away. That may take long, so it's never done on a
+    /// window's thread or with the state locked, but with `saving` held: nobody else's pages are
+    /// saved before the last ones are gone.
+    fn sweep(&self) -> std::io::Result<()> {
+        deleted(std::fs::remove_dir_all(self.leaving()))
+    }
+
+    /// Waits until a disconnect has deleted the token, and nothing that [`Self::clear`] took away
+    /// is left.
+    fn finish_deleting(&self) {
+        let ending = std::mem::take(&mut *self.ending.lock().unwrap_or_else(|e| e.into_inner()));
+        for thread in ending {
+            if thread.recv_timeout(TOKEN_WAIT) == Err(RecvTimeoutError::Timeout) {
+                // It holds `saving`, and may never let go.
+                let _ = self.sweep();
+                return;
+            }
+            let _ = thread.recv();
+        }
+        if self.leaving().symlink_metadata().is_ok() {
+            let _saving = self.saving.lock().unwrap_or_else(|e| e.into_inner());
+            let _ = self.sweep();
+        }
+    }
+
     fn save_library(&self, epoch: u64) {
         let _saving = self.saving.lock().unwrap_or_else(|e| e.into_inner());
         let library = {
@@ -295,6 +340,11 @@ impl Notion {
             (st.epoch, st.on) = (1, on);
             1
         };
+        // Mdow may have been killed before the pages of a connection that ended were all deleted.
+        self.spawn(|n| {
+            let _saving = n.saving.lock().unwrap_or_else(|e| e.into_inner());
+            let _ = n.sweep();
+        });
         self.take_up(epoch);
     }
 
@@ -488,16 +538,13 @@ impl Notion {
             let cleared = self.commit(epoch, |st| {
                 st.library = Arc::default();
                 st.pages.clear();
-                match std::fs::remove_dir_all(&self.root) {
-                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(Error::Other(
-                        "Mdow couldn’t delete the pages saved for the last account.".into(),
-                    )),
-                    _ => Ok(()),
-                }
+                self.clear()
             });
             // Nothing, if this connection was given up meanwhile.
             let Some(cleared) = cleared else { return Ok(()) };
-            cleared?;
+            cleared.and_then(|()| self.sweep()).map_err(|_| {
+                Error::Other("Mdow couldn’t delete the pages saved for the last account.".into())
+            })?;
             self.forget_recents();
         }
         if self.lock().epoch != epoch {
@@ -591,7 +638,7 @@ impl Notion {
     fn disconnect(self: &Arc<Self>) {
         let epoch = {
             let mut st = self.lock();
-            let _ = std::fs::remove_dir_all(&self.root);
+            let _ = self.clear();
             *st = State {
                 revision: st.revision + 1,
                 epoch: st.epoch + 1,
@@ -604,13 +651,17 @@ impl Notion {
         };
         self.forget_recents();
         crate::windows::wake_all();
+        let (ended, ending) = channel();
+        self.ending.lock().unwrap_or_else(|e| e.into_inner()).push(ending);
         self.spawn(move |n| {
             // A save under way when the folder went would have made it again.
             let _saving = n.saving.lock().unwrap_or_else(|e| e.into_inner());
             if n.lock().epoch == epoch {
                 let _ = n.credentials.delete(SERVICE);
+                let _ = ended.send(());
                 let _ = std::fs::remove_dir_all(&n.root);
             }
+            let _ = n.sweep();
         });
     }
 
@@ -887,20 +938,20 @@ impl Notion {
         });
     }
 
-    /// Saves page `id`: its text first, so it shows at once, then its pictures.
-    fn download(&self, epoch: u64, way: &Way, id: &str) -> Result<(), Error> {
-        let (page, text) = std::thread::scope(|s| {
-            let page = s.spawn(|| self.api.page(way, id));
-            let text = self.api.markdown(way, id);
-            (page.join().unwrap_or(Err(Error::Offline)), text)
-        });
-        let (page, text) = self.ours(way, page.and_then(|page| Ok((page, text?))))?;
+    /// Saves `text` as page `id`'s and returns its pictures, if the connection is still there.
+    fn save_page(
+        &self,
+        epoch: u64,
+        id: &str,
+        page: Entry,
+        text: &str,
+    ) -> Result<Option<Vec<(String, String)>>, Error> {
         let library = self.lock().library.clone();
         let title_of =
             |id: &str| library.get(id).map(|e| e.title.clone()).filter(|title| !title.is_empty());
         let url = page_url(id);
         let cx = markdown::Context { page_url: &url, title_of: &title_of };
-        let converted = markdown::convert(&text, &cx);
+        let converted = markdown::convert(text, &cx);
         let text = format!("# {}\n\n{}", markdown::escape(&page.title), converted.text);
         let dir = self.root.join(id);
         let file = self.page_file(id);
@@ -925,12 +976,34 @@ impl Notion {
             }
             Ok(())
         });
+        let saved = saved.transpose().map_err(failed)?;
+        Ok(saved.map(|()| converted.images))
+    }
+
+    /// Saves page `id`: its text first, so it shows at once, then its text with the parts Notion
+    /// left out, then its pictures.
+    fn download(&self, epoch: u64, way: &Way, id: &str) -> Result<(), Error> {
+        let (page, text) = std::thread::scope(|s| {
+            let page = s.spawn(|| self.api.page(way, id));
+            let text = self.api.markdown(way, id);
+            (page.join().unwrap_or(Err(Error::Offline)), text)
+        });
+        let got = self.ours(way, page.and_then(|page| Ok((page, text?))));
+        let (page, (mut text, left_out)) = got?;
+        if !left_out.is_empty() {
+            // A saved copy may have those parts, so it stays until they're here.
+            if !self.page_file(id).is_file()
+                && self.save_page(epoch, id, page.clone(), &text)?.is_none()
+            {
+                return Ok(());
+            }
+            self.api.complete(way, &mut text, &left_out);
+            self.ours(way, Ok(()))?;
+        }
         // Nothing, if the connection ended or Notion was turned off meanwhile.
-        let Some(saved) = saved else { return Ok(()) };
-        saved.map_err(failed)?;
-        let missing: Vec<_> =
-            converted.images.iter().filter(|(_, name)| !dir.join(name).is_file()).collect();
-        let dir = &dir;
+        let Some(images) = self.save_page(epoch, id, page, &text)? else { return Ok(()) };
+        let dir = &self.root.join(id);
+        let missing: Vec<_> = images.iter().filter(|(_, name)| !dir.join(name).is_file()).collect();
         for some in missing.chunks(6) {
             if self.lock().epoch != epoch {
                 break;
@@ -955,6 +1028,11 @@ impl Notion {
         let id = parts.next()?.to_str()?;
         (parts.next()? == PAGE_FILE && parts.next().is_none()).then(|| id.to_string())
     }
+}
+
+/// Whether a folder is gone, as it is when there was none to delete.
+fn deleted(done: std::io::Result<()>) -> std::io::Result<()> {
+    done.or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) })
 }
 
 /// Makes folder `dir`, for the user's eyes only.
@@ -1117,6 +1195,12 @@ pub fn connect(token: SecretString) {
 
 pub fn disconnect() {
     shared().disconnect();
+}
+
+/// Deletes what is left of a connection that ended, as the app ends (`rune::fast_exit`): by then
+/// the windows are gone, and nobody's pages stay behind on a computer where Mdow isn't opened again.
+pub fn finish_deleting() {
+    shared().finish_deleting();
 }
 
 /// The titles as they stand.

@@ -54,6 +54,9 @@ pub struct Page {
     pub waning: f32 = 0.0
     /// The keyboard's focus ring shows, so a message that changes nothing still lights the caret.
     pub focus_visible: bool = false
+    /// The system asks for scroll bars always shown, and a track press to jump.
+    pub bar_always: bool = false
+    pub bar_jumps: bool = false
 }
 
 /// Why a Notion page isn't here to read.

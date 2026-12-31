@@ -14,7 +14,7 @@ use rune_kit::ScrollBar;
 use rune_kit::headless::score_combobox_match;
 use std::path::{Path, PathBuf};
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Action {
     Heading(u64, usize),
     File(PathBuf),
@@ -342,6 +342,28 @@ fn command_title(title: &'static str, page_open: bool) -> Option<&'static str> {
     }
 }
 
+/// Goes by what's known of the recents now, with the highlight on the item it was on: rows above
+/// it may have come or gone. If the item itself is gone, it's on the row that took its place, or
+/// the last one.
+pub fn answered(s: &mut App, tx: &mut Tx) {
+    let known = recents::known();
+    let stale = |q: &&QuickOpen| !q.notion_only && q.recents != known;
+    let Some(q) = s.quick_open.as_ref().filter(stale) else { return };
+    let (query, was) = (q.query.text.clone(), q.selected);
+    let mut before = items(s, &query);
+    let on = (was < before.len()).then(|| before.swap_remove(was).action);
+    if let Some(q) = s.quick_open.as_mut() {
+        q.recents = known;
+    }
+    let list = items(s, &query);
+    let now = list.iter().position(|item| Some(&item.action) == on.as_ref());
+    let now = now.unwrap_or(was.min(list.len().saturating_sub(1)));
+    if let Some(q) = s.quick_open.as_mut().filter(|_| now != was) {
+        q.selected = now;
+        tx.scroll_into_view(format!("qo-{now}"));
+    }
+}
+
 /// Runs the selected item; a file opens in a new tab with `new_tab` (⌘ held).
 fn choose(s: &mut App, new_tab: bool, tx: &mut Tx) {
     let query = s.quick_open.as_ref().map(|q| q.query.text.clone()).unwrap_or_default();
@@ -393,7 +415,7 @@ pub fn view(
         .on_change(|s: &mut App, _tx: &mut Tx| {
             if let Some(q) = s.quick_open.as_mut() {
                 q.query_changed();
-                // For the next change: files are deleted in other apps while this is up.
+                // Files are deleted in other apps while this is up.
                 if !q.notion_only {
                     recents::ask(&s.prefs.recents);
                 }

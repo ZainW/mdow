@@ -15,7 +15,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 /// Results stop here: past it, a query is too common to read through.
 pub const MAX_MATCHES: usize = 2000;
@@ -193,6 +193,8 @@ pub struct FolderSearch {
     pub query: TextEdit,
     /// Bumped by each search; a worker whose number is behind stops.
     generation: Arc<AtomicU64>,
+    /// When the search running has waited out its pause.
+    starts: Option<Instant>,
     /// A finished search's results, by generation, waiting for `poll`.
     done: Arc<Mutex<Option<(u64, Results)>>>,
     cache: Cache,
@@ -263,6 +265,7 @@ impl FolderSearch {
             self.revision += 1;
             return true;
         }
+        self.starts = Some(Instant::now() + PAUSE);
         self.running = true;
         let (counter, done, cache) =
             (self.generation.clone(), self.done.clone(), self.cache.clone());
@@ -305,6 +308,22 @@ impl FolderSearch {
     pub fn rescan(&mut self) {
         self.asked = None;
         self.generation.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// In place of `poll` while the panel is hidden. A search under way ends as it would. One that
+    /// waits, and what changes, is searched once the panel is shown.
+    pub fn poll_hidden(&mut self, folder: Option<&Path>) {
+        // Another folder's edits aren't heard of from here on, so coming back to it searches it
+        // again.
+        let left = self.asked.as_ref().is_some_and(|(asked, _)| Some(asked.as_path()) != folder);
+        let waits = self.running && self.starts.is_some_and(|at| Instant::now() < at);
+        if left || waits {
+            self.rescan();
+        }
+        if self.asked.is_none() {
+            self.cache.lock().unwrap().clear();
+            self.running = false;
+        }
     }
 
     /// The query in the field, when the results shown are its matches in `folder`.
@@ -409,6 +428,8 @@ pub fn view(s: &App, p: &Palette, k: &rune_kit::Kit) -> El {
         .on_unmount(crate::sidebar::keys_to_document(|s: &mut App| &mut s.folder_search.query));
     let mut c = col()
         .key("search-panel")
+        // A window made wider brings it back after the poll, and no other need follow.
+        .on_mount(|_: &mut App, tx: &mut Tx| tx.request_poll())
         .w_full()
         .grow(1.0)
         .min_h(0.0)
@@ -798,6 +819,80 @@ mod tests {
         assert_eq!(search(&paths, "new", &cache, &never).unwrap().total, 0);
         std::fs::write(dir.join("a.md"), "brand new words").unwrap();
         assert_eq!(search(&paths, "new", &cache, &never).unwrap().total, 1);
+    }
+
+    /// Two folders' documents edited, with either in front and the panel shown or hidden: whatever
+    /// the panel shows once it has searched is what a first search finds.
+    #[test]
+    fn a_search_shown_again_finds_what_a_first_one_does() {
+        const WORDS: [&str; 3] = ["one needle", "a needle and a needle", "a thread"];
+        let run = |seed: u64| {
+            let mut state = seed;
+            let mut pick = |n: usize| {
+                state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                (state >> 33) as usize % n
+            };
+            let folders = [(); 2].map(|_| folder(&[("a.md", WORDS[0]), ("b.md", WORDS[2])]));
+            let (mut fs, mut front, mut shown) = (FolderSearch::default(), 0, true);
+            for step in 0..60 {
+                match pick(6) {
+                    0 => front = 1 - front,
+                    1 | 2 => shown = !shown,
+                    3 if shown => fs.query.replace_text(["needle", "thread"][pick(2)]),
+                    _ => {
+                        let edited = pick(2);
+                        std::fs::write(&folders[edited].1[pick(2)], WORDS[pick(3)]).unwrap();
+                        // Only the folder in front is heard of.
+                        if edited == front {
+                            fs.rescan();
+                        }
+                    }
+                }
+                let (dir, paths) = &folders[front];
+                if !shown {
+                    fs.poll_hidden(Some(&**dir));
+                    assert!(fs.asked.is_some() || fs.cache.lock().unwrap().is_empty());
+                    continue;
+                }
+                if pick(4) == 0 {
+                    // The next step finds it waiting.
+                    fs.poll(Some(&**dir), || paths.clone(), None);
+                    continue;
+                }
+                while fs.poll(Some(&**dir), || paths.clone(), None) || fs.running {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                let query = fs.query.text.clone();
+                let first = search(paths, &query, &Cache::default(), &never);
+                assert_eq!(fs.results, first.filter(|_| !query.is_empty()), "{seed}, step {step}");
+            }
+        };
+        std::thread::scope(|s| (1..=16).for_each(|seed| _ = s.spawn(move || run(seed))));
+    }
+
+    #[test]
+    fn a_search_that_waits_as_the_panel_hides_starts_once_its_shown() {
+        let (dir, paths) = folder(&[("a.md", "one needle")]);
+        let mut fs = FolderSearch::default();
+        fs.query.replace_text("needle");
+        fs.rescan();
+        let at = Instant::now();
+        fs.poll(Some(&dir), || paths.clone(), None);
+        fs.poll_hidden(Some(&dir));
+        // A machine held up for that long had it start.
+        if at.elapsed() < PAUSE {
+            assert!(!fs.running);
+            std::thread::sleep(PAUSE * 3);
+            assert!(fs.done.lock().unwrap().is_none(), "it started");
+        }
+        fs.poll(Some(&dir), || paths.clone(), None);
+        while fs.done.lock().unwrap().is_none() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // One that did start is kept.
+        fs.poll_hidden(Some(&dir));
+        assert!(fs.poll(Some(&dir), || panic!("searched again"), None) && !fs.running);
+        assert_eq!(fs.results.unwrap().total, 1);
     }
 
     #[test]

@@ -15,12 +15,13 @@ use rune::{TextEdit, Tx};
 use rune_kit::CopyButtonState;
 use rune_kit::headless::{ToastEffect, ToastEvent, ToastPage, ToastStack};
 use rune_kit::shell::TabDragState;
-use std::collections::HashSet;
-use std::ffi::OsString;
+use std::cell::OnceCell;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::mpsc;
+use std::sync::mpsc::{self, Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant, SystemTime};
 
 /// Everything a menu item, a key or another window can ask a window to do.
@@ -167,30 +168,31 @@ fn stamp(path: &Path) -> (Option<SystemTime>, u64) {
 impl LoadedDoc {
     pub fn load(path: &Path, version: u64) -> LoadedDoc {
         let path = files::normalize(path);
+        let started = Instant::now();
         let stamp = stamp(&path);
-        let text = files::read_document(&path);
-        LoadedDoc::from_text(path, version, stamp, &text)
+        let loaded = LoadedDoc::new(&path, version, stamp, &files::read_document(&path));
+        crate::perf::note(&format!("parse {}", files::display_name(&path)), started);
+        loaded
     }
 
-    fn from_text(
-        path: PathBuf,
+    /// The document at `path` with `text`, or why there's none.
+    fn new(
+        path: &Path,
         version: u64,
         (modified, len): (Option<SystemTime>, u64),
         text: &Result<String, ErrorKind>,
     ) -> LoadedDoc {
-        let started = std::time::Instant::now();
-        let html = files::is_html(&path);
+        let html = files::is_html(path);
         let (doc, error) = match text {
-            Ok(text) => (doc::parse(text, &path), None),
+            Ok(text) => (doc::parse(text, path), None),
             Err(e) => (Doc::default(), Some(*e)),
         };
         // The Mac shows the page itself in a web view. Elsewhere there's no WebKit to lean on,
         // so the page is read as a document: converted to markdown and drawn like any other.
         let html = html && crate::platform::MAC;
         let gaps = doc::gaps(&doc.blocks);
-        crate::perf::note(&format!("parse {}", files::display_name(&path)), started);
         LoadedDoc {
-            path,
+            path: path.to_path_buf(),
             rows: (0..doc.blocks.len() as u32).collect(),
             doc: Arc::new(doc),
             gaps,
@@ -219,68 +221,21 @@ impl LoadedDoc {
     }
 }
 
-/// What a pane shows. A document that hasn't been read is neither an empty pane nor an empty
-/// document.
-pub enum Shown {
-    /// No document: a new tab.
-    Nothing,
-    /// One of the last session's, in a tab that hasn't come forward yet; `asked` once it has.
-    Unread {
-        path: PathBuf,
-        asked: bool,
-    },
-    Read(LoadedDoc),
+/// How long the window waits for the document of a tab that comes forward. Later than that, it
+/// shows when it comes.
+const FORWARD_WAIT: Duration = Duration::from_millis(if cfg!(test) { 5 } else { 100 });
+
+#[cfg(test)]
+thread_local! {
+    pub static NO_READ_THREAD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-impl Shown {
-    pub fn is_nothing(&self) -> bool {
-        matches!(self, Shown::Nothing)
-    }
-    /// The document, once it's read.
-    pub fn as_ref(&self) -> Option<&LoadedDoc> {
-        if let Shown::Read(doc) = self { Some(doc) } else { None }
-    }
-    pub fn as_mut(&mut self) -> Option<&mut LoadedDoc> {
-        if let Shown::Read(doc) = self { Some(doc) } else { None }
-    }
-    fn is_unread(&self, path: &Path) -> bool {
-        matches!(self, Shown::Unread { path: unread, .. } if unread == path)
-    }
-    /// Shows `doc`, read again, in place of what was read before. Returns whether it's a page that
-    /// a web view has to load again too.
-    fn reload(&mut self, doc: LoadedDoc) -> bool {
-        let old = match std::mem::replace(self, Shown::Nothing) {
-            Shown::Read(old) => Some(old),
-            _ => None,
-        };
-        let doc = doc.keeping(old);
-        let page = doc.html && doc.error.is_none();
-        *self = Shown::Read(doc);
-        page
-    }
-}
-
-/// What the threads reading the last session's documents say.
-enum Answer {
-    /// The panes whose documents aren't there.
-    Gone(Vec<u64>),
-    /// A document, and where it is with links followed.
-    Doc(LoadedDoc, PathBuf),
-}
-
-impl Answer {
-    fn read(path: &Path) -> Answer {
-        Answer::Doc(LoadedDoc::load(path, 0), files::real(path))
-    }
-}
-
-/// How long a tab coming forward waits for its document. One that takes longer (a share that
-/// doesn't answer) is shown when it comes, and the window goes on meanwhile.
-const FORWARD_WAIT: Duration = Duration::from_millis(100);
+/// What a thread has read: a document, or none for one that isn't there.
+pub(crate) type Read = (PathBuf, Option<LoadedDoc>);
 
 pub struct Pane {
     pub id: u64,
-    pub doc: Shown,
+    pub doc: Option<LoadedDoc>,
     pub back: Vec<Location>,
     pub forward: Vec<Location>,
     /// The rows on screen, from the virtual list.
@@ -292,7 +247,7 @@ impl Pane {
     fn new(id: u64) -> Pane {
         Pane {
             id,
-            doc: Shown::Nothing,
+            doc: None,
             back: Vec::new(),
             forward: Vec::new(),
             visible: 0..0,
@@ -301,17 +256,12 @@ impl Pane {
     }
 
     pub fn path(&self) -> Option<&Path> {
-        match &self.doc {
-            Shown::Nothing => None,
-            Shown::Unread { path, .. } => Some(path),
-            Shown::Read(doc) => Some(&doc.path),
-        }
+        self.doc.as_ref().map(|d| d.path.as_path())
     }
 
-    /// Where it's reading, for its history.
-    fn here(&self) -> Option<Location> {
-        let path = self.path()?.to_path_buf();
-        Some(Location { path, row: self.visible.start, offset: 0.0 })
+    /// Its document is one of the last session's that a thread is still to read.
+    fn opening(&self) -> bool {
+        self.doc.as_ref().is_some_and(|d| d.error == Some(ErrorKind::Opening))
     }
 
     fn first_left(&self, place: &[rune::ScrollAnchor]) -> Option<usize> {
@@ -337,13 +287,37 @@ pub struct Tab {
     /// The pane that has the keyboard (0, or 1 in a split).
     pub focus: usize,
     pub folder: Option<PathBuf>,
-    pub scan: Option<Scan>,
-    pub files: FilesTree,
+    /// What's in `folder`, shared by every tab on it.
+    pub scan: Option<Arc<Scan>>,
+    /// The Files tree of `scan`, made when it's first asked for (`files`): a new scan takes the
+    /// old one away.
+    files: OnceCell<FilesTree>,
+    /// The folders that were open in the one before.
+    open: Vec<String>,
     /// How much of the width the first pane of a split takes.
     pub split: f32,
 }
 
 impl Tab {
+    pub fn files(&self) -> &FilesTree {
+        self.files.get_or_init(|| {
+            FilesTree::new(self.scan.as_ref().map_or(&[], |s| s.tree.as_slice()), &self.open)
+        })
+    }
+
+    pub fn files_mut(&mut self) -> &mut FilesTree {
+        self.files();
+        self.files.get_mut().expect("made just now")
+    }
+
+    /// Folders open in the Files tree stay open.
+    fn set_scan(&mut self, scan: Arc<Scan>) {
+        if let Some(mut files) = self.files.take() {
+            self.open = files.open_folders();
+        }
+        self.scan = Some(scan);
+    }
+
     /// The index of the pane with the keyboard.
     fn focused(&self) -> usize {
         self.focus.min(self.panes.len() - 1)
@@ -356,8 +330,8 @@ impl Tab {
         &mut self.panes[i]
     }
     pub fn title(&self) -> String {
-        match self.pane().path() {
-            Some(path) => files::display_name(path),
+        match self.pane().doc.as_ref() {
+            Some(d) => files::display_name(&d.path),
             None => "New Tab".into(),
         }
     }
@@ -379,7 +353,7 @@ pub struct QuickOpen {
     pub notion_only: bool,
     /// Notion's titles as they were when the query last changed, so no result moves by itself.
     pub titles: Arc<notion::library::Library>,
-    /// What was known of the recents then, for the same reason.
+    /// What the results go by, so that a key finds the list that was drawn.
     pub recents: Arc<recents::Known>,
     /// The query changed, and Notion hasn't been asked for it yet.
     asking: bool,
@@ -388,6 +362,8 @@ pub struct QuickOpen {
 
 /// How long typing pauses before Notion is asked.
 const ASK_WAIT: f64 = 0.25;
+/// Wakes a window whose remote pictures wait for a server that may have fallen silent.
+const REMOTE_WAKE: rune::WakeKey = rune::WakeKey::new(1);
 
 impl QuickOpen {
     pub fn new(query: &str, notion_only: bool) -> QuickOpen {
@@ -396,7 +372,7 @@ impl QuickOpen {
         notion::list();
         let titles = notion::titles();
         if !notion_only {
-            recents::look(&prefs::get().recents);
+            recents::look(&prefs::get().recents, recents::ALL);
         }
         let recents = recents::known();
         QuickOpen { query, selected: 0, notion_only, titles, recents, asking: false, ask_at: None }
@@ -476,9 +452,35 @@ struct Reload {
     named: bool,
 }
 
+/// What changed in a folder. Once it settles a thread looks at it, and scans the folder again if
+/// need be; what changes meanwhile is looked at after.
+pub(crate) struct Rescan {
+    pub folder: PathBuf,
+    changed: HashSet<PathBuf>,
+    /// Some changes were missed, or may be, so it's scanned whatever these are.
+    missed: bool,
+    due: f64,
+    since: f64,
+    pub running: Option<Receiver<Option<Scan>>>,
+    /// The changes the one running looks at, and whether some were missed.
+    asked: Arc<(HashSet<PathBuf>, bool)>,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Asks for more stack than there is, so that a scan's thread can't start.
+    pub static NO_THREAD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 const RELOAD_WAIT: f64 = 0.1;
 const RELOAD_WAIT_MAX: f64 = 1.0;
 const RELOAD_DOUBT: f64 = 0.3;
+
+/// When to look at what changed at `now`, and first at `since`: once it's been quiet a moment, or
+/// has gone on too long.
+fn settled(now: f64, since: f64) -> f64 {
+    (now + RELOAD_WAIT).min((since + RELOAD_WAIT_MAX).max(now))
+}
 
 pub struct App {
     /// This window's key in `windows`.
@@ -537,14 +539,19 @@ pub struct App {
     pub clock: f64,
     pub focused: bool,
     pub window_width: std::cell::Cell<f32>,
+    /// The display's pixels per point.
+    scale: f32,
     next_id: u64,
     reloads: Vec<Reload>,
+    pub(crate) rescans: Vec<Rescan>,
     watch_dirty: bool,
     assets_dirty: bool,
     /// The theme assets were last requested for.
     assets_palette: Option<u32>,
     theme_revision: u64,
     assets_font: f32,
+    /// The most pixels pictures were last requested for.
+    assets_fit: f32,
     started: bool,
     frame_saved: bool,
     actions_done: usize,
@@ -552,12 +559,18 @@ pub struct App {
     /// The recents shown in the page or the sidebar when the disk was last asked about them, and
     /// whether this window was in front.
     looked: Option<(bool, Vec<PathBuf>)>,
+    /// How many of them those show.
+    looked_for: usize,
     recents_revision: u64,
     saved_session: Vec<PathBuf>,
-    answers: (mpsc::Sender<Answer>, mpsc::Receiver<Answer>),
-    /// The names of what changed while documents were still to be read: one that comes may be
-    /// from before that.
-    changed_unread: HashSet<OsString>,
+    /// The last session's documents that threads are still to read, and whether one has been
+    /// asked for by itself, its tab having come forward. Panes show these as `ErrorKind::Opening`.
+    /// One that's opened meanwhile is read at once, and no longer among them: so nobody has
+    /// scrolled in any of these yet, and a late answer is for nobody.
+    reading: HashMap<PathBuf, bool>,
+    pub(crate) reads: (mpsc::Sender<Read>, mpsc::Receiver<Read>),
+    /// Files have changed since the window opened: what's read may be from before.
+    files_changed: bool,
 }
 
 thread_local! {
@@ -568,6 +581,14 @@ thread_local! {
 }
 
 const SQUEEZED_CARD: f32 = 280.0;
+
+/// What the pictures of `docs` are kept under.
+fn pictures_in(docs: &[Arc<Doc>], st: &reader::blocks::ReadStyle) -> HashSet<String> {
+    let mut wanted = Vec::new();
+    let blocks = docs.iter().flat_map(|doc| &doc.blocks);
+    blocks.for_each(|b| reader::blocks::wanted(b, st, &mut wanted));
+    wanted.iter().map(|w| w.key(0)).collect()
+}
 
 impl App {
     pub fn new(key: String, paths: Vec<PathBuf>) -> App {
@@ -615,22 +636,27 @@ impl App {
             clock: 0.0,
             focused: false,
             window_width: std::cell::Cell::new(f32::INFINITY),
+            scale: 1.0,
             next_id: 1,
             reloads: Vec::new(),
+            rescans: Vec::new(),
             watch_dirty: true,
             assets_dirty: true,
             assets_palette: None,
             theme_revision: 0,
             assets_font: 0.0,
+            assets_fit: f32::INFINITY,
             started: false,
             frame_saved: false,
             actions_done: 0,
             menu_recents: Vec::new(),
             looked: None,
+            looked_for: 0,
             recents_revision: 0,
             saved_session: Vec::new(),
-            answers: mpsc::channel(),
-            changed_unread: HashSet::new(),
+            reading: HashMap::new(),
+            reads: mpsc::channel(),
+            files_changed: false,
         };
         app.add_tab();
         for path in paths {
@@ -639,159 +665,148 @@ impl App {
         app
     }
 
-    /// The last session's tabs, with the last one that's still there in front. Only that one is
-    /// read here: the others are behind the window (`read_behind`), or as they come forward.
+    /// The last session's tabs, with the last document that's still there in front. The others
+    /// are read once the window is up.
     pub fn restore(key: String, mut paths: Vec<PathBuf>) -> App {
+        if !prefs::get().open_in_tabs {
+            // They all go in one tab, through its history.
+            paths.retain(|p| p.exists());
+            return App::new(key, paths);
+        }
         while paths.last().is_some_and(|p| !p.exists()) {
             paths.pop();
         }
         let mut app = App::new(key, Vec::new());
         let Some(front) = paths.pop() else { return app };
+        let front = files::normalize(&front);
+        let mut paths: Vec<_> = paths.iter().map(|p| files::normalize(p)).collect();
+        paths.retain(|path| app.reading.insert(path.clone(), false).is_none());
         for path in &paths {
-            let path = files::normalize(path);
-            if app.tab_showing(&path).is_none() {
-                app.active = app.tab_for_new_document(false);
-                let pane = app.tab_mut().pane_mut();
-                let left = pane.here();
-                pane.back.extend(left);
-                pane.doc = Shown::Unread { path, asked: false };
+            app.active = app.tab_for_new_document(false);
+            if *path == front {
+                // This earlier tab is the one that comes forward.
+                app.show(path);
+                continue;
             }
+            let doc = app.load(path);
+            let pane = app.tab_mut().pane_mut();
+            pane.place = vec![rune::ScrollAnchor::new(reader::row_key(pane.id, 0), 0.0)];
+            pane.doc = Some(doc);
         }
         app.prefs = prefs::update(|p| paths.iter().for_each(|path| p.note_recent(path)));
         app.open_or_select(&front);
         app
     }
 
-    /// Reads the documents that haven't been, on a thread, so that they're there when their tabs
-    /// come forward. It looks for them all first: the tabs of those that are gone go together,
-    /// early.
-    pub(crate) fn read_behind(&self, waker: rune::Waker) {
-        let unread: Vec<(u64, PathBuf)> = self
-            .tabs
-            .iter()
-            .flat_map(|t| &t.panes)
-            .filter_map(|p| match &p.doc {
-                Shown::Unread { path, .. } => Some((p.id, path.clone())),
-                _ => None,
-            })
-            .collect();
-        if unread.is_empty() {
-            return;
-        }
-        let answers = self.answers.0.clone();
-        std::thread::spawn(move || {
-            let (there, gone): (Vec<_>, Vec<_>) =
-                unread.into_iter().partition(|(_, path)| path.exists());
-            if !gone.is_empty() {
-                let _ = answers.send(Answer::Gone(gone.into_iter().map(|(id, _)| id).collect()));
-                waker();
-            }
-            for (_, path) in there {
-                if answers.send(Answer::read(&path)).is_err() {
-                    return;
-                }
-                // Each as it's in: the next may never be.
-                waker();
-            }
-        });
+    /// Reads the documents that `restore` left, in the order of their tabs.
+    pub(crate) fn read_behind(&self) {
+        let paths = self.session().into_iter().filter(|p| self.reading.contains_key(p));
+        self.read_on_thread(paths.collect());
     }
 
-    /// Reads the front tab's document now, if it hasn't been.
-    fn read_front(&mut self) {
-        self.take_answers();
-        let pane = self.tab_mut().pane_mut();
-        let id = pane.id;
-        let Shown::Unread { path, asked } = &mut pane.doc else { return };
-        if std::mem::replace(asked, true) {
-            return;
-        }
-        let path = path.clone();
-        let Some(waker) = self.waker.clone() else {
-            // There's no window to hold up yet.
-            self.take_answer(Answer::read(&path));
-            return;
+    /// Reads `paths` on a thread, or here if there can't be one. Those that aren't there are told
+    /// first, all together.
+    fn read_on_thread(&self, paths: Vec<PathBuf>) {
+        let (reads, waker) = (self.reads.0.clone(), self.waker.clone());
+        let read = move || {
+            let tell = |read: Read| {
+                let _ = reads.send(read);
+                waker.iter().for_each(|wake| wake());
+            };
+            let (there, gone): (Vec<_>, Vec<_>) = paths.into_iter().partition(|p| p.exists());
+            gone.into_iter().for_each(|path| tell((path, None)));
+            for path in there {
+                let doc = LoadedDoc::load(&path, 0);
+                tell((path, Some(doc)));
+            }
         };
-        let answers = self.answers.0.clone();
-        let (doc_path, until) = (path.clone(), Instant::now() + FORWARD_WAIT);
-        std::thread::spawn(move || {
-            let _ = answers.send(Answer::read(&doc_path));
-            waker();
-        });
-        while self.pane(id).is_some_and(|p| p.doc.is_unread(&path))
-            && let Ok(answer) =
-                self.answers.1.recv_timeout(until.saturating_duration_since(Instant::now()))
-        {
-            self.take_answer(answer);
+        // As much stack as the main thread has, for what's nested deep.
+        let thread = std::thread::Builder::new().stack_size(8 << 20);
+        #[cfg(test)]
+        let thread = if NO_READ_THREAD.get() { thread.stack_size(1 << 60) } else { thread };
+        if thread.spawn(read.clone()).is_err() {
+            read();
         }
     }
 
-    /// Takes in what the threads have read since. Returns whether that shows.
-    fn take_answers(&mut self) -> bool {
+    /// Takes in what the threads have read, after asking for the front tab's document if it's
+    /// still to come. Returns whether that shows.
+    fn take_reads(&mut self, tx: &mut Tx) -> bool {
+        let mut until = Instant::now();
+        let opening = self.tab().panes.iter().filter(|p| p.opening()).filter_map(Pane::path);
+        let opening = opening.map(Path::to_path_buf).collect::<Vec<_>>();
+        for path in opening {
+            if self.reading.insert(path.clone(), true) == Some(false) {
+                self.read_on_thread(vec![path]);
+                until = Instant::now() + FORWARD_WAIT;
+            }
+        }
         let mut shows = false;
-        while let Ok(answer) = self.answers.1.try_recv() {
-            shows |= self.take_answer(answer);
+        while let Ok((path, doc)) =
+            self.reads.1.recv_timeout(until.saturating_duration_since(Instant::now()))
+        {
+            // One that came forward may be read twice.
+            let Some(asked) = self.reading.remove(&path) else { continue };
+            let there = doc.is_some();
+            if !there && !asked {
+                let id = self.tab().id;
+                self.tabs.retain(|t| !t.pane().opening() || t.pane().path() != Some(&path));
+                self.active = self.tabs.iter().position(|t| t.id == id).unwrap_or(0);
+                self.watch_dirty = true;
+                shows = true;
+                continue;
+            }
+            let doc = doc
+                .unwrap_or_else(|| LoadedDoc::new(&path, 0, (None, 0), &Err(ErrorKind::NotFound)));
+            if doc.error.is_none() {
+                recents::opened(&path);
+            }
+            let shown = self.give_to_waiting(&doc);
+            if shown && self.files_changed {
+                let now = self.clock;
+                self.reloads.push(Reload {
+                    path: path.clone(),
+                    due: now,
+                    since: now,
+                    doubted: false,
+                    named: true,
+                });
+            }
+            self.assets_dirty = true;
+            if self.tab().panes.iter().any(|p| p.path() == Some(&path)) {
+                until = Instant::now();
+                shows = true;
+            }
+        }
+        if shows {
+            self.refresh_find();
+            tx.set_title(self.window_title());
         }
         shows
     }
 
-    fn take_answer(&mut self, answer: Answer) -> bool {
-        let front = self.tab().id;
-        match answer {
-            Answer::Gone(panes) => {
-                let tabs = self.tabs.len();
-                // Not the one in front: that says its document is gone.
-                self.tabs.retain(|t| {
-                    let unread = matches!(t.pane().doc, Shown::Unread { .. });
-                    t.id == front || !unread || !panes.contains(&t.pane().id)
-                });
-                self.active = self.tabs.iter().position(|t| t.id == front).unwrap_or(0);
-                self.watch_dirty = true;
-                self.tabs.len() != tabs
-            }
-            Answer::Doc(doc, real) => {
-                let panes = self.tabs.iter().flat_map(|t| &t.panes);
-                let unread: Vec<u64> =
-                    panes.filter(|p| p.doc.is_unread(&doc.path)).map(|p| p.id).collect();
-                // It may have been closed, left or read already.
-                if unread.is_empty() {
-                    return false;
-                }
-                if doc.error.is_none() {
-                    recents::opened(&doc.path);
-                }
-                let names = doc.path.ancestors().chain(real.ancestors());
-                if names.filter_map(Path::file_name).any(|n| self.changed_unread.contains(n)) {
-                    let (path, now) = (doc.path.clone(), self.clock);
-                    // Another tab's copy may be waiting to reload: this one does for both.
-                    self.reloads.retain(|r| r.path != path);
-                    self.reloads.push(Reload {
-                        path,
-                        due: now,
-                        since: now,
-                        doubted: false,
-                        named: true,
-                    });
-                }
-                for id in &unread {
-                    let version = self.id();
-                    if let Some(pane) = self.pane_mut(*id) {
-                        pane.doc = Shown::Read(LoadedDoc { version, ..doc.clone() });
-                    }
-                }
-                self.assets_dirty = true;
-                self.tab().panes.iter().any(|p| unread.contains(&p.id))
+    /// Shows `doc` in the panes that wait for it. Returns whether there are any.
+    fn give_to_waiting(&mut self, doc: &LoadedDoc) -> bool {
+        let mut shown = false;
+        for pane in self.tabs.iter_mut().flat_map(|t| &mut t.panes) {
+            if pane.opening() && pane.path() == Some(&doc.path) {
+                self.next_id += 1;
+                pane.doc = Some(LoadedDoc { version: self.next_id, ..doc.clone() });
+                shown = true;
             }
         }
+        shown
     }
 
-    fn any_unread(&self) -> bool {
-        let mut panes = self.tabs.iter().flat_map(|t| &t.panes);
-        panes.any(|p| matches!(p.doc, Shown::Unread { .. }))
-    }
-
-    /// The tab that has document `path` in a pane.
-    fn tab_showing(&self, path: &Path) -> Option<usize> {
-        self.tabs.iter().position(|t| t.panes.iter().any(|pane| pane.path() == Some(path)))
+    /// Document `path`: from the disk, unless a thread is still to read it, maybe from one that
+    /// doesn't answer.
+    fn load(&mut self, path: &Path) -> LoadedDoc {
+        let version = self.id();
+        if self.reading.contains_key(path) {
+            LoadedDoc::new(path, version, (None, 0), &Err(ErrorKind::Opening))
+        } else {
+            LoadedDoc::load(path, version)
+        }
     }
 
     fn id(&mut self) -> u64 {
@@ -869,8 +884,8 @@ impl App {
         self.waker = Some(waker.clone());
         self.media.setup(waker.clone());
         self.watcher.setup(waker.clone());
-        self.companion.setup(waker.clone());
-        self.read_behind(waker);
+        self.companion.setup(waker);
+        self.read_behind();
         notion::start();
     }
 
@@ -898,18 +913,11 @@ impl App {
         if !self.frame_saved && !rune::is_headless() {
             self.frame_saved = rune_mac::remember_frame(&self.key);
         }
-        if self.take_answers() {
-            self.refresh_find();
-            tx.set_title(self.window_title());
-            changed = true;
-        }
-        if !self.changed_unread.is_empty() && !self.any_unread() {
-            self.changed_unread = HashSet::new();
-        }
         for cmd in windows::take(&self.key) {
             self.run(cmd, tx);
             changed = true;
         }
+        changed |= self.take_reads(tx);
         if prefs::revision() != self.prefs_revision {
             self.prefs_revision = prefs::revision();
             let recents_before = std::mem::take(&mut self.menu_recents);
@@ -934,14 +942,14 @@ impl App {
             self.refresh_find();
             changed = true;
         }
-        changed |= self.sync_recents();
+        changed |= self.sync_recents(tx);
         if self.prefs.font_size() != self.assets_font {
             self.assets_font = self.prefs.font_size();
             self.assets_dirty = true;
         }
-        if self.media.poll() {
-            changed = true;
-        }
+        let landed = self.media.poll();
+        changed |= landed;
+        self.assets_dirty |= std::mem::take(&mut self.media.again);
         // A theme change (the setting, the system's, or `omarchy theme set`) redraws the window
         // and the diagrams and formulas in it.
         if crate::omarchy::revision() != self.theme_revision {
@@ -960,13 +968,22 @@ impl App {
             self.assets_palette = Some(palette);
             self.assets_dirty = true;
         }
-        if self.assets_dirty {
+        self.scale = tx.scale();
+        self.assets_dirty |= std::mem::take(&mut self.media.short);
+        if self.assets_dirty || self.assets_fit != self.picture_fit() {
             self.assets_dirty = false;
             self.request_assets();
         }
-        let changes = self.watcher.changes();
-        if !changes.is_empty() && self.handle_changes(&changes, tx) {
-            changed = true;
+        if let Some(wait) = self.media.poll_in() {
+            // Keyed, so each replaces the last, and none follows once nothing waits.
+            tx.wake_after_key(REMOTE_WAKE, wait);
+        }
+        let mut changes = self.watcher.changes();
+        if std::mem::take(&mut self.watcher.missed) {
+            changes.extend(self.look_again(tx));
+        }
+        if !changes.is_empty() {
+            self.handle_changes(&changes, tx);
         }
         if self.sync_notion(tx) {
             changed = true;
@@ -974,9 +991,18 @@ impl App {
         if !self.reloads.is_empty() && self.reload_changed(tx) {
             changed = true;
         }
-        if self.watch_dirty {
-            self.watch_dirty = false;
+        if !self.rescans.is_empty() && self.rescan_changed(tx) {
+            changed = true;
+        }
+        let moved = std::mem::take(&mut self.watch_dirty);
+        if moved {
             self.update_watches();
+        }
+        if moved || landed {
+            self.let_pictures_go(moved);
+        }
+        if std::mem::take(&mut self.watcher.edited) {
+            self.folder_search.rescan();
         }
         changed |= self.copy.poll(now);
         if self.poll_toast(tx) {
@@ -1014,20 +1040,26 @@ impl App {
 
     /// Asks what the recents are now as they come into view or change, and as the window comes
     /// forward: files are deleted in other apps.
-    fn sync_recents(&mut self) -> bool {
+    fn sync_recents(&mut self, tx: &mut Tx) -> bool {
         let listed = self.sidebar_shown() && self.prefs.sidebar_mode == SidebarMode::Recents;
-        let shown = listed || self.tab().panes.iter().any(|p| p.doc.is_nothing());
+        let shown = listed || self.tab().panes.iter().any(|p| p.doc.is_none());
         let looked = self.looked.as_ref().map(|(front, paths)| (*front, &paths[..]));
         let now =
             (shown && self.panel.is_none()).then_some((self.focused, &self.prefs.recents[..]));
-        if looked != now {
+        let enough = if listed { recents::ALL } else { crate::welcome::CARDS };
+        if looked != now || self.looked_for != enough {
             self.looked = now.map(|(front, paths)| (front, paths.to_vec()));
+            self.looked_for = enough;
             if let Some((_, paths)) = &self.looked {
-                recents::look(paths);
+                recents::look(paths, enough);
             }
         }
         let revision = recents::revision();
-        std::mem::replace(&mut self.recents_revision, revision) != revision
+        let news = std::mem::replace(&mut self.recents_revision, revision) != revision;
+        if news {
+            crate::quick_open::answered(self, tx);
+        }
+        news
     }
 
     /// Keeps the Notion pages in front current, and shows what was read of them.
@@ -1065,10 +1097,12 @@ impl App {
             return changed;
         }
         self.notion_revision = revision;
+        self.files_changed = true;
         let now = self.clock;
         for doc in self.tabs.iter().flat_map(|t| &t.panes).filter_map(|p| p.doc.as_ref()) {
             let modified = || std::fs::metadata(&doc.path).and_then(|m| m.modified()).ok();
             if notion::page_id(&doc.path).is_some()
+                && !self.reading.contains_key(&doc.path)
                 && modified() != doc.modified
                 && self.reloads.iter().all(|r| r.path != doc.path)
             {
@@ -1149,7 +1183,13 @@ impl App {
             }
             paths
         };
-        if self.folder_search.poll(tab.folder.as_deref(), paths, self.waker.clone()) {
+        // The theme picker takes the sidebar's place.
+        if !self.sidebar_shown()
+            || self.themes.is_some()
+            || self.prefs.sidebar_mode != SidebarMode::Search
+        {
+            self.folder_search.poll_hidden(tab.folder.as_deref());
+        } else if self.folder_search.poll(tab.folder.as_deref(), paths, self.waker.clone()) {
             changed = true;
         }
         if self.sync_web_views() {
@@ -1194,29 +1234,51 @@ impl App {
     pub fn sync_files(&mut self) -> bool {
         let front = self.front();
         let tab = &mut self.tabs[front];
+        tab.files();
         let doc = tab.panes[tab.focused()].path();
-        let Some(folder) = &tab.folder else { return false };
-        tab.files.sync(folder, &self.files_filter.text, doc)
+        let (Some(folder), Some(files)) = (&tab.folder, tab.files.get_mut()) else {
+            return false;
+        };
+        files.sync(folder, &self.files_filter.text, doc)
+    }
+
+    /// The most pixels a picture in a document is drawn across: its column's, were the window all
+    /// document.
+    fn picture_fit(&self) -> f32 {
+        self.prefs.column_width(self.window_width.get()) * self.scale
     }
 
     fn request_assets(&mut self) {
         use reader::blocks::Wanted;
         let (p, st) = (self.palette(), self.read_style());
         let mut wanted = Vec::new();
-        for tab in &self.tabs {
-            for pane in &tab.panes {
-                if let Some(d) = pane.doc.as_ref() {
-                    for b in &d.doc.blocks[near(&pane.visible, d.doc.blocks.len())] {
-                        reader::blocks::wanted(b, &st, &mut wanted);
-                    }
+        // The tab in front first, and in each document what's on screen, then what's below it.
+        let (behind, front) = self.tabs.split_at(self.front());
+        for pane in front.iter().chain(behind).flat_map(|tab| &tab.panes) {
+            if let Some(d) = &pane.doc {
+                let near = near(&pane.visible, d.doc.blocks.len());
+                let top = pane.visible.start.clamp(near.start, near.end);
+                for b in d.doc.blocks[top..near.end].iter().chain(&d.doc.blocks[near.start..top]) {
+                    reader::blocks::wanted(b, &st, &mut wanted);
                 }
             }
         }
+        let first = self.assets_fit.is_infinite();
+        self.assets_fit = self.picture_fit();
+        self.media.fit = self.assets_fit;
+        if first && cfg!(target_os = "linux") {
+            // Wayland tells a window its scale only once it has drawn, too late for the pictures
+            // it opens with, which would all be loaded twice.
+            let densest = rune::displays().iter().fold(self.scale, |s, d| s.max(d.scale as f32));
+            self.media.fit *= densest / self.scale;
+        }
         for w in &wanted {
             match w {
+                // The first frame hasn't said how wide the window is.
+                Wanted::Image(_) if self.assets_fit.is_infinite() => {}
                 // Still on its way from Notion.
                 Wanted::Image(doc::ImageSrc::File(path)) if notion::awaits(path) => {}
-                Wanted::Image(src) => self.media.request_image(src),
+                Wanted::Image(src) => self.media.queue_image(src),
                 Wanted::Math(tex, size) => self.media.request_math(tex, &p, *size),
                 Wanted::InlineMath(tex, size) => self.media.request_inline_math(tex, &p, *size),
             }
@@ -1224,7 +1286,31 @@ impl App {
         let palettes = [Some(p.id), self.media.before];
         let keys =
             palettes.into_iter().flatten().flat_map(|id| wanted.iter().map(move |w| w.key(id)));
-        self.media.retain(&keys.collect());
+        let keys: Vec<String> = keys.collect();
+        self.media.fetch_in_order(&keys);
+        self.media.retain(&keys.into_iter().collect());
+    }
+
+    /// Has the pictures of pane `id`'s document that couldn't be fetched tried again, as it's
+    /// opened or reloaded.
+    fn retry_pictures(&mut self, id: u64) {
+        let st = self.read_style();
+        let Some(doc) = self.pane(id).and_then(|p| Some(p.doc.as_ref()?.doc.clone())) else {
+            return;
+        };
+        self.media.retry_remote(|| pictures_in(&[doc], &st));
+        self.assets_dirty = true;
+    }
+
+    fn let_pictures_go(&mut self, changed: bool) {
+        let st = self.read_style();
+        let docs = self.tabs.iter().flat_map(|t| &t.panes).filter_map(|p| p.doc.as_ref());
+        self.media.let_go(changed, || {
+            let mut shown = Vec::new();
+            docs.flat_map(|d| &d.doc.blocks)
+                .for_each(|b| reader::blocks::wanted(b, &st, &mut shown));
+            shown.iter().map(|w| w.key(0)).collect()
+        });
     }
 
     fn update_watches(&mut self) {
@@ -1244,24 +1330,37 @@ impl App {
                 folders.extend(tab.folder.clone());
             } else if let Some(scan) = &tab.scan {
                 dirs.extend(scan.dirs.iter().cloned());
+                self.watcher.known.extend(scan.known());
             }
         }
         self.watcher.set(files, folders, dirs);
     }
 
-    pub(crate) fn handle_changes(&mut self, changes: &[PathBuf], tx: &mut Tx) -> bool {
-        let mut changed = false;
-        let reload = self.prefs.reload_on_change;
+    /// After changes the watcher missed: reads the folders again, and gives every open document as
+    /// changed. One that's as it was isn't loaded again.
+    fn look_again(&mut self, tx: &mut Tx) -> Vec<PathBuf> {
+        let folders: HashSet<PathBuf> = self.tabs.iter().filter_map(|t| t.folder.clone()).collect();
+        for folder in folders {
+            self.rescan(folder, tx).missed = true;
+        }
+        let panes = self.tabs.iter().flat_map(|t| &t.panes);
+        panes.filter_map(|p| p.path().map(Path::to_path_buf)).collect()
+    }
+
+    pub(crate) fn handle_changes(&mut self, changes: &[PathBuf], tx: &mut Tx) {
+        let now = self.clock;
         // FSEvents reports resolved paths (/private/tmp, not /tmp), so compare those.
         let real = files::real;
-        let told = changes;
         let changes: Vec<PathBuf> = changes.iter().map(|c| real(c)).collect();
-        let mut rescans = Vec::new();
-        let front = self.front();
-        for (ti, tab) in self.tabs.iter().enumerate() {
+        let mut seen = HashSet::new();
+        let mut found = Vec::new();
+        for tab in &self.tabs {
             let (Some(folder), Some(scan)) = (tab.folder.as_deref(), tab.scan.as_ref()) else {
                 continue;
             };
+            if !seen.insert(folder) {
+                continue;
+            }
             let real_folder = real(folder);
             // The scan lists paths under the folder as it was opened.
             let paths: Vec<PathBuf> = changes
@@ -1269,38 +1368,39 @@ impl App {
                 .filter_map(|c| c.strip_prefix(&real_folder).ok())
                 .map(|rel| folder.join(rel))
                 .collect();
-            if paths.iter().any(|p| scan.changed_by(folder, p)) {
-                rescans.push(ti);
-            } else if ti == front && paths.iter().any(|p| scan.lists_document(p)) {
-                // An edit leaves the listing as it was, but not what search finds.
-                self.folder_search.rescan();
+            if !paths.is_empty() {
+                let lost = paths.iter().any(|p| scan.lost_folder(p));
+                found.push((folder.to_path_buf(), paths, lost));
             }
         }
-        for ti in rescans {
-            self.rescan_tab(ti);
-            changed = true;
+        for (folder, paths, lost) in found {
+            // An edit leaves the listing as it was, but not what search finds.
+            let tab = self.tab();
+            if tab.folder.as_ref() == Some(&folder)
+                && let Some(scan) = &tab.scan
+                && paths.iter().any(|p| scan.lists_document(p))
+            {
+                self.folder_search.rescan();
+            }
+            let r = self.rescan(folder, tx);
+            r.changed.extend(paths);
+            r.missed |= lost;
         }
-        if !reload {
-            return changed;
+        if !self.prefs.reload_on_change {
+            return;
         }
-        // One that hasn't been read is on a disk that may not answer, so it isn't looked for here.
-        if self.any_unread() {
-            let names = told.iter().chain(&changes).filter_map(|c| c.file_name());
-            self.changed_unread.extend(names.map(OsString::from));
-        }
+        self.files_changed = true;
         let open: HashSet<PathBuf> = self
             .tabs
             .iter()
             .flat_map(|t| t.panes.iter())
-            .filter_map(|p| {
-                let path = &p.doc.as_ref()?.path;
-                // A folder that changed may have been swapped for one without the document.
-                let changed = real(path).ancestors().any(|at| changes.iter().any(|c| c == at));
-                changed.then(|| path.clone())
-            })
+            .filter_map(Pane::path)
+            .filter(|path| !self.reading.contains_key(*path))
+            // A folder that changed may have been swapped for one without the document.
+            .filter(|path| real(path).ancestors().any(|at| changes.iter().any(|c| c == at)))
+            .map(Path::to_path_buf)
             .collect();
         for path in open {
-            let now = self.clock;
             let named = changes.contains(&real(&path));
             let i = self.reloads.iter().position(|r| r.path == path).unwrap_or_else(|| {
                 self.reloads.push(Reload {
@@ -1313,14 +1413,100 @@ impl App {
                 self.reloads.len() - 1
             });
             let r = &mut self.reloads[i];
-            r.due = (now + RELOAD_WAIT).min((r.since + RELOAD_WAIT_MAX).max(now));
+            r.due = settled(now, r.since);
             r.doubted = false;
             r.named |= named;
             tx.wake_at(r.due);
         }
-        if changed {
-            self.refresh_find();
-            tx.set_title(self.window_title());
+    }
+
+    /// Has `folder` looked at once it settles, or after the look it's having.
+    fn rescan(&mut self, folder: PathBuf, tx: &mut Tx) -> &mut Rescan {
+        let now = self.clock;
+        let i = self.rescans.iter().position(|r| r.folder == folder).unwrap_or_else(|| {
+            self.rescans.push(Rescan {
+                folder,
+                changed: HashSet::new(),
+                missed: false,
+                due: now,
+                since: now,
+                running: None,
+                asked: Default::default(),
+            });
+            self.rescans.len() - 1
+        });
+        let r = &mut self.rescans[i];
+        if r.running.is_none() {
+            r.due = settled(now, r.since);
+            tx.wake_at(r.due);
+        }
+        r
+    }
+
+    fn rescan_changed(&mut self, tx: &mut Tx) -> bool {
+        let now = self.clock;
+        let mut changed = false;
+        for mut r in std::mem::take(&mut self.rescans) {
+            let Some(ti) = self.tabs.iter().position(|t| t.folder.as_ref() == Some(&r.folder))
+            else {
+                continue;
+            };
+            if let Some(found) = &r.running {
+                let before = self.tabs[ti].scan.as_deref();
+                let found = match found.try_recv() {
+                    Err(TryRecvError::Empty) => {
+                        self.rescans.push(r);
+                        continue;
+                    }
+                    Ok(found) => found,
+                    // It had no thread, or came to grief on it: done here.
+                    Err(TryRecvError::Disconnected) => {
+                        before.and_then(|scan| files::scan_changed(&r.folder, scan, &r.asked))
+                    }
+                };
+                if let Some(scan) = found {
+                    // One new to this scan may have been swapped for another since it was read.
+                    // Only a new one, or a folder that keeps changing would never be done.
+                    let new = |p: &PathBuf| {
+                        scan.lists_folder(p) && !before.is_some_and(|b| b.lists_folder(p))
+                    };
+                    r.missed |= r.changed.iter().any(new);
+                    self.take_scan(ti, scan);
+                    changed = true;
+                }
+                r.running = None;
+                if r.changed.is_empty() && !r.missed {
+                    continue;
+                }
+                // Counted from here, so a slow disk rests between two scans.
+                r.since = now;
+                r.due = settled(now, now);
+            }
+            if now < r.due {
+                tx.wake_at(r.due);
+            } else if let Some(scan) = self.tabs[ti].scan.clone() {
+                let (send, found) = channel();
+                let (folder, waker) = (r.folder.clone(), self.waker.clone());
+                r.asked = Arc::new((std::mem::take(&mut r.changed), r.missed));
+                let asked = r.asked.clone();
+                let look = move || {
+                    let _ = catch_unwind(AssertUnwindSafe(|| {
+                        let _ = send.send(files::scan_changed(&folder, &scan, &asked));
+                    }));
+                    drop(send);
+                    if let Some(waker) = waker {
+                        waker();
+                    }
+                };
+                let thread = std::thread::Builder::new().name("scan".into());
+                #[cfg(test)]
+                let thread = if NO_THREAD.get() { thread.stack_size(1 << 60) } else { thread };
+                if thread.spawn(look).is_err() {
+                    tx.wake_at(now);
+                }
+                (r.missed, r.running) = (false, Some(found));
+            }
+            self.rescans.push(r);
         }
         changed
     }
@@ -1382,7 +1568,8 @@ impl App {
                 continue;
             }
             // Loaded once for all the panes that show it.
-            let loaded = LoadedDoc::from_text(r.path.clone(), 0, stamp, &text);
+            let loaded = LoadedDoc::new(&r.path, 0, stamp, &text);
+            crate::perf::note(&format!("parse {}", files::display_name(&r.path)), started);
             let found = self.find.as_ref().is_some_and(|f| stale.contains(&f.pane));
             for id in stale {
                 self.hold_place(id, tx);
@@ -1392,7 +1579,9 @@ impl App {
                     // A Notion page, opened before it was saved here.
                     let arrived =
                         doc.error.is_none() && p.doc.as_ref().is_some_and(|d| d.error.is_some());
-                    let reload = p.doc.reload(doc);
+                    let doc = doc.keeping(p.doc.take());
+                    let reload = doc.html && doc.error.is_none();
+                    p.doc = Some(doc);
                     if arrived && notion::page_id(&r.path).is_some() {
                         self.prefs = prefs::update(|p| p.note_recent(&r.path));
                         self.watch_dirty = true;
@@ -1420,23 +1609,38 @@ impl App {
             if self.zoomed.is_some_and(|z| !crate::zoom::shows(self, z)) {
                 self.zoomed = None;
             }
+            self.let_pictures_go(true);
             tx.set_title(self.window_title());
         }
         changed
     }
 
-    /// Scans tab `ti`'s folder again, keeping the Files tree's open folders, and searches it
-    /// again.
+    /// Scans tab `ti`'s folder again, for every tab on it, keeping the Files trees' open folders.
     fn rescan_tab(&mut self, ti: usize) {
-        let tab = &mut self.tabs[ti];
-        if let Some(folder) = &tab.folder {
-            let scan = files::scan_folder(folder);
-            tab.files.rescan(&scan.tree);
-            tab.scan = Some(scan);
+        if let Some(folder) = &self.tabs[ti].folder {
+            self.take_scan(ti, files::scan_folder(folder));
         }
-        self.folder_search.rescan();
+    }
+
+    /// Shows a new `scan` of tab `ti`'s folder in every tab on it.
+    fn take_scan(&mut self, ti: usize, scan: Scan) {
+        if let Some(folder) = self.tabs[ti].folder.clone() {
+            self.share_scan(&folder, scan);
+        }
         // New folders in it need watching.
         self.watch_dirty = true;
+    }
+
+    /// Shows a new `scan` of `folder` in every tab on it, and searches it again.
+    fn share_scan(&mut self, folder: &Path, scan: Scan) {
+        // What was waiting is in it, and what a thread finds is older.
+        self.rescans.retain(|r| r.folder != folder);
+        let scan = Arc::new(scan);
+        for tab in self.tabs.iter_mut().filter(|t| t.folder.as_deref() == Some(folder)) {
+            tab.set_scan(scan.clone());
+        }
+        self.sync_files();
+        self.folder_search.rescan();
     }
 
     // MARK: Opening
@@ -1449,14 +1653,14 @@ impl App {
             Some(t) => (t.folder.clone(), t.scan.clone()),
             None => (None, None),
         };
-        let files = scan.as_ref().map(|s| FilesTree::new(&s.tree)).unwrap_or_default();
         self.tabs.push(Tab {
             id,
             panes: vec![Pane::new(pane)],
             focus: 0,
             folder,
             scan,
-            files,
+            files: OnceCell::new(),
+            open: Vec::new(),
             split: 0.5,
         });
         self.active = self.tabs.len() - 1;
@@ -1492,12 +1696,14 @@ impl App {
     pub fn open_in_front(&mut self, path: &Path, new_tab: bool, tx: &mut Tx) {
         let pane = self.tab().pane().id;
         self.open_document(pane, path, None, new_tab, tx);
+        // One that's there already stays as it is, but for the pictures it lacks.
+        self.retry_pictures(self.tab().pane().id);
     }
 
     /// The tab a newly opened document goes in: an empty current tab, else (with "open in
     /// tabs") a new one, else the current one. An already open document is selected instead.
     fn tab_for_new_document(&mut self, force_new: bool) -> usize {
-        if self.tab().pane().doc.is_nothing() {
+        if self.tab().pane().doc.is_none() {
             return self.active;
         }
         if force_new || self.prefs.open_in_tabs { self.add_tab() } else { self.active }
@@ -1515,9 +1721,13 @@ impl App {
     /// shows its README, which may be the next path).
     fn open_or_select(&mut self, path: &Path) {
         let path = files::normalize(path);
-        if let Some(ti) = self.tab_showing(&path) {
+        let mut panes =
+            self.tabs.iter().enumerate().flat_map(|(ti, t)| t.panes.iter().map(move |p| (ti, p)));
+        if let Some((ti, id)) =
+            panes.find(|(_, p)| p.path() == Some(path.as_path())).map(|(ti, p)| (ti, p.id))
+        {
             self.active = ti;
-            self.read_front();
+            self.retry_pictures(id);
             return;
         }
         if path.is_dir() {
@@ -1535,14 +1745,14 @@ impl App {
         let first = first_document(&scan.tree, &folder);
         let tab = self.tab_mut();
         tab.folder = Some(folder.clone());
-        tab.files = FilesTree::new(&scan.tree);
-        tab.scan = Some(scan);
+        (tab.files, tab.open) = Default::default();
+        self.share_scan(&folder, scan);
         self.prefs = prefs::update(|p| {
             p.note_recent(&folder);
             p.sidebar_open = true;
             p.sidebar_mode = SidebarMode::Files;
         });
-        if self.tab().pane().doc.is_nothing()
+        if self.tab().pane().doc.is_none()
             && let Some(first) = first
         {
             let id = self.tab().pane().id;
@@ -1563,24 +1773,33 @@ impl App {
         let path = files::normalize(path);
         let version = self.id();
         let Some(pane) = self.pane_mut(id) else { return };
-        if pane.path() == Some(path.as_path()) {
+        let here = pane.path() == Some(path.as_path());
+        if here && !pane.opening() {
             return;
         }
-        if let Some(here) = pane.here() {
-            pane.back.push(here);
+        if let Some(d) = pane.doc.as_ref().filter(|_| !here) {
+            pane.back.push(Location { path: d.path.clone(), row: pane.visible.start, offset: 0.0 });
             pane.forward.clear();
         }
         let loaded = LoadedDoc::load(&path, version);
         let ok = loaded.error.is_none();
-        pane.doc = Shown::Read(loaded);
+        pane.doc = Some(loaded);
         pane.visible = 0..0;
         pane.place = vec![rune::ScrollAnchor::new(reader::row_key(id, 0), 0.0)];
         self.find_origin = 0;
+        // Other panes needn't wait for it any longer either.
+        if self.reading.remove(&path).is_some()
+            && let Some(doc) = self.pane(id).and_then(|p| p.doc.clone())
+        {
+            self.give_to_waiting(&doc);
+        }
         if ok {
-            self.prefs = prefs::update(|p| p.note_recent(&path));
+            if !here {
+                self.prefs = prefs::update(|p| p.note_recent(&path));
+            }
             recents::opened(&path);
         }
-        self.assets_dirty = true;
+        self.retry_pictures(id);
         self.watch_dirty = true;
         self.refresh_find();
     }
@@ -1719,10 +1938,9 @@ impl App {
     }
 
     pub fn window_title(&self) -> String {
-        match &self.tab().pane().doc {
-            Shown::Nothing => "Mdow".into(),
-            Shown::Unread { path, .. } => files::display_name(path),
-            Shown::Read(d) => d.title(),
+        match self.tab().pane().doc.as_ref() {
+            Some(d) => d.title(),
+            None => "Mdow".into(),
         }
     }
 
@@ -1732,7 +1950,10 @@ impl App {
         if i < self.tabs.len() {
             crate::perf::mark(format!("switch to tab {}", i + 1));
             self.active = i;
-            self.read_front();
+            let st = self.read_style();
+            let panes = self.tabs[i].panes.iter();
+            let docs: Vec<_> = panes.filter_map(|p| Some(p.doc.as_ref()?.doc.clone())).collect();
+            self.media.shown_again(|| pictures_in(&docs, &st));
             self.close_find();
             tx.set_title(self.window_title());
         }
@@ -1743,7 +1964,7 @@ impl App {
             return;
         }
         if self.tabs.len() == 1 {
-            if self.tabs[0].pane().doc.is_nothing() {
+            if self.tabs[0].pane().doc.is_none() {
                 tx.close_window();
                 return;
             }
@@ -1755,7 +1976,6 @@ impl App {
             if self.active > i || self.active >= self.tabs.len() {
                 self.active = self.active.saturating_sub(1);
             }
-            self.read_front();
         }
         self.close_find();
         self.watch_dirty = true;
@@ -1892,18 +2112,22 @@ impl App {
             self.notion_told = None;
             notion::read(&page, true);
         }
-        if self.pane(id).is_some_and(|p| p.doc.is_unread(&path)) {
-            // It's being read, maybe from before now: it's looked at again once it's in.
-            self.changed_unread.extend(path.file_name().map(OsString::from));
+        if self.pane(id).is_some_and(Pane::opening) {
+            // What's on its way may be from before now.
+            self.files_changed = true;
             return;
         }
         self.hold_place(id, tx);
         let version = self.id();
         let Some(pane) = self.pane_mut(id) else { return };
-        if pane.doc.reload(LoadedDoc::load(&path, version)) {
+        let doc = LoadedDoc::load(&path, version).keeping(pane.doc.take());
+        let html = doc.html && doc.error.is_none();
+        pane.doc = Some(doc);
+        if html {
             crate::webview::reload(&self.key, id);
         }
-        self.assets_dirty = true;
+        self.retry_pictures(id);
+        self.let_pictures_go(true);
         self.refresh_find();
     }
 
@@ -2026,20 +2250,22 @@ impl App {
 
     fn history(&mut self, forward: bool, tx: &mut Tx) {
         self.note_place(self.tab().pane().id, !forward, tx);
-        let version = self.id();
         let pane = self.tab_mut().pane_mut();
         let id = pane.id;
         let Some(loc) = (if forward { pane.forward.pop() } else { pane.back.pop() }) else {
             return;
         };
-        if let Some(here) = pane.here() {
+        let loaded = self.load(&loc.path);
+        let pane = self.tab_mut().pane_mut();
+        if let Some(d) = &pane.doc {
+            let here = Location { path: d.path.clone(), row: pane.visible.start, offset: 0.0 };
             if forward { pane.back.push(here) } else { pane.forward.push(here) }
         }
-        pane.doc = Shown::Read(LoadedDoc::load(&loc.path, version));
+        pane.doc = Some(loaded);
         pane.visible = 0..0;
         pane.place = vec![rune::ScrollAnchor::new(reader::row_key(id, loc.row as u32), loc.offset)];
         self.find_origin = loc.row;
-        self.assets_dirty = true;
+        self.retry_pictures(id);
         self.watch_dirty = true;
         self.refresh_find();
         tx.instant();
@@ -2347,21 +2573,15 @@ impl App {
                 tx.read_anchors(rows, 1, |_: &mut App, place, tx| {
                     place.into_iter().for_each(|anchor| tx.scroll_to_anchor(anchor));
                 });
-                let id = self.id();
-                let tab = self.tab_mut();
-                if tab.panes.len() > 1 {
+                if self.tab().panes.len() > 1 {
+                    let tab = self.tab_mut();
                     tab.panes.truncate(1);
                     tab.focus = 0;
                 } else {
-                    let mut pane = Pane::new(id);
-                    pane.doc = match &tab.pane().doc {
-                        Shown::Nothing => Shown::Nothing,
-                        // The read under way is for both.
-                        Shown::Unread { path, .. } => {
-                            Shown::Unread { path: path.clone(), asked: true }
-                        }
-                        Shown::Read(doc) => Shown::Read(LoadedDoc::load(&doc.path, id)),
-                    };
+                    let mut pane = Pane::new(self.id());
+                    let path = self.tab().pane().path().map(Path::to_path_buf);
+                    pane.doc = path.map(|path| self.load(&path));
+                    let tab = self.tab_mut();
                     tab.panes.push(pane);
                     tab.focus = 1;
                 }
@@ -2714,7 +2934,7 @@ impl App {
         let id = self.id();
         let tab = self.tab_mut();
         let mut pane = Pane::new(id);
-        pane.doc = Shown::Read(LoadedDoc::load(path, id));
+        pane.doc = Some(LoadedDoc::load(path, id));
         tab.panes.truncate(1);
         tab.panes.push(pane);
         tab.focus = 1;

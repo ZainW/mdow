@@ -47,6 +47,13 @@ describe('PLATFORM_SCRIPT', () => {
 })
 
 describe('downloadUrl', () => {
+  it('has each system’s own file', () => {
+    const base = 'https://github.com/ZainW/mdow/releases/download/v2.2.0'
+    expect(downloadUrl('2.2.0', 'mac')).toBe(`${base}/Mdow-2.2.0-macOS-Apple-Silicon.zip`)
+    expect(downloadUrl('2.2.0', 'windows')).toBe(`${base}/Mdow-2.2.0-Windows-x64-Setup.exe`)
+    expect(downloadUrl('2.2.0', 'linux')).toBe(`${base}/Mdow-2.2.0-Linux-x64.AppImage`)
+  })
+
   const workflow = readFileSync(
     join(__dirname, '../../../../.github/workflows/release.yml'),
     'utf8',

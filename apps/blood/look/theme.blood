@@ -394,7 +394,7 @@ priv fn fingerprint(p: Palette) -> u32 {
 }
 
 /// The palette as Blood must be given it to look as Rune paints it. Rune lays one colour over
-/// another in sRGB and Blood in linear light, so each wash has its opacity solved again for the
+/// another in sRGB, and Blood too except on Windows (`kit.MIXES_ENCODED`); there each wash has its opacity solved again for the
 /// surface it lies on (`kit.for_blend`). Everything public here has been through this. A wash of
 /// a view's own, Rust's `p.text.alpha(0.1)`, is `p.wash(p.text, 0.1)`.
 priv fn painted(p: Palette) -> Palette {

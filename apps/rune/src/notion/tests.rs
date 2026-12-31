@@ -26,7 +26,16 @@ pub struct Server {
     /// The other token's member.
     pub alt_owner: Mutex<&'static str>,
     pub alt_name: Mutex<&'static str>,
+    /// The parts it left out of the text, by id.
+    left_out: Mutex<Vec<String>>,
+    part: Mutex<Arc<Part>>,
+    /// How many parts it's being asked for, and the most there were at once.
+    asking: Mutex<(usize, usize)>,
 }
+
+/// What it answers to the `n`th request for a part: `None` drops the connection, and a string is
+/// sent as it is, which isn't JSON.
+type Part = dyn Fn(&str, usize) -> Option<(u16, Value)> + Send + Sync;
 
 fn page(id: &str, title: &str, parent: Value, edited: &str) -> Value {
     json!({
@@ -36,6 +45,36 @@ fn page(id: &str, title: &str, parent: Value, edited: &str) -> Value {
 }
 
 impl Server {
+    /// Makes the page a long one: `text` with `n` parts left out before it.
+    fn leave_out(&self, n: usize, text: &str) {
+        let ids: Vec<_> = (1..=n).map(part_id).collect();
+        let tags: String = ids.iter().map(|id| tag(id) + "\n").collect();
+        *self.text.lock().unwrap() = format!("{tags}\n{text}");
+        *self.left_out.lock().unwrap() = ids;
+    }
+
+    /// Answers each request for a part with `part`.
+    fn parts(&self, part: impl Fn(&str, usize) -> Option<(u16, Value)> + Send + Sync + 'static) {
+        *self.part.lock().unwrap() = Arc::new(part);
+    }
+
+    fn times_asked(&self, id: &str) -> usize {
+        let path = format!("/v1/pages/{id}/markdown");
+        self.asked.lock().unwrap().iter().filter(|line| line.contains(&path)).count()
+    }
+
+    fn part(&self, id: &str) -> Option<(u16, Value)> {
+        let part = self.part.lock().unwrap().clone();
+        {
+            let mut asking = self.asking.lock().unwrap();
+            asking.0 += 1;
+            asking.1 = asking.1.max(asking.0);
+        }
+        let answer = part(id, self.times_asked(id));
+        self.asking.lock().unwrap().0 -= 1;
+        answer
+    }
+
     fn answer(&self, request: &str, body: &str) -> (u16, Value) {
         if self.down.load(std::sync::atomic::Ordering::SeqCst) {
             return (404, json!({}));
@@ -75,7 +114,9 @@ impl Server {
                 (200, json!({"results": results, "has_more": false}))
             }
             _ if path.starts_with(&format!("/v1/pages/{PROPOSAL}/markdown")) => {
-                (200, json!({"markdown": *self.text.lock().unwrap()}))
+                let left_out = self.left_out.lock().unwrap().clone();
+                let text = self.text.lock().unwrap().clone();
+                (200, json!({"markdown": text, "unknown_block_ids": left_out}))
             }
             _ if path == format!("/v1/pages/{PROPOSAL}") => (200, proposal),
             _ => (404, json!({"message": "Could not find page"})),
@@ -109,11 +150,19 @@ impl Server {
         if self.offline.load(std::sync::atomic::Ordering::SeqCst) {
             return;
         }
-        let (status, answer) = self.answer(&request, &String::from_utf8_lossy(&bytes[head..]));
-        let answer = answer.to_string();
+        let part = self.left_out.lock().unwrap().iter().find(|id| request.contains(*id)).cloned();
+        let answer = match part {
+            Some(id) => self.part(&id),
+            None => Some(self.answer(&request, &String::from_utf8_lossy(&bytes[head..]))),
+        };
+        let Some((status, answer)) = answer else { return };
+        let answer = match answer {
+            Value::String(raw) => raw,
+            json => json.to_string(),
+        };
         let _ = write!(
             stream,
-            "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
+            "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nRetry-After: 0\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
             answer.len()
         );
     }
@@ -133,6 +182,9 @@ pub fn serve(root: &Path) -> Arc<Server> {
         name: Mutex::new("Acme"),
         alt_owner: Mutex::new("u1"),
         alt_name: Mutex::new("Other"),
+        left_out: Mutex::default(),
+        part: Mutex::new(Arc::new(|id, _| found_part(id))),
+        asking: Mutex::default(),
     });
     let serving = server.clone();
     std::thread::spawn(move || {
@@ -169,6 +221,46 @@ pub fn connect_and_list() {
 fn read_now(id: &str) {
     read(id, true);
     wait("read", || !matches!(reading(id), Reading::Loading));
+}
+
+fn part_id(n: usize) -> String {
+    format!("{n:032x}")
+}
+
+fn tag(id: &str) -> String {
+    format!("<unknown url=\"https://www.notion.so/{PROPOSAL}#{id}\" alt=\"paragraph\"/>")
+}
+
+/// What stands for a part that isn't there.
+fn see(id: &str) -> String {
+    format!("[See paragraph in Notion](https://www.notion.so/{PROPOSAL}#{id})")
+}
+
+/// A part's text: "Part 7."
+fn found_part(id: &str) -> Option<(u16, Value)> {
+    let n = usize::from_str_radix(id, 16).unwrap();
+    Some((200, json!({"markdown": format!("Part {n}.\n")})))
+}
+
+/// Keeps whoever calls the function waiting until the flag is set.
+fn gate() -> (Arc<std::sync::atomic::AtomicBool>, impl Fn() + Send + Sync + 'static) {
+    let open = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let seen = open.clone();
+    (open, move || wait("let through", || seen.load(std::sync::atomic::Ordering::SeqCst)))
+}
+
+fn open(gate: &std::sync::atomic::AtomicBool) {
+    gate.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+fn saved_text() -> String {
+    std::fs::read_to_string(page_path(PROPOSAL)).unwrap_or_default()
+}
+
+/// The saved page: what `line` gives for each of its `n` parts, then `end`.
+fn with_parts(n: usize, line: impl Fn(usize) -> String, end: &str) -> String {
+    let parts: String = (1..=n).map(|n| line(n) + "\n\n").collect();
+    format!("# Move ingest to queues\n\n{parts}{end}\n")
 }
 
 #[test]
@@ -347,6 +439,194 @@ fn a_connection_outlives_the_app_until_it_is_ended() {
     assert!(!dir.join("notion").exists(), "the saved pages go too");
 }
 
+/// Connected, with a page saved, and its titles and token too.
+fn with_a_saved_page(dir: &Path) -> Arc<Server> {
+    let server = serve(dir);
+    connect_and_list();
+    read_now(PROPOSAL);
+    wait("saved", || dir.join("notion/library.json").is_file());
+    server
+}
+
+#[test]
+fn disconnecting_takes_the_pages_away_at_once_and_deletes_them_after() {
+    let dir = crate::tests::TempDir::new("notion-leaving");
+    let server = with_a_saved_page(&dir);
+    let (n, path) = (shared(), page_path(PROPOSAL));
+    let old = n.leaving().join(PROPOSAL).join(PAGE_FILE);
+
+    // Nothing is deleted while this is held, as when that takes long.
+    let saving = n.saving.lock().unwrap();
+    disconnect();
+    assert!(!n.root.exists(), "the pages and the titles are gone from where they're read");
+    assert!(old.is_file(), "the window didn't wait for them to be deleted");
+    disconnect();
+    assert!(!n.root.exists() && old.is_file(), "a second time changes nothing");
+
+    // Connected again at once, by the same member.
+    *server.text.lock().unwrap() = "New.\n".into();
+    connect(TOKEN.into());
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(status(), Status::Connecting, "it waits until the old pages are deleted");
+    assert_eq!((account().pages, path.exists()), (0, false), "and shows none of them");
+    drop(saving);
+    wait("connected", || status() == Status::On);
+    assert!(!n.leaving().exists());
+    read_now(PROPOSAL);
+    drop(n.saving.lock().unwrap());
+    assert!(std::fs::read_to_string(&path).unwrap().contains("New."), "the new page stays");
+
+    disconnect();
+    wait("deleted", || !n.leaving().exists());
+    assert!(!n.root.exists());
+    wait("the token deleted", || n.credentials.read(SERVICE).unwrap().is_none());
+}
+
+#[test]
+fn the_pages_are_deleted_though_connecting_again_was_given_up() {
+    let dir = crate::tests::TempDir::new("notion-given-up");
+    let _server = with_a_saved_page(&dir);
+    let n = shared();
+    let saving = n.saving.lock().unwrap();
+    disconnect();
+    connect(TOKEN.into());
+    cancel();
+    drop(saving);
+    wait("deleted", || !n.leaving().exists());
+    assert!(!n.root.exists());
+    assert_eq!(status(), Status::Off);
+}
+
+#[test]
+fn pages_that_cannot_be_moved_are_deleted_on_the_spot() {
+    let dir = crate::tests::TempDir::new("notion-unmoved");
+    let _server = with_a_saved_page(&dir);
+    let n = shared();
+    // Something is there already.
+    std::fs::create_dir_all(n.leaving().join("page")).unwrap();
+    let saving = n.saving.lock().unwrap();
+    disconnect();
+    assert!(!n.root.exists());
+    assert!(!n.leaving().join(PROPOSAL).exists(), "it wasn't moved there");
+    drop(saving);
+    wait("deleted", || !n.leaving().exists());
+}
+
+#[test]
+fn quitting_waits_until_the_pages_are_deleted() {
+    let dir = crate::tests::TempDir::new("notion-quitting");
+    let _server = with_a_saved_page(&dir);
+    let n = shared();
+    // With nothing to delete it waits for nothing.
+    let saving = n.saving.lock().unwrap();
+    finish_deleting();
+    disconnect();
+    assert!(n.leaving().exists());
+    // The titles were being saved, which makes the folder again.
+    make_private(&n.root).unwrap();
+    replace(&n.library_file(), b"{}").unwrap();
+    drop(saving);
+    finish_deleting();
+    assert!(!n.leaving().exists() && !n.root.exists());
+    assert_eq!(n.credentials.read(SERVICE).unwrap(), None);
+}
+
+#[test]
+fn quitting_deletes_the_pages_though_the_keychain_never_answers() {
+    let dir = crate::tests::TempDir::new("notion-keychain");
+    let _server = with_a_saved_page(&dir);
+    let n = shared();
+    // Held as by a thread that waits for the keychain.
+    let _saving = n.saving.lock().unwrap();
+    disconnect();
+    assert!(n.leaving().exists());
+    finish_deleting();
+    assert!(!n.leaving().exists() && !n.root.exists());
+}
+
+#[test]
+fn pages_still_there_when_mdow_was_killed_are_deleted_at_the_next_start() {
+    let dir = crate::tests::TempDir::new("notion-quit");
+    let kept = ["notion/page.md", "notion.deleting2/page.md", "other/page.md"].map(|f| dir.join(f));
+    for file in &kept {
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, "kept").unwrap();
+    }
+    for on in [false, true] {
+        reopen("http://127.0.0.1:1", &dir, Credentials::memory());
+        let n = shared();
+        let page = n.leaving().join(PROPOSAL);
+        std::fs::create_dir_all(&page).unwrap();
+        std::fs::write(page.join(PAGE_FILE), "private").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(dir.join("other"), page.join("link")).unwrap();
+        n.start(on);
+        wait("deleted", || !n.leaving().exists());
+    }
+    // The folder being a link itself, only the link goes.
+    #[cfg(unix)]
+    {
+        reopen("http://127.0.0.1:1", &dir, Credentials::memory());
+        std::os::unix::fs::symlink(dir.join("other"), shared().leaving()).unwrap();
+        shared().start(false);
+        wait("the link deleted", || shared().leaving().symlink_metadata().is_err());
+    }
+    for file in &kept {
+        assert_eq!(std::fs::read_to_string(file).unwrap(), "kept", "{}", file.display());
+    }
+}
+
+#[test]
+fn nothing_under_way_is_written_after_disconnecting() {
+    let dir = crate::tests::TempDir::new("notion-late");
+    let _server = with_a_saved_page(&dir);
+    let n = shared();
+    let (epoch, way) = {
+        let st = n.lock();
+        (st.epoch, st.way.clone().unwrap())
+    };
+    let saving = n.saving.lock().unwrap();
+    disconnect();
+    // A page read before that has its answer only now.
+    assert_eq!(n.download(epoch, &way, PROPOSAL), Ok(()));
+    assert!(!n.root.exists());
+    // The titles were being saved, which makes the folder again.
+    make_private(&n.root).unwrap();
+    replace(&n.library_file(), b"{}").unwrap();
+    drop(saving);
+    wait("deleted", || !n.root.exists() && !n.leaving().exists());
+    n.save_library(epoch);
+    assert!(!n.root.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn another_member_is_told_when_the_last_ones_pages_cannot_be_deleted() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = crate::tests::TempDir::new("notion-undeleted");
+    let server = with_a_saved_page(&dir);
+    let n = shared();
+    let set = |page: &Path, mode| {
+        std::fs::set_permissions(page, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    set(&n.root.join(PROPOSAL), 0o500);
+    *server.owner.lock().unwrap() = "u2";
+    for _ in 0..2 {
+        connect(TOKEN.into());
+        wait("told", || account().problem.is_some());
+        assert!(account().problem.unwrap().contains("couldn’t delete the pages"));
+        assert_ne!(library().owner, "u2");
+    }
+    for root in [n.leaving(), n.root.clone()] {
+        if root.join(PROPOSAL).exists() {
+            set(&root.join(PROPOSAL), 0o700);
+        }
+    }
+    connect(TOKEN.into());
+    wait("connected", || library().owner == "u2");
+    assert!(!page_path(PROPOSAL).exists() && !n.leaving().exists());
+}
+
 #[test]
 fn a_failed_keychain_write_deletes_the_old_token() {
     let dir = crate::tests::TempDir::new("notion-failed-write");
@@ -362,6 +642,13 @@ fn a_failed_keychain_write_deletes_the_old_token() {
     wait("new account", || status() == Status::On && library().owner == "u2");
     assert!(!account().kept);
     assert!(credentials.read(SERVICE).unwrap().is_none(), "the old token is deleted");
+
+    // It's saved after it's connected.
+    let saved = shared().library_file();
+    wait("the new account saved", || {
+        let saved = std::fs::read(&saved).unwrap_or_default();
+        serde_json::from_slice::<Library>(&saved).is_ok_and(|saved| saved.owner == "u2")
+    });
 
     let base = shared().api.base.clone();
     reopen(&base, &dir, credentials);
@@ -612,6 +899,339 @@ fn a_token_the_keychain_could_not_keep_lasts_while_notion_is_off() {
     assert!(shared().lock().resting.is_none(), "disconnecting lets go of it");
 }
 
+#[test]
+fn a_long_pages_text_is_there_before_the_parts_left_out_of_it() {
+    let dir = crate::tests::TempDir::new("notion-parts");
+    let server = serve(&dir);
+    connect_and_list();
+    // More than are asked for, some of which the token's owner may not see.
+    server.leave_out(25, "The end.\n");
+    let (go, held) = gate();
+    let hidden = |n: usize| n % 3 == 1;
+    server.parts(move |id, _| {
+        held();
+        if hidden(usize::from_str_radix(id, 16).unwrap()) {
+            return Some((404, json!({"code": "object_not_found"})));
+        }
+        found_part(id)
+    });
+    read(PROPOSAL, true);
+    wait("asked for", || server.asking.lock().unwrap().0 == 1);
+    assert_eq!(saved_text(), with_parts(25, |n| see(&part_id(n)), "The end."));
+    assert_eq!(reading(PROPOSAL), Reading::Loading);
+    open(&go);
+    wait("read", || reading(PROPOSAL) == Reading::Done);
+    let line = |n| if hidden(n) || n > 20 { see(&part_id(n)) } else { format!("Part {n}.") };
+    assert_eq!(saved_text(), with_parts(25, line, "The end."));
+    let asked = (1..=25).map(|n| server.times_asked(&part_id(n))).collect::<Vec<_>>();
+    assert_eq!((asked.iter().sum::<usize>(), asked[19]), (20, 1), "each once");
+    assert_eq!(server.asking.lock().unwrap().1, 1, "one at a time");
+}
+
+#[test]
+fn a_saved_copy_stays_until_the_parts_of_the_new_one_are_here() {
+    let dir = crate::tests::TempDir::new("notion-parts-saved");
+    let server = serve(&dir);
+    connect_and_list();
+    server.leave_out(4, "Before.\n");
+    read_now(PROPOSAL);
+    let before = with_parts(4, |n| format!("Part {n}."), "Before.");
+    assert_eq!(saved_text(), before);
+
+    server.leave_out(4, "After.\n");
+    let (go, held) = gate();
+    server.parts(move |id, _| {
+        held();
+        found_part(id)
+    });
+    read(PROPOSAL, true);
+    wait("asked for", || server.asking.lock().unwrap().0 == 1);
+    assert_eq!(saved_text(), before);
+    open(&go);
+    wait("read", || reading(PROPOSAL) == Reading::Done);
+    assert_eq!(saved_text(), before.replace("Before", "After"));
+}
+
+#[test]
+fn quitting_with_parts_on_their_way_leaves_a_page_that_is_completed_later() {
+    let dir = crate::tests::TempDir::new("notion-parts-quit");
+    let server = serve(&dir);
+    let (base, credentials) = (shared().api.base.clone(), shared().credentials.clone());
+    connect_and_list();
+    wait("the titles saved", || Arc::strong_count(&shared()) == 2);
+    server.leave_out(4, "The end.\n");
+    let (go, held) = gate();
+    server.parts(move |id, _| {
+        held();
+        found_part(id)
+    });
+    read(PROPOSAL, true);
+    wait("asked for", || server.asking.lock().unwrap().0 == 1);
+    // What's on the disk now is what the next launch finds.
+    let page = format!("notion/{PROPOSAL}/page.md");
+    let next = crate::tests::TempDir::new("notion-parts-next");
+    std::fs::create_dir_all(next.join(&page).parent().unwrap()).unwrap();
+    for file in ["notion/library.json", &page] {
+        std::fs::copy(dir.join(file), next.join(file)).unwrap();
+    }
+    let files = std::fs::read_dir(dir.join(&page).parent().unwrap()).unwrap().count();
+    assert_eq!(files, 1, "and nothing else");
+
+    let text = with_parts(4, |n| see(&part_id(n)), "The end.");
+    reopen("http://127.0.0.1:1", &next, credentials.clone());
+    shared().start(true);
+    wait("taken up", || status() == Status::On);
+    read_now(PROPOSAL);
+    assert_eq!(reading(PROPOSAL), Reading::Failed(Error::Offline));
+    assert_eq!(saved_text(), text, "each part leads to Notion until it's here");
+
+    open(&go);
+    reopen(&base, &next, credentials);
+    shared().start(true);
+    wait("taken up", || status() == Status::On);
+    read_now(PROPOSAL);
+    assert_eq!(reading(PROPOSAL), Reading::Done);
+    assert_eq!(saved_text(), with_parts(4, |n| format!("Part {n}."), "The end."));
+}
+
+#[test]
+fn turning_notion_off_with_parts_on_their_way_saves_no_more() {
+    let dir = crate::tests::TempDir::new("notion-parts-off");
+    let server = serve(&dir);
+    connect_and_list();
+    server.leave_out(4, "The end.\n");
+    let (go, held) = gate();
+    server.parts(move |id, _| {
+        held();
+        found_part(id)
+    });
+    read(PROPOSAL, true);
+    wait("asked for", || server.asking.lock().unwrap().0 == 1);
+    follow(false);
+    open(&go);
+    // Its thread has a hold on it until it's done.
+    let n = shared();
+    wait("over", || Arc::strong_count(&n) == 2);
+    assert_eq!(saved_text(), with_parts(4, |n| see(&part_id(n)), "The end."));
+}
+
+#[test]
+fn a_picture_whose_link_expired_is_asked_for_with_the_next_one() {
+    let dir = crate::tests::TempDir::new("notion-expired");
+    let server = serve(&dir);
+    connect_and_list();
+    // The first link has expired, as Notion's do an hour after they were signed.
+    let host = TcpListener::bind("127.0.0.1:0").unwrap();
+    let at = host.local_addr().unwrap();
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let seen = asked.clone();
+    std::thread::spawn(move || {
+        for mut stream in host.incoming().flatten() {
+            let mut request = Vec::new();
+            let mut byte = [0];
+            while !request.ends_with(b"\r\n\r\n") && stream.read(&mut byte).unwrap_or(0) == 1 {
+                request.push(byte[0]);
+            }
+            let request = String::from_utf8_lossy(&request).into_owned();
+            let link = request.split(' ').nth(1).unwrap_or_default().to_string();
+            let (status, body) = if link.ends_with("=1") { (403, "Expired") } else { (200, "PNG") };
+            seen.lock().unwrap().push(link);
+            let length = body.len();
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status} X\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{body}"
+            );
+        }
+    });
+    let link = |n| format!("/a.png?X-Amz-Signature={n}");
+    let picture = |n| format!("![A chart](https://{at}{})\n", link(n));
+    server.leave_out(2, &picture(1));
+    read_now(PROPOSAL);
+    assert_eq!(reading(PROPOSAL), Reading::Done);
+    let text = saved_text();
+    let name = text.split_once("![A chart](").unwrap().1.split(')').next().unwrap();
+    assert!(text.contains("Part 2.") && name.starts_with("image-"), "{text}");
+    let file = page_path(PROPOSAL).with_file_name(name);
+    assert!(!file.exists());
+    assert_eq!(*asked.lock().unwrap(), [link(1)]);
+
+    server.leave_out(2, &picture(2));
+    read_now(PROPOSAL);
+    assert_eq!(*asked.lock().unwrap(), [link(1), link(2)]);
+    assert_eq!(std::fs::read(&file).unwrap(), b"PNG");
+    assert_eq!(saved_text(), text, "it's under the same name");
+}
+
+/// Numbers that are the same each time, from a seed.
+struct Dice(u64);
+
+impl Dice {
+    fn roll(&mut self, sides: usize) -> usize {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        ((z ^ (z >> 31)) % sides as u64) as usize
+    }
+}
+
+/// What asking for a part comes to, by its id and the page it's for.
+fn random_part(seed: u64, id: &str, host: &str) -> (usize, String) {
+    let n = u64::from_str_radix(&id[id.len() - 4..], 16).unwrap();
+    let mut dice = Dice(seed ^ (n << 32));
+    let kind = dice.roll(12);
+    let text = match dice.roll(5) {
+        0 => format!("Part {n}, with {} in it.\n", tag(&part_id(dice.roll(30) + 1))),
+        1 => format!("![P{n}](https://{host}/{n}.png?X-Amz-Signature={seed})\n"),
+        2 => format!("<toggle>\nPart {n}\n\nInside.\n</toggle>\n"),
+        3 => String::new(),
+        _ => format!("Part {n}.\n\n- one\n- two\n"),
+    };
+    (kind, text)
+}
+
+/// Random pages with random parts, delays and failures end up as they did when nothing was saved
+/// before all the parts were in: the text, and what's on the disk. `MDOW_NOTION_CASES` runs more.
+#[test]
+fn random_pages_end_up_as_if_their_parts_had_been_waited_for() {
+    let var = |k: &str, or| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(or);
+    let (cases, first) = (var("MDOW_NOTION_CASES", 40), var("MDOW_NOTION_SEED", 1));
+    let dir = crate::tests::TempDir::new("notion-random");
+    let server = serve(&dir);
+    connect_and_list();
+    // No picture is to be had: it hangs up on whoever asks.
+    let hangs_up = TcpListener::bind("127.0.0.1:0").unwrap();
+    let host = hangs_up.local_addr().unwrap().to_string();
+    std::thread::spawn(move || hangs_up.incoming().for_each(drop));
+    let folder = page_path(PROPOSAL).parent().unwrap().to_path_buf();
+    let offline = |on| server.offline.store(on, std::sync::atomic::Ordering::SeqCst);
+    let page = |text: &str| {
+        let library = library();
+        let title_of = |id: &str| library.get(id).map(|e| e.title.clone());
+        let cx = markdown::Context { page_url: &page_url(PROPOSAL), title_of: &title_of };
+        let done = markdown::convert(text, &cx);
+        (format!("# Move ingest to queues\n\n{}", done.text), done.images)
+    };
+    let mut early_seen = 0;
+    for seed in first..first + cases {
+        let mut dice = Dice(seed);
+        // Notion's ids come with dashes and without, and so do the addresses in its tags.
+        let dashed =
+            |id: &str| [&id[..8], &id[8..12], &id[12..16], &id[16..20], &id[20..]].join("-");
+        let (mut text, mut listed) = (String::new(), Vec::new());
+        for n in 1..=dice.roll(26) {
+            let id = part_id(n);
+            let tag = match dice.roll(4) {
+                0 => format!("<unknown url=\"https://notion.com/{TEAM}#{id}\" />"),
+                1 => format!(
+                    "<unknown url=\"https://www.notion.so/{}\" alt=\"toggle\"/>",
+                    dashed(&id)
+                ),
+                _ => tag(&id),
+            };
+            text += &match dice.roll(8) {
+                0 => format!("<callout icon=\"!\">\n{tag}\n</callout>\n"),
+                1 => format!("Before {tag} after.\n\n"),
+                2 => format!("- one\n- {tag}\n\n"),
+                3 => format!("{tag}\n{tag}\n"),
+                // Listed, but nowhere in the text.
+                4 => "Nothing here.\n\n".into(),
+                5 => {
+                    format!("![A](https://{host}/a{n}.png?X-Amz-Signature={seed})\n\n{tag}\n")
+                }
+                _ => format!("{tag}\n"),
+            };
+            if dice.roll(8) > 0 {
+                let at = dice.roll(listed.len() + 1);
+                listed.insert(at, if dice.roll(2) == 0 { dashed(&id) } else { id });
+            }
+        }
+        text += &format!("The end of {seed}.\n");
+
+        // Each listed part in turn, for the first tag that has its id.
+        let mut whole = text.clone();
+        for id in listed.iter().take(20) {
+            let id = id.replace('-', "");
+            let tags = whole.match_indices("<unknown ").map(|(at, _)| at);
+            let ends = |at: usize| at + whole[at..].find("/>").unwrap() + 2;
+            let mut tags = tags.map(|at| at..ends(at));
+            let Some(at) = tags.find(|at| whole[at.clone()].replace('-', "").contains(&id)) else {
+                continue;
+            };
+            let (kind, part) = random_part(seed, &id, &host);
+            if kind > 4 {
+                whole.replace_range(at, &part);
+            }
+        }
+        *server.text.lock().unwrap() = text.clone();
+        *server.left_out.lock().unwrap() = listed;
+        let (asked_before, pictures) = (Mutex::new(HashMap::new()), host.clone());
+        server.parts(move |id, _| {
+            let (kind, text) = random_part(seed, id, &pictures);
+            std::thread::sleep(Duration::from_micros(kind as u64 * 150));
+            let mut asked = asked_before.lock().unwrap();
+            let times = asked.entry(id.to_string()).or_insert(0);
+            *times += 1;
+            match kind {
+                0 => None,
+                1 => Some((404, json!({"code": "object_not_found"}))),
+                2 => Some((500, json!({"code": "internal_server_error"}))),
+                3 => Some((200, json!("<html>Sign in</html>"))),
+                4 => Some((200, json!({"object": "page_markdown"}))),
+                5 if *times < 3 => Some((429, json!({"code": "rate_limited"}))),
+                _ => Some((200, json!({"markdown": text}))),
+            }
+        });
+
+        let (early, (whole, images)) = (page(&text).0, page(&whole));
+        let kept = if dice.roll(2) == 0 {
+            let _ = std::fs::remove_dir_all(&folder);
+            None
+        } else {
+            std::fs::read_to_string(page_path(PROPOSAL)).ok()
+        };
+        // Pictures that are there already: one of this page's, and one it no longer has.
+        if kept.is_some() {
+            let one = images.first().map(|(_, name)| name.as_str());
+            for name in one.into_iter().chain(["image-old.png"]) {
+                std::fs::write(folder.join(name), "saved").unwrap();
+            }
+        }
+        let files = || -> HashSet<String> {
+            let files = std::fs::read_dir(&folder).into_iter().flatten().flatten();
+            files.map(|e| e.file_name().to_string_lossy().into_owned()).collect()
+        };
+        let mut expected = files();
+        expected.retain(|file| images.iter().any(|(_, name)| name == file));
+        expected.insert("page.md".into());
+        let down = dice.roll(10) == 0;
+        offline(down);
+        read(PROPOSAL, true);
+        wait("read", || {
+            let state = reading(PROPOSAL);
+            // The window may look at any moment.
+            if let Ok(now) = std::fs::read_to_string(page_path(PROPOSAL)) {
+                let known = Some(&now) == kept.as_ref()
+                    || !down && (now == whole || kept.is_none() && now == early);
+                assert!(known, "seed {seed}: {now}");
+            }
+            state != Reading::Loading
+        });
+        let now = std::fs::read_to_string(page_path(PROPOSAL)).ok();
+        if down {
+            assert_eq!((reading(PROPOSAL), now), (Reading::Failed(Error::Offline), kept));
+            continue;
+        }
+        early_seen += usize::from(kept.is_none() && early != whole);
+        assert_eq!((reading(PROPOSAL), now), (Reading::Done, Some(whole)), "seed {seed}");
+        assert_eq!(files(), expected, "seed {seed}");
+    }
+    // Other seeds may have fewer, and are as right.
+    if (cases, first) == (40, 1) {
+        assert!(early_seen > 8, "{early_seen} had something to wait for");
+    }
+}
+
 /// Reads through a stand-in for `ntn`, a shell script answering from files in a folder.
 #[cfg(unix)]
 mod by_ntn {
@@ -644,6 +1264,7 @@ echo "$NOTION_WORKSPACE_ID $2 $(cat)" >> asked
 case "$2" in
   /v1/users/me) cat me;;
   /v1/search) cat search;;
+  /v1/pages/cccc*/markdown*) [ -f next ] && mv next me; cat part;;
   */markdown*) cat markdown;;
   /v1/pages/aaaa*) [ -f page ] && cat page && exit 0
     echo "error: Public API request failed (404 Not Found object_not_found): No" >&2; exit 5;;
@@ -869,6 +1490,26 @@ esac
     }
 
     #[test]
+    fn parts_someone_else_is_shown_are_not_kept() {
+        let fake = Fake::new("ntn-parts");
+        fake.put("me", &Fake::me("u1"));
+        let text = format!("Mine.\n\n{}\n", tag(TEAM));
+        let page = json!({"markdown": text, "unknown_block_ids": [TEAM]});
+        fake.put("markdown", &page.to_string());
+        fake.put("part", &json!({"markdown": "The part.\n"}).to_string());
+        connect_ntn();
+        wait("listed", || account().listed);
+        read_now(PROPOSAL);
+        assert!(saved_text().contains("The part."));
+
+        std::fs::remove_file(page_path(PROPOSAL)).unwrap();
+        fake.put("next", &Fake::me("u2"));
+        read(PROPOSAL, true);
+        wait("noticed", || status() == Status::Expired);
+        assert!(saved_text().contains("Mine.") && !saved_text().contains("The part."));
+    }
+
+    #[test]
     fn a_page_is_not_missing_because_its_reader_is_unknown() {
         let fake = Fake::new("ntn-refused");
         fake.put("me", &Fake::me("u1"));
@@ -1043,6 +1684,33 @@ mod in_a_window {
     }
 
     #[test]
+    fn parts_that_come_above_leave_the_place_being_read_alone() {
+        use crate::tests::{read_into, reading as place, tall};
+        let dir = crate::tests::TempDir::new("notion-parts-window");
+        let server = serve(&dir);
+        connect_and_list();
+        server.leave_out(20, &tall(0, 40));
+        let (go, held) = gate();
+        server.parts(move |_, _| {
+            held();
+            let text = "Came later. ".repeat(80);
+            Some((200, json!({"markdown": format!("## Later\n\n{text}\n")})))
+        });
+        let mut rt = runtime();
+        rt.update(|s, tx| s.open_in_front(&page_path(PROPOSAL), false, tx));
+        run(&mut rt, "the text", shown);
+        rt.frame(0.05);
+        assert!(text(&rt).contains("See paragraph in Notion"));
+        let before = read_into(&mut rt, 2400.0);
+        open(&go);
+        let headings = |s: &App| s.tab().pane().doc.as_ref().unwrap().doc.headings.len();
+        run(&mut rt, "the parts", |s| headings(s) == 21);
+        rt.frame(0.05);
+        assert_eq!(place(&rt), before);
+        assert!(!text(&rt).contains("See paragraph in Notion"));
+    }
+
+    #[test]
     fn a_page_that_cannot_be_read_says_why() {
         let dir = crate::tests::TempDir::new("notion-missing");
         let _server = serve(&dir);
@@ -1077,6 +1745,32 @@ mod in_a_window {
         assert_eq!(rt.state.notion_page().as_deref(), Some(PROPOSAL));
         rt.update(|s, tx| s.run(Cmd::Back, tx));
         assert_eq!(rt.state.tab().pane().path(), Some(file.as_path()));
+    }
+
+    #[test]
+    fn a_page_in_a_tab_goes_before_it_is_deleted_and_comes_back_new() {
+        let dir = crate::tests::TempDir::new("notion-tab-leaving");
+        let server = serve(&dir);
+        connect_and_list();
+        let mut rt = runtime();
+        search_for(&mut rt, "queues ingest");
+        enter(&mut rt);
+        run(&mut rt, "it arrives", shown);
+
+        let n = shared();
+        let saving = n.saving.lock().unwrap();
+        disconnect();
+        run(&mut rt, "its text goes", |s| !shown(s));
+        rt.frame(0.05);
+        assert!(text(&rt).contains("Connect Notion") && !text(&rt).contains("Polling is"));
+        assert!(n.leaving().exists(), "though it isn't deleted yet");
+        drop(saving);
+
+        *server.text.lock().unwrap() = "Decided on queues.\n".into();
+        connect(TOKEN.into());
+        run(&mut rt, "it's read again", shown);
+        rt.frame(0.05);
+        assert!(text(&rt).contains("Decided on queues"));
     }
 
     #[test]

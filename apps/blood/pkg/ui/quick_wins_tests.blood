@@ -101,13 +101,11 @@ test "encode_gpu_stamps_run_polarity_from_backdrop_and_theme" {
     assert (sh_light.core.fb.runs[2u64].align & 48u8) == ui.engine.RUN_ON_LIGHT
 }
 
-test "quick_wins_2polarity_radii_and_sync_tx" {
+// Windows alone still weighs a stem by what's behind it.
+test "text is as heavy on dark as on light on Windows" {
+    if std.os.target_os() != 2u8 { return }
     provide { ui.WindowHost } {
-        assert ui.PRESENT_SYNC_TX == 16u64 && (ui.PRESENT_SYNC_TX & ui.PRESENT_OFFSCREEN) == 0u64
         if ui.host_capabilities().is_empty() { return }
-
-        // 1. 2-polarity Retina text stem weight balance across both Dark theme (RUN_ON_DARK) and
-        //    Light theme (RUN_ON_LIGHT), including shared #73787F Faint ink and saturated accents.
         let tsh = ui.Window.open(360.0, 48.0, "GammaJudge", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless { scale: ui.BackingScale.Retina2x })
         defer tsh.close()
         assert tsh.is_open()
@@ -131,8 +129,15 @@ test "quick_wins_2polarity_radii_and_sync_tx" {
             let ratio = w / dol_black
             assert ratio >= 0.94 && ratio <= 1.06
         }
+    }
+}
 
-        // 2. Asymmetric per-corner radii [TL=28, TR=0, BR=14, BL=0] + flush_sync + midline continuity
+test "quick_wins_radii_and_sync_tx" {
+    provide { ui.WindowHost } {
+        assert ui.PRESENT_SYNC_TX == 16u64 && (ui.PRESENT_SYNC_TX & ui.PRESENT_OFFSCREEN) == 0u64
+        if ui.host_capabilities().is_empty() { return }
+
+        // Asymmetric per-corner radii [TL=28, TR=0, BR=14, BL=0] + flush_sync + midline continuity
         //    on asymmetric glass and narrow shadowed rects.
         let qsh = ui.Window.open(120.0, 180.0, "RadiiJudge", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless { scale: ui.BackingScale.Scale1x })
         defer qsh.close()

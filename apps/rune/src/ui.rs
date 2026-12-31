@@ -1,7 +1,7 @@
 //! The window: a header with the window buttons, tabs and actions; the sidebar; and the document
 //! on a rounded card of paper, with find floating over it.
 
-use crate::app::{App, Cmd, DRAWN_DARK, FindState, SYSTEM_DARK, Shown};
+use crate::app::{App, Cmd, DRAWN_DARK, FindState, SYSTEM_DARK};
 use crate::icons;
 use crate::platform::{self, SHOW_IN_FILES, keys};
 use crate::reader;
@@ -38,7 +38,13 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
                 .skip_delay(0.3),
         );
     }
-    s.window_width.set(cx.window_width());
+    let width = cx.window_width();
+    if s.window_width.replace(width) != width
+        && let Some(waker) = &s.waker
+    {
+        // Pictures may need more pixels, which `poll` asks for.
+        waker();
+    }
     let mut layer: Vec<El> = Vec::new();
     if let Some(kind) = s.panel {
         let mut body = crate::sheets::window_view(s, kind, &p, &k, &mut layer);
@@ -278,7 +284,7 @@ fn header(s: &App, cx: &mut Cx<App>, p: &Palette, k: &rune_kit::Kit, layer: &mut
         )
         .child(
             chrome_button(&icons::MORE, "More Actions")
-                .disabled(s.tab().pane().doc.is_nothing())
+                .disabled(s.tab().pane().doc.is_none())
                 .build(k)
                 .key("more")
                 .has_popup(rune::HasPopup::Menu)
@@ -366,14 +372,13 @@ fn card(s: &App, cx: &mut Cx<App>, p: &Palette, k: &rune_kit::Kit) -> El {
         let pane_width = if split { (width - 1.0) * share } else { width };
         let id = pane.id;
         let content = match &pane.doc {
-            Shown::Nothing => {
+            None => {
                 let height = cx.layout_size(&format!("pane-{id}")).map_or(0.0, |z| z[1]);
                 crate::welcome::view(s, p, height)
             }
-            Shown::Unread { path, .. } => reader::opening(path, id, p),
-            Shown::Read(d) if d.error.is_some() => reader::error(d.error.unwrap(), &d.path, id, p),
+            Some(d) if d.error.is_some() => reader::error(d.error.unwrap(), &d.path, id, p),
             // WebKit draws the page, in a native view.
-            Shown::Read(d) if d.html => {
+            Some(d) if d.html => {
                 let mut page = el().w_full().grow(1.0).min_h(0.0);
                 if let Some(slot) = s.web_slots.get(&id) {
                     page = page.native_view(slot);
@@ -388,7 +393,7 @@ fn card(s: &App, cx: &mut Cx<App>, p: &Palette, k: &rune_kit::Kit) -> El {
                     .pt(if finding { 56.0 } else { 0.0 })
                     .child(page)
             }
-            Shown::Read(d) => reader::document(s, id, d, pane_width, p),
+            Some(d) => reader::document(s, id, d, pane_width, p),
         };
         let mut c = col()
             .key(format!("pane-{id}"))

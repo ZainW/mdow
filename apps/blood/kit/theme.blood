@@ -83,9 +83,9 @@ pub fn contrast(a: ui.Color, b: ui.Color) -> f32 {
     (std.num.max<f32>(la, lb) + 0.05) / (std.num.min<f32>(la, lb) + 0.05)
 }
 
-/// Whether the renderer lays one colour over another in sRGB, as Rune does. It does on Linux; on a
-/// Mac it mixes in linear light, and `for_blend` makes up for it.
-pub const MIXES_ENCODED: bool = std.os.target() is .Linux
+/// Whether the renderer lays one colour over another in sRGB, as Rune does. It does on Linux and
+/// a Mac; Blood's Windows renderer mixes in linear light, and `for_blend` makes up for it.
+pub const MIXES_ENCODED: bool = std.os.target() is .Linux || std.os.target() is .MacOs
 
 /// `top` laid over an opaque `bottom`: the colour a translucent fill comes to on a surface.
 pub fn over(top: ui.Color, bottom: ui.Color) -> ui.Color {
@@ -109,7 +109,7 @@ fn dec(v: f32) -> f32 {
 
 /// A translucent colour as it must be painted over the opaque `bg` to look as Rune paints it.
 /// Rune lays one colour over another in sRGB, as CSS does, and Mdow's washes (a hover, a
-/// hairline, a diff tint) were chosen there. On a Mac Blood lays them in linear light, where white at 12%
+/// hairline, a diff tint) were chosen there. In linear light (`MIXES_ENCODED`) white at 12%
 /// over a dark card comes out nearly twice as bright. This solves the alpha again, as Rune's
 /// `theme::srgb_equivalent` does, and then the colour, so the result over `bg` is exactly the one
 /// meant; over a ground near it, near enough. Every wash in a `Pal` has been through it, against the
@@ -152,8 +152,8 @@ pub fn Pal.scrim(p: kit.Pal) -> ui.Color {
     if p.dark { for_blend(shade(0.25), p.chrome) } else { on(p.text, 0.3, p.chrome) }
 }
 
-/// The fill behind selected text: the accent at a fifth (rune-kit's `Kit::selection`).
-pub fn Pal.selection(p: kit.Pal) -> ui.Color { on(p.accent, 0.2, p.paper) }
+/// The fill behind selected text: the accent at 30% (rune-kit's `Kit::selection`).
+pub fn Pal.selection(p: kit.Pal) -> ui.Color { on(p.accent, 0.3, p.paper) }
 
 /// The focus ring: the accent at 55%.
 pub fn Pal.focus(p: kit.Pal) -> ui.Color { on(p.accent, 0.55, p.paper) }

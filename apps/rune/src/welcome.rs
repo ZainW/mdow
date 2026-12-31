@@ -36,13 +36,16 @@ fn action(
         .radius(p.r(9.0))
 }
 
+/// How many recents have a card.
+pub const CARDS: usize = 6;
+
 /// The page, at least `height` tall so it sits in the middle, and scrolling in a small window.
 pub fn view(s: &App, p: &Palette, height: f32) -> El {
     let k = p.kit();
     let mut recent = col().w_full().max_w(452.0).gap(6.0);
     let known = recents::known();
     let items = s.prefs.recents.iter().map(|p| (p.clone(), known.kind(p)));
-    let items: Vec<_> = items.filter(|(_, kind)| *kind != Kind::Gone).take(6).collect();
+    let items: Vec<_> = items.filter(|(_, kind)| *kind != Kind::Gone).take(CARDS).collect();
     let listed = !items.is_empty();
     if listed {
         recent = recent.child(
