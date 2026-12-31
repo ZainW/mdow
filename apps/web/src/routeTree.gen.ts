@@ -74,10 +74,18 @@ export interface FileRoutesById {
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths: '/' | '/changelog' | '/download' | '/docs/$' | '/get/$system' | '/docs/'
+  fullPaths:
+    '/' | '/changelog' | '/download' | '/docs/$' | '/get/$system' | '/docs/'
   fileRoutesByTo: FileRoutesByTo
   to: '/' | '/changelog' | '/download' | '/docs/$' | '/get/$system' | '/docs'
-  id: '__root__' | '/' | '/changelog' | '/download' | '/docs/$' | '/get/$system' | '/docs/'
+  id:
+    | '__root__'
+    | '/'
+    | '/changelog'
+    | '/download'
+    | '/docs/$'
+    | '/get/$system'
+    | '/docs/'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
