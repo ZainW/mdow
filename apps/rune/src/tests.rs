@@ -833,17 +833,21 @@ fn a_folder_swapped_before_a_thread_looks_shows_what_is_in_it_now() {
         let mut rt = open();
         let new = dir.join(name);
         swap(&mut rt, &new, "first.md");
-        let give = hold_scan(&mut rt, &dir);
+        let (send, found) = hold_scan(&mut rt, &dir);
         swap(&mut rt, &new, "second.md");
-        give(&mut rt);
+        send.send(Some(found)).unwrap();
+        rt.frame(0.0);
         assert!(lists(&rt, new.join("first.md")));
         settle(&mut rt);
         assert!(lists(&rt, new.join("second.md")) && !lists(&rt, new.join("first.md")), "{name}");
     }
 }
 
-/// Starts the scan that's due, and holds what it finds until that's called.
-fn hold_scan(rt: &mut Runtime<App>, dir: &Path) -> impl FnOnce(&mut Runtime<App>) + use<> {
+/// Starts the scan that's due, and holds it: what it finds, and where to send that.
+fn hold_scan(
+    rt: &mut Runtime<App>,
+    dir: &Path,
+) -> (std::sync::mpsc::Sender<Option<crate::files::Scan>>, crate::files::Scan) {
     let before = crate::files::scans_in(dir);
     let (send, held) = std::sync::mpsc::channel();
     // A frame may look twice, and take what the thread found in between.
@@ -856,11 +860,7 @@ fn hold_scan(rt: &mut Runtime<App>, dir: &Path) -> impl FnOnce(&mut Runtime<App>
         assert!(began.elapsed().as_secs() < 60, "the scan never started");
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
-    let found = crate::files::scan_folder(&crate::files::normalize(dir));
-    move |rt| {
-        send.send(Some(found)).unwrap();
-        rt.frame(0.0);
-    }
+    (send, crate::files::scan_folder(&crate::files::normalize(dir)))
 }
 
 #[test]
@@ -879,10 +879,11 @@ fn what_is_written_during_each_scan_doesnt_scan_for_ever() {
         change(rt, folder);
     };
     add(&mut rt, &dir.join("first.md"));
-    let give = hold_scan(&mut rt, &dir);
+    let (send, found) = hold_scan(&mut rt, &dir);
     write(&mut rt, &dir.join("guide"));
     let before = crate::files::scans_in(&dir);
-    give(&mut rt);
+    send.send(Some(found)).unwrap();
+    rt.frame(0.0);
     settle(&mut rt);
     assert_eq!(crate::files::scans_in(&dir), before, "nothing listed came or went");
     assert!(rt.state.rescans.is_empty());
@@ -891,9 +892,10 @@ fn what_is_written_during_each_scan_doesnt_scan_for_ever() {
     std::fs::create_dir(&new).unwrap();
     add(&mut rt, &new.join("doc.md"));
     for _ in 0..2 {
-        let give = hold_scan(&mut rt, &dir);
+        let (send, found) = hold_scan(&mut rt, &dir);
         write(&mut rt, &new);
-        give(&mut rt);
+        send.send(Some(found)).unwrap();
+        rt.frame(0.0);
     }
     let before = crate::files::scans_in(&dir);
     settle(&mut rt);
@@ -1019,17 +1021,8 @@ fn what_changes_during_a_scan_is_scanned_once_after_it() {
     rt.update(|s, _| s.set_folder(&dir));
     rt.frame(1.0 / 60.0);
     // The first scan is held here, so it lasts as long as the test likes.
-    let (send, found) = std::sync::mpsc::channel();
-    let before = crate::files::scans_in(&dir);
     add(&mut rt, &dir.join("first.md"));
-    rt.frame(0.12);
-    let began = std::time::Instant::now();
-    while crate::files::scans_in(&dir) == before {
-        assert!(began.elapsed().as_secs() < 60, "the scan never started");
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
-    let first = crate::files::scan_folder(&crate::files::normalize(&dir));
-    rt.state.rescans[0].running = Some(found);
+    let (send, first) = hold_scan(&mut rt, &dir);
     let before = crate::files::scans_in(&dir);
     let path = |i: usize| dir.join(format!("new-{i}.md"));
     for i in 0..20 {
@@ -1063,12 +1056,9 @@ fn changes_missed_during_a_scan_are_looked_for_after_it() {
     for found in [true, false] {
         std::fs::write(&gone, "").unwrap();
         rt.update(|s, tx| s.run(Cmd::Reload, tx));
-        change(&mut rt, &gone);
-        rt.frame(0.12);
+        add(&mut rt, &dir.join(format!("{found}.md")));
         // Held here, as in the test above, with the document still in it.
-        let (send, held) = std::sync::mpsc::channel();
-        let older = crate::files::scan_folder(&crate::files::normalize(&dir));
-        rt.state.rescans[0].running = Some(held);
+        let (send, older) = hold_scan(&mut rt, &dir);
         std::fs::remove_file(&gone).unwrap();
         rt.state.watcher.missed = true;
         rt.frame(1.0 / 60.0);
@@ -1090,11 +1080,7 @@ fn a_scan_older_than_a_reload_or_of_a_folder_left_is_dropped() {
     let start = |rt: &mut Runtime<App>| {
         std::fs::write(&new, "").unwrap();
         change(rt, &new);
-        rt.frame(0.12);
-        assert!(rt.state.rescans[0].running.is_some());
-        let (send, held) = std::sync::mpsc::channel();
-        rt.state.rescans[0].running = Some(held);
-        let older = crate::files::scan_folder(&crate::files::normalize(&dir));
+        let (send, older) = hold_scan(rt, &dir);
         assert!(older.lists_document(&new));
         (send, older)
     };
@@ -1149,9 +1135,7 @@ fn a_folder_opened_again_is_searched_again() {
         let new = dir.join(format!("new-{n}.md"));
         std::fs::write(&new, "A needle.\n").unwrap();
         change(&mut rt, &new);
-        if scanning {
-            rt.frame(0.12);
-        }
+        let _held = scanning.then(|| hold_scan(&mut rt, &dir));
         assert_eq!(rt.state.rescans[0].running.is_some(), scanning);
         rt.update(|s, tx| {
             s.set_folder(&dir);
