@@ -356,3 +356,43 @@ test "a closed document's pictures go once the next one's have come and there ar
         assert wakes < 9
     }
 }
+
+test "pictures a reload takes out of an open document go when there are too many" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        // 43 MB each. Seven are within the limit, and eight aren't.
+        let made = image.png_encode(image.Image { w: 1400, h: 8000, pixels: Vec.filled(1400 * 8000 * 4, 90u8) })?
+        for i in 0..9 { std.sys.Fs.write("${dir.path()}/$i.png", made)? }
+        let path = "${dir.path()}/many.md"
+        write_pictures(path, 9)?
+        let r = settings_rig(false, 1000.0, 600.0, .Retina2x, [path.clone()])?
+        defer r.close()
+        for _ in 0..4 { r.frame(1.0 / 60.0) }
+        assert kept(r, dir.path()) == 9
+        write_pictures(path, 8)?
+        r.go(.Reload)
+        r.frame(1.0 / 60.0)
+        assert kept(r, dir.path()) == 8
+        // And when the app sees by itself that the file changed.
+        write_pictures(path, 7)?
+        r.update { mut _, mut s, mut tx => let _ = s.handle_changes([path.clone()], mut tx) }
+        for _ in 0..4 { r.frame(0.12) }
+        assert r.state().here().doc is .Some(d) && d.doc.blocks.len() == 7
+        assert kept(r, dir.path()) == 7
+    }
+}
+
+/// Writes a document of the first `n` pictures at `path`.
+priv fn write_pictures(path: str, n: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let text = ""
+    for i in 0..n { text.push("![]($i.png)\n\n") }
+    std.sys.write_text(path, text)?
+}
+
+/// How many of the nine pictures in `dir` are here.
+priv fn kept(r: Rig, dir: str) -> u64 {
+    let n: u64 = 0
+    for i in 0..9 { if r.state().media.get(media.image_key(.File("$dir/$i.png"))) is .Some(.Ready(_, _)) { n += 1 } }
+    n
+}

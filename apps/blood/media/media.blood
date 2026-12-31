@@ -93,10 +93,10 @@ pub struct Media {
     came: bool = false
     /// The bytes each picture takes.
     bytes: Map<str, u64> = Map.new()
-    /// Bytes came since `let_go` last looked.
+    /// Bytes came since `let_go` last looked, or a document was read again.
     pub grown: bool = false
     /// `let_go` has been through the documents since they changed, so what's here is theirs.
-    pub swept: bool = false
+    swept: bool = false
     /// The pictures on their way then that no document showed.
     late: Vec<str> = []
     /// The remote files of the pictures in `smaller`.
@@ -272,6 +272,12 @@ pub fn Media.let_go(mut m: Media, changed: bool, shown: || -> Set<str>) {
         if is_picture(key) && !shown.contains_str(key) && !(m.assets.get_view_str(key) is .Some(.Pending)) { gone.push(key.clone()) }
     }
     for key in gone { m.forget(key) }
+}
+
+/// An open document may have lost pictures: the next `let_go` goes through them all.
+pub fn Media.reread(mut m: Media) {
+    m.swept = false
+    m.grown = true
 }
 
 pub fn Media.request_image(mut m: Media, src: doc.ImageSrc) {

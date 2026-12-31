@@ -964,7 +964,7 @@ priv fn App.reload_changed(mut s: App, mut g: Shared, mut tx: Tx) -> bool needs 
             }
         }
         s.assets_dirty = true
-        s.media.swept = false
+        s.media.reread()
         changed = true
     }
     if changed {

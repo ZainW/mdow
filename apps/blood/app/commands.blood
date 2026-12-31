@@ -342,7 +342,7 @@ priv fn App.reload_pane(mut s: App, mut g: Shared, id: u64) needs { std.sys.Fs }
     }
     s.hold_place(id)
     s.assets_dirty = true
-    s.media.swept = false
+    s.media.reread()
     s.refresh_find()
 }
 
