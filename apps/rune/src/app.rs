@@ -16,13 +16,13 @@ use rune_kit::CopyButtonState;
 use rune_kit::headless::{ToastEffect, ToastEvent, ToastPage, ToastStack};
 use rune_kit::shell::TabDragState;
 use std::cell::OnceCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, TryRecvError, channel};
-use std::time::SystemTime;
+use std::sync::mpsc::{self, Receiver, TryRecvError, channel};
+use std::time::{Duration, Instant, SystemTime};
 
 /// Everything a menu item, a key or another window can ask a window to do.
 // Some of these are only sent by the Mac's menu bar and web views.
@@ -135,6 +135,7 @@ pub struct Location {
     pub offset: f64,
 }
 
+#[derive(Clone)]
 pub struct LoadedDoc {
     pub path: PathBuf,
     pub doc: Arc<Doc>,
@@ -160,18 +161,29 @@ impl LoadedDoc {
         let started = std::time::Instant::now();
         let path = files::normalize(path);
         let modified = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
-        let html = files::is_html(&path);
-        let (doc, error) = match files::read_document(&path) {
-            Ok(text) => (doc::parse(&text, &path), None),
+        let loaded = LoadedDoc::new(&path, version, modified, files::read_document(&path));
+        crate::perf::note(&format!("parse {}", files::display_name(&path)), started);
+        loaded
+    }
+
+    /// The document at `path` with `text`, or why there's none.
+    fn new(
+        path: &Path,
+        version: u64,
+        modified: Option<SystemTime>,
+        text: Result<String, ErrorKind>,
+    ) -> LoadedDoc {
+        let html = files::is_html(path);
+        let (doc, error) = match text {
+            Ok(text) => (doc::parse(&text, path), None),
             Err(e) => (Doc::default(), Some(e)),
         };
         // The Mac shows the page itself in a web view. Elsewhere there's no WebKit to lean on,
         // so the page is read as a document: converted to markdown and drawn like any other.
         let html = html && crate::platform::MAC;
         let gaps = doc::gaps(&doc.blocks);
-        crate::perf::note(&format!("parse {}", files::display_name(&path)), started);
         LoadedDoc {
-            path,
+            path: path.to_path_buf(),
             rows: (0..doc.blocks.len() as u32).collect(),
             doc: Arc::new(doc),
             gaps,
@@ -198,6 +210,18 @@ impl LoadedDoc {
     }
 }
 
+/// How long the window waits for the document of a tab that comes forward. Later than that, it
+/// shows when it comes.
+const FORWARD_WAIT: Duration = Duration::from_millis(if cfg!(test) { 5 } else { 100 });
+
+#[cfg(test)]
+thread_local! {
+    pub static NO_READ_THREAD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// What a thread has read: a document, or none for one that isn't there.
+pub(crate) type Read = (PathBuf, Option<LoadedDoc>);
+
 pub struct Pane {
     pub id: u64,
     pub doc: Option<LoadedDoc>,
@@ -222,6 +246,11 @@ impl Pane {
 
     pub fn path(&self) -> Option<&Path> {
         self.doc.as_ref().map(|d| d.path.as_path())
+    }
+
+    /// Its document is one of the last session's that a thread is still to read.
+    fn opening(&self) -> bool {
+        self.doc.as_ref().is_some_and(|d| d.error == Some(ErrorKind::Opening))
     }
 
     fn first_left(&self, place: &[rune::ScrollAnchor]) -> Option<usize> {
@@ -506,6 +535,14 @@ pub struct App {
     looked_for: usize,
     recents_revision: u64,
     saved_session: Vec<PathBuf>,
+    /// The last session's documents that threads are still to read, and whether one has been
+    /// asked for by itself, its tab having come forward. Panes show these as `ErrorKind::Opening`.
+    /// One that's opened meanwhile is read at once, and no longer among them: so nobody has
+    /// scrolled in any of these yet, and a late answer is for nobody.
+    reading: HashMap<PathBuf, bool>,
+    pub(crate) reads: (mpsc::Sender<Read>, mpsc::Receiver<Read>),
+    /// Files have changed since the window opened: what's read may be from before.
+    files_changed: bool,
 }
 
 thread_local! {
@@ -589,12 +626,158 @@ impl App {
             looked_for: 0,
             recents_revision: 0,
             saved_session: Vec::new(),
+            reading: HashMap::new(),
+            reads: mpsc::channel(),
+            files_changed: false,
         };
         app.add_tab();
         for path in paths {
             app.open_or_select(&path);
         }
         app
+    }
+
+    /// The last session's tabs, with the last document that's still there in front. The others
+    /// are read once the window is up.
+    pub fn restore(key: String, mut paths: Vec<PathBuf>) -> App {
+        if !prefs::get().open_in_tabs {
+            // They all go in one tab, through its history.
+            paths.retain(|p| p.exists());
+            return App::new(key, paths);
+        }
+        while paths.last().is_some_and(|p| !p.exists()) {
+            paths.pop();
+        }
+        let mut app = App::new(key, Vec::new());
+        let Some(front) = paths.pop() else { return app };
+        let front = files::normalize(&front);
+        let mut paths: Vec<_> = paths.iter().map(|p| files::normalize(p)).collect();
+        paths.retain(|path| app.reading.insert(path.clone(), false).is_none());
+        for path in &paths {
+            app.active = app.tab_for_new_document(false);
+            if *path == front {
+                // This earlier tab is the one that comes forward.
+                app.show(path);
+                continue;
+            }
+            let doc = app.load(path);
+            let pane = app.tab_mut().pane_mut();
+            pane.place = vec![rune::ScrollAnchor::new(reader::row_key(pane.id, 0), 0.0)];
+            pane.doc = Some(doc);
+        }
+        app.prefs = prefs::update(|p| paths.iter().for_each(|path| p.note_recent(path)));
+        app.open_or_select(&front);
+        app
+    }
+
+    /// Reads the documents that `restore` left, in the order of their tabs.
+    pub(crate) fn read_behind(&self) {
+        let paths = self.session().into_iter().filter(|p| self.reading.contains_key(p));
+        self.read_on_thread(paths.collect());
+    }
+
+    /// Reads `paths` on a thread, or here if there can't be one. Those that aren't there are told
+    /// first, all together.
+    fn read_on_thread(&self, paths: Vec<PathBuf>) {
+        let (reads, waker) = (self.reads.0.clone(), self.waker.clone());
+        let read = move || {
+            let tell = |read: Read| {
+                let _ = reads.send(read);
+                waker.iter().for_each(|wake| wake());
+            };
+            let (there, gone): (Vec<_>, Vec<_>) = paths.into_iter().partition(|p| p.exists());
+            gone.into_iter().for_each(|path| tell((path, None)));
+            for path in there {
+                let doc = LoadedDoc::load(&path, 0);
+                tell((path, Some(doc)));
+            }
+        };
+        // As much stack as the main thread has, for what's nested deep.
+        let thread = std::thread::Builder::new().stack_size(8 << 20);
+        #[cfg(test)]
+        let thread = if NO_READ_THREAD.get() { thread.stack_size(1 << 60) } else { thread };
+        if thread.spawn(read.clone()).is_err() {
+            read();
+        }
+    }
+
+    /// Takes in what the threads have read, after asking for the front tab's document if it's
+    /// still to come. Returns whether that shows.
+    fn take_reads(&mut self, tx: &mut Tx) -> bool {
+        let mut until = Instant::now();
+        let opening = self.tab().panes.iter().filter(|p| p.opening()).filter_map(Pane::path);
+        let opening = opening.map(Path::to_path_buf).collect::<Vec<_>>();
+        for path in opening {
+            if self.reading.insert(path.clone(), true) == Some(false) {
+                self.read_on_thread(vec![path]);
+                until = Instant::now() + FORWARD_WAIT;
+            }
+        }
+        let mut shows = false;
+        while let Ok((path, doc)) =
+            self.reads.1.recv_timeout(until.saturating_duration_since(Instant::now()))
+        {
+            // One that came forward may be read twice.
+            let Some(asked) = self.reading.remove(&path) else { continue };
+            let there = doc.is_some();
+            if !there && !asked {
+                let id = self.tab().id;
+                self.tabs.retain(|t| !t.pane().opening() || t.pane().path() != Some(&path));
+                self.active = self.tabs.iter().position(|t| t.id == id).unwrap_or(0);
+                self.watch_dirty = true;
+                shows = true;
+                continue;
+            }
+            let doc =
+                doc.unwrap_or_else(|| LoadedDoc::new(&path, 0, None, Err(ErrorKind::NotFound)));
+            if doc.error.is_none() {
+                recents::opened(&path);
+            }
+            let shown = self.give_to_waiting(&doc);
+            if shown && self.files_changed {
+                let now = self.clock;
+                self.reloads.push(Reload {
+                    path: path.clone(),
+                    due: now,
+                    since: now,
+                    doubted: false,
+                });
+            }
+            self.assets_dirty = true;
+            if self.tab().panes.iter().any(|p| p.path() == Some(&path)) {
+                until = Instant::now();
+                shows = true;
+            }
+        }
+        if shows {
+            self.refresh_find();
+            tx.set_title(self.window_title());
+        }
+        shows
+    }
+
+    /// Shows `doc` in the panes that wait for it. Returns whether there are any.
+    fn give_to_waiting(&mut self, doc: &LoadedDoc) -> bool {
+        let mut shown = false;
+        for pane in self.tabs.iter_mut().flat_map(|t| &mut t.panes) {
+            if pane.opening() && pane.path() == Some(&doc.path) {
+                self.next_id += 1;
+                pane.doc = Some(LoadedDoc { version: self.next_id, ..doc.clone() });
+                shown = true;
+            }
+        }
+        shown
+    }
+
+    /// Document `path`: from the disk, unless a thread is still to read it, maybe from one that
+    /// doesn't answer.
+    fn load(&mut self, path: &Path) -> LoadedDoc {
+        let version = self.id();
+        if self.reading.contains_key(path) {
+            LoadedDoc::new(path, version, None, Err(ErrorKind::Opening))
+        } else {
+            LoadedDoc::load(path, version)
+        }
     }
 
     fn id(&mut self) -> u64 {
@@ -673,6 +856,7 @@ impl App {
         self.media.setup(waker.clone());
         self.watcher.setup(waker.clone());
         self.companion.setup(waker);
+        self.read_behind();
         notion::start();
     }
 
@@ -704,6 +888,7 @@ impl App {
             self.run(cmd, tx);
             changed = true;
         }
+        changed |= self.take_reads(tx);
         if prefs::revision() != self.prefs_revision {
             self.prefs_revision = prefs::revision();
             let recents_before = std::mem::take(&mut self.menu_recents);
@@ -883,10 +1068,12 @@ impl App {
             return changed;
         }
         self.notion_revision = revision;
+        self.files_changed = true;
         let now = self.clock;
         for doc in self.tabs.iter().flat_map(|t| &t.panes).filter_map(|p| p.doc.as_ref()) {
             let modified = || std::fs::metadata(&doc.path).and_then(|m| m.modified()).ok();
             if notion::page_id(&doc.path).is_some()
+                && !self.reading.contains_key(&doc.path)
                 && modified() != doc.modified
                 && self.reloads.iter().all(|r| r.path != doc.path)
             {
@@ -1172,11 +1359,13 @@ impl App {
         if !self.prefs.reload_on_change {
             return;
         }
+        self.files_changed = true;
         let open: HashSet<PathBuf> = self
             .tabs
             .iter()
             .flat_map(|t| t.panes.iter())
             .filter_map(Pane::path)
+            .filter(|path| !self.reading.contains_key(*path))
             // A folder that changed may have been swapped for one without the document.
             .filter(|path| real(path).ancestors().any(|at| changes.iter().any(|c| c == at)))
             .map(Path::to_path_buf)
@@ -1518,10 +1707,11 @@ impl App {
         let path = files::normalize(path);
         let version = self.id();
         let Some(pane) = self.pane_mut(id) else { return };
-        if pane.path() == Some(path.as_path()) {
+        let here = pane.path() == Some(path.as_path());
+        if here && !pane.opening() {
             return;
         }
-        if let Some(d) = &pane.doc {
+        if let Some(d) = pane.doc.as_ref().filter(|_| !here) {
             pane.back.push(Location { path: d.path.clone(), row: pane.visible.start, offset: 0.0 });
             pane.forward.clear();
         }
@@ -1531,8 +1721,16 @@ impl App {
         pane.visible = 0..0;
         pane.place = vec![rune::ScrollAnchor::new(reader::row_key(id, 0), 0.0)];
         self.find_origin = 0;
+        // Other panes needn't wait for it any longer either.
+        if self.reading.remove(&path).is_some()
+            && let Some(doc) = self.pane(id).and_then(|p| p.doc.clone())
+        {
+            self.give_to_waiting(&doc);
+        }
         if ok {
-            self.prefs = prefs::update(|p| p.note_recent(&path));
+            if !here {
+                self.prefs = prefs::update(|p| p.note_recent(&path));
+            }
             recents::opened(&path);
         }
         self.retry_pictures(id);
@@ -1848,6 +2046,11 @@ impl App {
             self.notion_told = None;
             notion::read(&page, true);
         }
+        if self.pane(id).is_some_and(Pane::opening) {
+            // What's on its way may be from before now.
+            self.files_changed = true;
+            return;
+        }
         self.hold_place(id, tx);
         let version = self.id();
         let Some(pane) = self.pane_mut(id) else { return };
@@ -1981,17 +2184,18 @@ impl App {
 
     fn history(&mut self, forward: bool, tx: &mut Tx) {
         self.note_place(self.tab().pane().id, !forward, tx);
-        let version = self.id();
         let pane = self.tab_mut().pane_mut();
         let id = pane.id;
         let Some(loc) = (if forward { pane.forward.pop() } else { pane.back.pop() }) else {
             return;
         };
+        let loaded = self.load(&loc.path);
+        let pane = self.tab_mut().pane_mut();
         if let Some(d) = &pane.doc {
             let here = Location { path: d.path.clone(), row: pane.visible.start, offset: 0.0 };
             if forward { pane.back.push(here) } else { pane.forward.push(here) }
         }
-        pane.doc = Some(LoadedDoc::load(&loc.path, version));
+        pane.doc = Some(loaded);
         pane.visible = 0..0;
         pane.place = vec![rune::ScrollAnchor::new(reader::row_key(id, loc.row as u32), loc.offset)];
         self.find_origin = loc.row;
@@ -2303,16 +2507,15 @@ impl App {
                 tx.read_anchors(rows, 1, |_: &mut App, place, tx| {
                     place.into_iter().for_each(|anchor| tx.scroll_to_anchor(anchor));
                 });
-                let id = self.id();
-                let tab = self.tab_mut();
-                if tab.panes.len() > 1 {
+                if self.tab().panes.len() > 1 {
+                    let tab = self.tab_mut();
                     tab.panes.truncate(1);
                     tab.focus = 0;
                 } else {
-                    let mut pane = Pane::new(id);
-                    if let Some(path) = tab.pane().path().map(Path::to_path_buf) {
-                        pane.doc = Some(LoadedDoc::load(&path, id));
-                    }
+                    let mut pane = Pane::new(self.id());
+                    let path = self.tab().pane().path().map(Path::to_path_buf);
+                    pane.doc = path.map(|path| self.load(&path));
+                    let tab = self.tab_mut();
                     tab.panes.push(pane);
                     tab.focus = 1;
                 }

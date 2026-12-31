@@ -178,7 +178,8 @@ fn outline(s: &App, p: &Palette, k: &rune_kit::Kit) -> El {
         return empty("Open a document to see its outline.", p);
     };
     if doc.error.is_some() {
-        if s.notion_page().is_some_and(|id| crate::notion::reading(&id).is_under_way()) {
+        let opening = doc.error == Some(crate::files::ErrorKind::Opening);
+        if opening || s.notion_page().is_some_and(|id| crate::notion::reading(&id).is_under_way()) {
             return empty("The outline appears with the page.", p);
         }
         return empty("No outline: this document couldn’t be opened.", p);

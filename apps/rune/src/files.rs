@@ -28,6 +28,8 @@ pub fn is_document(path: &Path) -> bool {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ErrorKind {
+    /// It's still being read.
+    Opening,
     NotFound,
     PermissionDenied,
     Deleted,
@@ -38,6 +40,7 @@ pub enum ErrorKind {
 impl ErrorKind {
     pub fn title(self) -> &'static str {
         match self {
+            ErrorKind::Opening => "Opening…",
             ErrorKind::NotFound => "Document not found",
             ErrorKind::Deleted => "Document moved or deleted",
             ErrorKind::PermissionDenied => "No permission to read this document",
@@ -47,6 +50,9 @@ impl ErrorKind {
     }
     pub fn body(self) -> &'static str {
         match self {
+            ErrorKind::Opening => {
+                "The disk it’s on is slow to answer. It shows here as soon as it’s read."
+            }
             ErrorKind::NotFound => {
                 "There’s no file at this path. It may have been moved, renamed or deleted."
             }
