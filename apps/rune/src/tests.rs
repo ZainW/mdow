@@ -2403,6 +2403,103 @@ fn a_document_changed_while_it_was_being_read_shows_as_it_is_now() {
     }
 }
 
+#[test]
+fn a_document_opened_while_it_was_being_read_is_kept_as_it_is_on_the_disk() {
+    let dir = fixture();
+    let paths = session_docs(&dir, 4);
+    let mut rt = restored(&paths);
+    // A share that answers nobody but the window.
+    let _reads = HeldReads::hold(&mut rt);
+    let text = |rt: &Runtime<App>, tab: usize| {
+        let doc = rt.state.tabs[tab].pane().doc.as_ref().unwrap();
+        doc.error.map_or(crate::reader::plain_text(&doc.doc), |e| format!("{e:?}"))
+    };
+    rt.update(|s, tx| s.select_tab(0, tx));
+    rt.frame(0.0);
+    assert_eq!(text(&rt, 0), "Opening");
+    rt.update(|s, tx| s.run(Cmd::CloseTab, tx));
+    rt.update(|s, tx| s.open_in_front(&paths[0], true, tx));
+    // And one that another tab still waits for.
+    rt.update(|s, tx| s.open_in_front(&paths[1], true, tx));
+    rt.frame(0.0);
+    assert_eq!((text(&rt, 0).trim(), opening(&rt)), ("As it was.", 1), "that tab has it too");
+
+    for path in &paths[..2] {
+        std::fs::write(path, "It is now.\n").unwrap();
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(10);
+        std::fs::File::options().write(true).open(path).unwrap().set_modified(later).unwrap();
+    }
+    rt.update(|s, tx| {
+        s.handle_changes(&paths[..2], tx);
+    });
+    for _ in 0..5 {
+        rt.frame(0.2);
+    }
+    for tab in [0, 3, 4] {
+        assert_eq!(text(&rt, tab).trim(), "It is now.", "{tab}");
+    }
+    rt.update(|s, tx| s.run(Cmd::ToggleSplit, tx));
+    rt.update(|s, tx| s.open_in_front(&dir.join("README.md"), false, tx));
+    rt.update(|s, tx| s.run(Cmd::Back, tx));
+    rt.frame(0.0);
+    assert_eq!(opening(&rt), 1, "only the one that nobody has opened");
+}
+
+#[test]
+fn back_to_a_document_that_a_saved_tab_waits_for_is_where_it_was_read() {
+    let dir = fixture();
+    let paths = session_docs(&dir, 2);
+    std::fs::write(&paths[0], tall(0, 200)).unwrap();
+    let mut rt = restored(&paths);
+    let reads = HeldReads::hold(&mut rt);
+    rt.update(|s, tx| s.open_in_front(&paths[0], false, tx));
+    rt.frame(0.02);
+    let before = read_into(&mut rt, 6130.0);
+    rt.update(|s, tx| s.open_in_front(&dir.join("README.md"), false, tx));
+    rt.frame(0.02);
+    rt.update(|s, tx| s.run(Cmd::Back, tx));
+    rt.frame(0.02);
+    rt.update(|s, tx| s.run(Cmd::ToggleSplit, tx));
+    rt.frame(0.02);
+    reads.give_back(&mut rt);
+    wait_for_documents(&mut rt, false);
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert_eq!(reading(&rt), before);
+}
+
+#[test]
+fn the_document_in_front_is_in_the_first_frame_though_an_earlier_tab_has_it() {
+    let dir = fixture();
+    let mut paths = session_docs(&dir, 2);
+    let notes = crate::files::normalize(&dir.join("notes.txt"));
+    std::fs::rename(std::mem::replace(&mut paths[0], notes.clone()), &notes).unwrap();
+    paths.push(notes.clone());
+    let mut rt = runtime(Vec::new());
+    rt.state = App::restore("test".into(), paths.clone());
+    let kind = crate::recents::known().kind(&notes);
+    let _reads = HeldReads::hold(&mut rt);
+    rt.frame(0.0);
+    assert!(shows(&rt, "As it was."));
+    assert_eq!((rt.state.session(), rt.state.active), (paths[..2].to_vec(), 0));
+    assert_eq!((opening(&rt), kind), (1, crate::recents::Kind::File));
+}
+
+#[test]
+fn documents_are_read_in_the_window_when_there_can_be_no_thread() {
+    let dir = fixture();
+    let mut rt = restored(&session_docs(&dir, 4));
+    crate::app::NO_READ_THREAD.set(true);
+    rt.update(|s, tx| s.select_tab(1, tx));
+    rt.frame(0.0);
+    assert!(shows(&rt, "As it was."));
+    rt.state.read_behind();
+    rt.frame(0.0);
+    crate::app::NO_READ_THREAD.set(false);
+    assert_eq!(opening(&rt), 0);
+}
+
 /// Does `act` to files, unless they're gone. Windows may refuse while one is being read.
 fn change(act: &dyn Fn() -> std::io::Result<()>) {
     let done = (0..500).any(|_| {
@@ -2502,11 +2599,48 @@ fn found_in(rt: &mut Runtime<App>, dir: &Path, been_gone: &HashSet<PathBuf>) -> 
     out
 }
 
+/// A pane as it is before everything is in: its document, and its text, unless that's still to
+/// come. For the one in front, how far it's scrolled.
+#[derive(Debug, PartialEq)]
+struct Page {
+    path: Option<PathBuf>,
+    text: Option<String>,
+    at: Option<f32>,
+}
+
+impl Page {
+    /// Whether this is what `first` shows, where all was read first, or still to come.
+    fn agrees(&self, first: &Page) -> bool {
+        self.path == first.path && (self.text.is_none() || self == first)
+    }
+}
+
+fn pages(rt: &Runtime<App>, dir: &Path) -> Vec<Page> {
+    let panes = || rt.state.tabs.iter().flat_map(|t| &t.panes);
+    let front = rt.state.tab().pane().id;
+    let page = |pane: &crate::app::Pane| {
+        let Some(d) = pane.doc.as_ref() else { return Page { path: None, text: None, at: None } };
+        let opening = d.error == Some(crate::files::ErrorKind::Opening);
+        let mut same = panes().filter_map(|p| p.doc.as_ref()).filter(|o| o.path == d.path);
+        let text = match d.error {
+            // Nobody waits for what's already here.
+            Some(_) if opening && same.all(|o| o.error == d.error) => None,
+            Some(error) => Some(format!("{error:?}")),
+            None => Some(crate::reader::plain_text(&d.doc).replace("a word or two. ", "")),
+        };
+        let path = Some(d.path.strip_prefix(dir).unwrap_or(&d.path).to_path_buf());
+        let at = (pane.id == front && d.error.is_none()).then(|| scrolled(rt).round());
+        Page { path, text, at }
+    };
+    panes().map(page).collect()
+}
+
 /// A last session, and a reader's random doings in it, up to `steps`. With `behind`, documents
 /// are read behind the window, and come at random times; without, all are read first, as
 /// `App::new` does and always has. A page is drawn before it's scrolled or searched in, or a link
-/// in it followed: nobody can do that with one that isn't there.
-fn random_session(seed: u64, steps: usize, behind: bool) -> Vec<String> {
+/// in it followed: nobody can do that with one that isn't there. Returns what each first frame
+/// and some of the steps show, and what there is at the end.
+fn random_session(seed: u64, steps: usize, behind: bool) -> (Vec<Vec<Page>>, Vec<String>) {
     let dir = TempDir::new("restored");
     let dir: &Path = &crate::files::normalize(&dir);
     std::fs::create_dir_all(dir.join("sub")).unwrap();
@@ -2528,7 +2662,7 @@ fn random_session(seed: u64, steps: usize, behind: bool) -> Vec<String> {
     let in_tabs = dice.roll(8) > 0;
     crate::prefs::update(|p| p.open_in_tabs = in_tabs);
 
-    let open = |session: Vec<PathBuf>| {
+    let open = |session: Vec<PathBuf>, seen: &mut Vec<Vec<Page>>| {
         let key = format!("restored {seed} {behind}");
         let mut rt = runtime(Vec::new());
         rt.state = if behind {
@@ -2536,7 +2670,18 @@ fn random_session(seed: u64, steps: usize, behind: bool) -> Vec<String> {
         } else {
             App::new(key, session.into_iter().filter(|p| p.exists()).collect())
         };
+        // The page in front is in the first frame, without waiting for a thread.
+        let reads = behind.then(|| HeldReads::hold(&mut rt));
+        rt.update(|_, _| {});
         rt.frame(0.0);
+        let front = rt.state.tab().pane().path().and_then(|p| p.strip_prefix(dir).ok());
+        let mut page = pages(&rt, dir);
+        page.retain(|p| p.at.is_some() || p.path.as_deref() == front);
+        assert!(page.iter().all(|p| p.path.is_none() || p.text.is_some()), "{seed}: {page:?}");
+        seen.push(page);
+        if let Some(reads) = reads {
+            reads.give_back(&mut rt);
+        }
         let thread = behind.then(|| Behind::start(&mut rt));
         (rt, thread)
     };
@@ -2544,7 +2689,9 @@ fn random_session(seed: u64, steps: usize, behind: bool) -> Vec<String> {
     let first: Vec<PathBuf> = (0..n)
         .map(|_| if dice.roll(12) == 0 { dir.join("gone.md") } else { docs[dice.roll(9)].clone() })
         .collect();
-    let (mut rt, mut thread) = open(first);
+    let mut seen = Vec::new();
+    let (mut rt, mut thread) = open(first, &mut seen);
+    let mut closed = None;
     let mut away: Option<HeldReads> = None;
     let mut been_gone = HashSet::new();
     let there = |rt: &mut Runtime<App>, away: &mut Option<HeldReads>| {
@@ -2559,14 +2706,24 @@ fn random_session(seed: u64, steps: usize, behind: bool) -> Vec<String> {
     };
 
     for _ in 0..steps {
-        let doc = docs[dice.roll(9)].clone();
-        let (what, i, tabs) = (dice.roll(24), dice.roll(100), rt.state.tabs.len());
+        let (session, any) = (rt.state.session(), docs[dice.roll(9)].clone());
+        // One that's open, more often than not.
+        let doc = session.get(dice.roll(2 * session.len().max(1))).cloned().unwrap_or(any);
+        let (what, i, tabs) = (dice.roll(27), dice.roll(100), rt.state.tabs.len());
         let mut told = Vec::new();
         let mut cmd = None;
         match what {
             0..=5 => rt.update(|s, tx| s.select_tab(i % tabs, tx)),
-            6 if tabs > 1 => cmd = Some(Cmd::CloseTab),
-            7 | 8 => cmd = Some(Cmd::Open(vec![doc])),
+            6 if tabs > 1 => {
+                closed = rt.state.tab().pane().path().map(Path::to_path_buf);
+                cmd = Some(Cmd::CloseTab);
+            }
+            7 => cmd = Some(Cmd::Open(vec![doc])),
+            8 => {
+                // From Quick Open.
+                let again = closed.take().unwrap_or(doc);
+                rt.update(|s, tx| s.open_in_front(&again, i % 2 == 0, tx));
+            }
             9 => cmd = Some(Cmd::ToggleSplit),
             10 => cmd = Some(Cmd::Reload),
             11 => cmd = Some([Cmd::ZoomIn, Cmd::ZoomOut, Cmd::ActualSize][i % 3].clone()),
@@ -2595,7 +2752,7 @@ fn random_session(seed: u64, steps: usize, behind: bool) -> Vec<String> {
                     }
                 });
             }
-            18 => {
+            18 | 23 => {
                 write(&doc, "Edited");
                 told.push(doc);
             }
@@ -2627,7 +2784,44 @@ fn random_session(seed: u64, steps: usize, behind: bool) -> Vec<String> {
                 let saved = crate::prefs::get().session;
                 assert_eq!(saved, [rt.state.session()], "seed {seed}");
                 away = None;
-                (rt, thread) = open(saved.into_iter().next().unwrap());
+                (rt, thread) = open(saved.into_iter().next().unwrap(), &mut seen);
+            }
+            24 | 25 if session.len() > 1 => {
+                // Opens what an earlier tab has, reads on in it, follows a link and comes back.
+                let doc = &session[i % (session.len() - 1)];
+                let id = rt.state.tab().pane().id;
+                rt.update(|s, tx| s.open_document(id, doc, None, false, tx));
+                there(&mut rt, &mut away);
+                if rt.state.tab().pane().doc.as_ref().is_some_and(|d| d.error.is_none()) {
+                    scroll_to(&mut rt, 100.0 + (i * 13) as f32);
+                }
+                rt.update(|s, tx| s.open_document(id, &docs[i % 9], None, false, tx));
+                rt.frame(1.0 / 60.0);
+                if behind {
+                    away = Some(HeldReads::hold(&mut rt));
+                }
+                rt.update(|s, tx| s.run(Cmd::Back, tx));
+                rt.frame(1.0 / 60.0);
+                there(&mut rt, &mut away);
+                seen.push(pages(&rt, dir));
+            }
+            26 if tabs > 1 => {
+                // Closes a tab, opens its document again from Quick Open, and edits it elsewhere.
+                rt.update(|s, tx| s.select_tab(i % (tabs - 1), tx));
+                let again = rt.state.tab().pane().path().map(Path::to_path_buf);
+                rt.update(|s, tx| s.run(Cmd::CloseTab, tx));
+                if let Some(doc) = again {
+                    rt.update(|s, tx| s.open_in_front(&doc, true, tx));
+                    rt.frame(1.0 / 60.0);
+                    write(&doc, "Edited");
+                    rt.update(|s, tx| {
+                        s.handle_changes(&[doc], tx);
+                    });
+                    for _ in 0..5 {
+                        rt.frame(0.2);
+                    }
+                    seen.push(pages(&rt, dir));
+                }
             }
             _ => {}
         }
@@ -2661,6 +2855,13 @@ fn random_session(seed: u64, steps: usize, behind: bool) -> Vec<String> {
         if i % 5 > 0 {
             rt.frame([0.0, 1.0 / 60.0, 0.12, 0.4][i % 4]);
         }
+        if i % 3 == 0 {
+            // What has changed is looked at within a second.
+            for _ in 0..5 {
+                rt.frame(0.2);
+            }
+            seen.push(pages(&rt, dir));
+        }
     }
 
     if let Some(thread) = thread.as_mut() {
@@ -2672,7 +2873,7 @@ fn random_session(seed: u64, steps: usize, behind: bool) -> Vec<String> {
     for _ in 0..10 {
         rt.frame(0.2);
     }
-    found_in(&mut rt, dir, &been_gone)
+    (seen, found_in(&mut rt, dir, &been_gone))
 }
 
 #[test]
@@ -2694,6 +2895,13 @@ fn whatever_a_reader_does_documents_read_behind_end_up_as_if_read_first() {
                     }
                     let steps = 5 + seed as usize % 30;
                     let (behind, first) = (run(seed, steps, true), run(seed, steps, false));
+                    assert_eq!(behind.0.len(), first.0.len(), "MDOW_SEED={seed}");
+                    for (n, (behind, first)) in behind.0.iter().zip(&first.0).enumerate() {
+                        let agree = behind.iter().zip(first).all(|(b, f)| b.agrees(f));
+                        let agree = agree && behind.len() == first.len();
+                        assert!(agree, "MDOW_SEED={seed}, look {n}: {behind:?} for {first:?}");
+                    }
+                    let (behind, first) = (behind.1, first.1);
                     for (behind, first) in behind.iter().zip(&first) {
                         assert_eq!(behind, first, "MDOW_SEED={seed}");
                     }

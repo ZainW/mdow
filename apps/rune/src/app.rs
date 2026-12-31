@@ -212,6 +212,11 @@ impl LoadedDoc {
 /// shows when it comes.
 const FORWARD_WAIT: Duration = Duration::from_millis(if cfg!(test) { 5 } else { 100 });
 
+#[cfg(test)]
+thread_local! {
+    pub static NO_READ_THREAD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// What a thread has read: a document, or none for one that isn't there.
 pub(crate) type Read = (PathBuf, Option<LoadedDoc>);
 
@@ -471,6 +476,8 @@ pub struct App {
     saved_session: Vec<PathBuf>,
     /// The last session's documents that threads are still to read, and whether one has been
     /// asked for by itself, its tab having come forward. Panes show these as `ErrorKind::Opening`.
+    /// One that's opened meanwhile is read at once, and no longer among them: so nobody has
+    /// scrolled in any of these yet, and a late answer is for nobody.
     reading: HashMap<PathBuf, bool>,
     pub(crate) reads: (mpsc::Sender<Read>, mpsc::Receiver<Read>),
     /// Files have changed since the window opened: what's read may be from before.
@@ -570,10 +577,16 @@ impl App {
         }
         let mut app = App::new(key, Vec::new());
         let Some(front) = paths.pop() else { return app };
+        let front = files::normalize(&front);
         let mut paths: Vec<_> = paths.iter().map(|p| files::normalize(p)).collect();
         paths.retain(|path| app.reading.insert(path.clone(), false).is_none());
         for path in &paths {
             app.active = app.tab_for_new_document(false);
+            if *path == front {
+                // This earlier tab is the one that comes forward.
+                app.show(path);
+                continue;
+            }
             let doc = app.load(path);
             let pane = app.tab_mut().pane_mut();
             pane.place = vec![rune::ScrollAnchor::new(reader::row_key(pane.id, 0), 0.0)];
@@ -590,7 +603,8 @@ impl App {
         self.read_on_thread(paths.collect());
     }
 
-    /// Reads `paths` on a thread. Those that aren't there are told first, all together.
+    /// Reads `paths` on a thread, or here if there can't be one. Those that aren't there are told
+    /// first, all together.
     fn read_on_thread(&self, paths: Vec<PathBuf>) {
         let (reads, waker) = (self.reads.0.clone(), self.waker.clone());
         let read = move || {
@@ -606,7 +620,12 @@ impl App {
             }
         };
         // As much stack as the main thread has, for what's nested deep.
-        let _ = std::thread::Builder::new().stack_size(8 << 20).spawn(read);
+        let thread = std::thread::Builder::new().stack_size(8 << 20);
+        #[cfg(test)]
+        let thread = if NO_READ_THREAD.get() { thread.stack_size(1 << 60) } else { thread };
+        if thread.spawn(read.clone()).is_err() {
+            read();
+        }
     }
 
     /// Takes in what the threads have read, after asking for the front tab's document if it's
@@ -641,12 +660,7 @@ impl App {
             if doc.error.is_none() {
                 recents::opened(&path);
             }
-            for pane in self.tabs.iter_mut().flat_map(|t| &mut t.panes) {
-                if pane.opening() && pane.path() == Some(&path) {
-                    self.next_id += 1;
-                    pane.doc = Some(LoadedDoc { version: self.next_id, ..doc.clone() });
-                }
-            }
+            self.give_to_waiting(&doc);
             if self.files_changed {
                 let now = self.clock;
                 self.reloads.push(Reload {
@@ -667,6 +681,16 @@ impl App {
             tx.set_title(self.window_title());
         }
         shows
+    }
+
+    /// Shows `doc` in the panes that wait for it.
+    fn give_to_waiting(&mut self, doc: &LoadedDoc) {
+        for pane in self.tabs.iter_mut().flat_map(|t| &mut t.panes) {
+            if pane.opening() && pane.path() == Some(&doc.path) {
+                self.next_id += 1;
+                pane.doc = Some(LoadedDoc { version: self.next_id, ..doc.clone() });
+            }
+        }
     }
 
     /// Document `path`: from the disk, unless a thread is still to read it, maybe from one that
@@ -1420,6 +1444,12 @@ impl App {
         pane.visible = 0..0;
         pane.place = vec![rune::ScrollAnchor::new(reader::row_key(id, 0), 0.0)];
         self.find_origin = 0;
+        // Other panes needn't wait for it any longer either.
+        if self.reading.remove(&path).is_some()
+            && let Some(doc) = self.pane(id).and_then(|p| p.doc.clone())
+        {
+            self.give_to_waiting(&doc);
+        }
         if ok {
             self.prefs = prefs::update(|p| p.note_recent(&path));
             recents::opened(&path);
