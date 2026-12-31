@@ -353,7 +353,8 @@ pub fn Scene.prefer<Msg>(mut w: ui.Scene<Msg>, pref: ui.MotionPref) {
     if w.motion.items.len() > 0 {
         w.pending = w.pending.join(if w.motion.sizing { .Relayout } else { .Paint })
     }
-    if springing(w) { w.pending = w.pending.join(.Rebuild { cause: .Motion }) }
+    let stills = (w.slab.v.springs.asked || w.draft.springs.asked) && (pref is .Full) != (w.motion.pref is .Full)
+    if springing(w) || stills { w.pending = w.pending.join(.Rebuild { cause: .Motion }) }
     if pref is .Instant && w.eph.scroll_busy(w.shown_ns) {
         for i in 0..w.eph.scroll.len() {
             w.eph.scroll[i].y = ui.engine.Sprung.rest(w.eph.scroll[i].y.seg.target)
@@ -897,7 +898,7 @@ priv fn prepare_build_view<Msg>(mut w: Scene<Msg>) -> bool {
     if w.staged && !measure_dropped && w.pending_focus_key.is_none()
         && w.draft.now_ns == w.now_ns && w.draft.vw == w.slab.v.vw && w.draft.vh == w.slab.v.vh
         && !w.draft.hover_change_rebuilds(w.eph.hover, w.draft.decl)
-        && !w.draft.measure_stale() && !(w.draft.springs.moving && w.draft.springs.pref != w.motion.pref) {
+        && !w.draft.measure_stale() && !((w.draft.springs.moving || w.draft.springs.asked) && w.draft.springs.pref != w.motion.pref) {
         swap_draw_target(mut w)
         w.staged = false
         let need = w.slab.v.decl.len()

@@ -24,3 +24,51 @@ test "a spinner moves by itself, and stands still for who asked for less motion"
         assert w.slab.v.decl.strokes.len() == 25 && w.wants_frame() == !calm
     }
 }
+
+test "a spinner on screen stops and starts as the motion preference changes" {
+    let w = ui.Scene.open<Nothing>(64, 100.0, 100.0)
+    let shell = ui.FakeShell {}
+    for calm in [false, true, false] {
+        w.prefer(if calm { .Reduced } else { .Full })
+        let _ = w.step_with(Nothing {}, mut shell, ui.OutlineText {}) { _, v => kit.spinner(mut v, "spin", 16.0, ui.Color.srgb(0u8, 0u8, 0u8, 1.0)) }
+        assert w.slab.v.decl.strokes.len() == 25 && w.wants_frame() == !calm
+    }
+}
+
+fn spin_on(a: Nothing, mut v: ui.View<Nothing>) {
+    v.row("press", ui.Box { w: .Fixed(50.0), h: .Fixed(50.0) }) { mut v =>
+        v.on_click(Nothing {})
+        kit.spinner(mut v, "spin", 16.0, ui.Color.srgb(0u8, 0u8, 0u8, 1.0))
+    }
+}
+
+test "a spinner drawn for a click goes by a motion preference that changes before it's shown" {
+    let w = ui.Scene.open<Nothing>(64, 100.0, 100.0)
+    let shell = ui.FakeShell {}
+    let a = Nothing {}
+    let _ = w.step_with(a, mut shell, ui.OutlineText {}, spin_on)
+    for calm in [true, false] {
+        w.input_with(mut a, ui.Input.Down { x: 10.0, y: 10.0 }, spin_on, { mut _a, move _m, move c => c })
+        w.input_with(mut a, ui.Input.Up { x: 10.0, y: 10.0 }, spin_on, { mut _a, move _m, move c => c })
+        assert w.staged
+        w.prefer(if calm { .Reduced } else { .Full })
+        let _ = w.step_with(a, mut shell, ui.OutlineText {}, spin_on)
+        assert w.slab.v.decl.strokes.len() == 25 && w.wants_frame() == !calm
+    }
+}
+
+fn still_kept(_a: Nothing, mut v: ui.View<Nothing>) {
+    v.memo("kept", 1u64) { mut v, _ => if !v.still() { v.rect("moves", ui.Box { w: .Fixed(9.0), h: .Fixed(9.0) }) } }
+}
+
+test "a memo that asks for less motion goes by the motion preference" {
+    let w = ui.Scene.open<Nothing>(64, 100.0, 100.0)
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(Nothing {}, mut shell, ui.OutlineText {}, still_kept)
+    let moving = w.slab.v.decl.len()
+    for calm in [true, false] {
+        w.prefer(if calm { .Reduced } else { .Full })
+        let _ = w.step_with(Nothing {}, mut shell, ui.OutlineText {}, still_kept)
+        assert (w.slab.v.decl.len() == moving) == !calm
+    }
+}

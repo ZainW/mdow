@@ -37,6 +37,13 @@ test "what's opened while the disk is asked is there, whatever it answers for be
     assert r.kind("/share/a.md") == .Gone
 }
 
+test "a document opened again and again while a share never answers is noted once" {
+    let r = Recents.new()
+    r.ask(["/share/a.md"])
+    for _ in 0..5 { r.note("/home/b.md", .File) }
+    assert r.noted.len() == 1
+}
+
 test "the disk says what each recent is" {
     provide { std.sys.Host } {
         let dir = std.r#test.TempDir.new()?
