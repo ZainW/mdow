@@ -109,6 +109,8 @@ test "the server says where it listens, and ends when it's stopped" {
         scope {
             let server = fork { provide { std.sys.Env.Fixed(env.clone()) } { serve(7, binary, ["/usr/bin"], running, { move r => let _ = reports.send(r) }) } }
             if (move reports.recv_timeout(10_000_000_000)) is .Ok(r) { seen.push(r) }
+            // Said first, as nothing after it holds for a server that never started.
+            std.r#test.assert_msg(seen.len() == 1 && seen[0] is .Started(_), "within ten seconds it said: ${std.text.show(seen)}")
             let recorded = std.sys.Fs.read_text(companion.testing.noted(home)) ?? ""
             assert recorded.ends_with(" ${std.sys.Process.pid()}")
             running.stop()
