@@ -546,6 +546,30 @@ fn everything_is_looked_at_again_when_the_watcher_missed_changes() {
     assert!(blocks(&rt) < before);
 }
 
+/// Watches are asked for after the folder is read, so what goes in between has to be noticed too.
+#[cfg(target_os = "linux")]
+#[test]
+fn what_comes_and_goes_before_a_folder_is_watched_is_seen() {
+    let dir = fixture();
+    std::fs::write(dir.join("guide/gone.md"), "").unwrap();
+    let mut rt = runtime(Vec::new());
+    rt.state.watcher.setup(std::sync::Arc::new(|| {}));
+    rt.update(|s, _| s.set_folder(&dir));
+    std::fs::remove_file(dir.join("guide/gone.md")).unwrap();
+    std::fs::write(dir.join("guide/late.md"), "").unwrap();
+    let began = std::time::Instant::now();
+    loop {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        rt.frame(1.0 / 60.0);
+        let scan = rt.state.tab().scan.as_ref().unwrap();
+        let lists = |name| scan.lists_document(&crate::files::normalize(&dir).join(name));
+        if lists("guide/late.md") && !lists("guide/gone.md") {
+            break;
+        }
+        assert!(began.elapsed().as_secs() < 20, "the list never followed");
+    }
+}
+
 /// Moved away whole, with another put in its place before anything looked: nothing names what the
 /// old one had.
 #[cfg(target_os = "linux")]

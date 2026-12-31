@@ -38,9 +38,6 @@ ureq = "3"
 [target.'cfg(not(target_os = "linux"))'.dependencies]
 rune = { git = "https://github.com/anomalyco/rune", rev = "ad90f01bed9ef3112c4e4ac1d74d5ab13ca291db", default-features = false, features = ["partial-damage"] }
 
-[target.'cfg(target_os = "linux")'.dependencies]
-libc = "0.2"
-
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
 objc2-foundation = "0.3"

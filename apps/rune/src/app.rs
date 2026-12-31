@@ -687,6 +687,9 @@ impl App {
             self.watch_dirty = false;
             self.update_watches();
         }
+        if std::mem::take(&mut self.watcher.edited) {
+            self.folder_search.rescan();
+        }
         changed |= self.copy.poll(now);
         if self.poll_toast(tx) {
             changed = true;
@@ -934,6 +937,7 @@ impl App {
                 folders.extend(tab.folder.clone());
             } else if let Some(scan) = &tab.scan {
                 dirs.extend(scan.dirs.iter().cloned());
+                self.watcher.known.extend(scan.known());
             }
         }
         self.watcher.set(files, folders, dirs);
