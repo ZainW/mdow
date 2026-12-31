@@ -147,6 +147,10 @@ pub struct LoadedDoc {
     /// Bumped on every reload, so rows rebuild.
     pub version: u64,
     pub modified: Option<SystemTime>,
+    /// The file's length: read again shorter, it may be half-written.
+    pub len: u64,
+    /// When it may reload again, on the app's clock: later the longer the last one took.
+    pub rest: f64,
     /// The `<details>` the reader opened or closed, by id: the rest are as the document has them.
     pub toggled: HashSet<usize>,
     /// Names each row to Rune, which keeps the place in the page by them. A reload keeps the
@@ -156,12 +160,17 @@ pub struct LoadedDoc {
     pub find_texts: Arc<std::sync::OnceLock<Vec<Vec<String>>>>,
 }
 
+/// When the file at `path` was last written, and its length.
+fn stamp(path: &Path) -> (Option<SystemTime>, u64) {
+    std::fs::metadata(path).map_or((None, 0), |m| (m.modified().ok(), m.len()))
+}
+
 impl LoadedDoc {
     pub fn load(path: &Path, version: u64) -> LoadedDoc {
-        let started = std::time::Instant::now();
         let path = files::normalize(path);
-        let modified = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
-        let loaded = LoadedDoc::new(&path, version, modified, files::read_document(&path));
+        let started = Instant::now();
+        let stamp = stamp(&path);
+        let loaded = LoadedDoc::new(&path, version, stamp, &files::read_document(&path));
         crate::perf::note(&format!("parse {}", files::display_name(&path)), started);
         loaded
     }
@@ -170,13 +179,13 @@ impl LoadedDoc {
     fn new(
         path: &Path,
         version: u64,
-        modified: Option<SystemTime>,
-        text: Result<String, ErrorKind>,
+        (modified, len): (Option<SystemTime>, u64),
+        text: &Result<String, ErrorKind>,
     ) -> LoadedDoc {
         let html = files::is_html(path);
         let (doc, error) = match text {
-            Ok(text) => (doc::parse(&text, path), None),
-            Err(e) => (Doc::default(), Some(e)),
+            Ok(text) => (doc::parse(text, path), None),
+            Err(e) => (Doc::default(), Some(*e)),
         };
         // The Mac shows the page itself in a web view. Elsewhere there's no WebKit to lean on,
         // so the page is read as a document: converted to markdown and drawn like any other.
@@ -191,6 +200,8 @@ impl LoadedDoc {
             error,
             version,
             modified,
+            len,
+            rest: 0.0,
             toggled: HashSet::new(),
             find_texts: Default::default(),
         }
@@ -417,11 +428,30 @@ pub enum Sheet {
 const TOAST: f64 = 4.0;
 const TOAST_PROBLEM: f64 = 6.0;
 
+/// A changed document is looked at once it's been left alone this long, or a `RELOAD_WAIT` after the
+/// first change. One that may be half-written waits until it's `due`.
+const RELOAD_LOOK: f64 = 0.03;
+
+/// A file written this lately may have been written again under the same time, which some disks
+/// keep to 2 s: a stick's, and a wait of a second on top.
+const STAMP_DOUBT: std::time::Duration = std::time::Duration::from_secs(4);
+
+/// How long to leave a document alone after a reload that took `took`. One of a long document can
+/// cost a frame of a scroll, so they take a thirtieth of the time at most, until that would keep
+/// it waiting too long.
+pub(crate) fn reload_rest(took: f64) -> f64 {
+    (took * 30.0).min(RELOAD_WAIT_MAX)
+}
+
 struct Reload {
     path: PathBuf,
     due: f64,
     since: f64,
     doubted: bool,
+    /// The document itself changed, and not only a folder it's in.
+    named: bool,
+    /// It's shorter than what shows, so it isn't looked at before it's `due`.
+    shorter: bool,
 }
 
 /// What changed in a folder. Once it settles a thread looks at it, and scans the folder again if
@@ -728,8 +758,8 @@ impl App {
                 shows = true;
                 continue;
             }
-            let doc =
-                doc.unwrap_or_else(|| LoadedDoc::new(&path, 0, None, Err(ErrorKind::NotFound)));
+            let doc = doc
+                .unwrap_or_else(|| LoadedDoc::new(&path, 0, (None, 0), &Err(ErrorKind::NotFound)));
             if doc.error.is_none() {
                 recents::opened(&path);
             }
@@ -741,6 +771,8 @@ impl App {
                     due: now,
                     since: now,
                     doubted: false,
+                    named: true,
+                    shorter: false,
                 });
             }
             self.assets_dirty = true;
@@ -774,7 +806,7 @@ impl App {
     fn load(&mut self, path: &Path) -> LoadedDoc {
         let version = self.id();
         if self.reading.contains_key(path) {
-            LoadedDoc::new(path, version, None, Err(ErrorKind::Opening))
+            LoadedDoc::new(path, version, (None, 0), &Err(ErrorKind::Opening))
         } else {
             LoadedDoc::load(path, version)
         }
@@ -1082,6 +1114,8 @@ impl App {
                     due: now,
                     since: now,
                     doubted: false,
+                    named: false,
+                    shorter: false,
                 });
             }
         }
@@ -1371,13 +1405,22 @@ impl App {
             .map(Path::to_path_buf)
             .collect();
         for path in open {
+            let named = changes.contains(&real(&path));
             let i = self.reloads.iter().position(|r| r.path == path).unwrap_or_else(|| {
-                self.reloads.push(Reload { path, due: now, since: now, doubted: false });
+                self.reloads.push(Reload {
+                    path,
+                    due: now,
+                    since: now,
+                    doubted: false,
+                    named: false,
+                    shorter: false,
+                });
                 self.reloads.len() - 1
             });
             let r = &mut self.reloads[i];
             r.due = settled(now, r.since);
-            r.doubted = false;
+            (r.doubted, r.shorter) = (false, false);
+            r.named |= named;
             tx.wake_at(r.due);
         }
     }
@@ -1476,20 +1519,39 @@ impl App {
     fn reload_changed(&mut self, tx: &mut Tx) -> bool {
         let now = self.clock;
         let mut changed = false;
+        // A reload lets go of a selection across rows: they don't come faster while there's one.
+        let selecting = tx
+            .virtual_document_selection()
+            .is_some_and(|s| s.start().row_index() != s.end().row_index());
         for mut r in std::mem::take(&mut self.reloads) {
-            if now < r.due {
-                tx.wake_at(r.due);
+            let docs = self.tabs.iter().flat_map(|t| &t.panes).filter_map(|p| p.doc.as_ref());
+            let (mut rest, mut page) = (f64::INFINITY, false);
+            for d in docs.filter(|d| d.path == r.path) {
+                // One that has only just come in doesn't wait for another tab's rest.
+                (rest, page) = (rest.min(d.rest), page || d.html);
+            }
+            // A web view starts a page over each time, so it isn't given one faster either.
+            let mut look = r.due;
+            if r.named && !page && !r.doubted && !r.shorter && !selecting {
+                look = (look - RELOAD_WAIT + RELOAD_LOOK).min(r.since + RELOAD_WAIT);
+            }
+            let look = if rest.is_finite() { look.max(rest) } else { look };
+            if now < look {
+                tx.wake_at(look);
                 self.reloads.push(r);
                 continue;
             }
-            let modified = std::fs::metadata(&r.path).and_then(|m| m.modified()).ok();
+            let started = std::time::Instant::now();
+            let stamp = stamp(&r.path);
+            let recent = |at: SystemTime| at.elapsed().map_or(true, |t| t < STAMP_DOUBT);
+            let doubt = stamp.0.is_none_or(|at| r.named && recent(at));
             let stale: Vec<u64> = self
                 .tabs
                 .iter()
                 .flat_map(|t| t.panes.iter())
                 .filter(|p| {
                     p.doc.as_ref().is_some_and(|d| {
-                        d.path == r.path && (modified.is_none() || d.modified != modified)
+                        d.path == r.path && (doubt || (d.modified, d.len) != stamp)
                     })
                 })
                 .map(|p| p.id)
@@ -1497,26 +1559,36 @@ impl App {
             if stale.is_empty() {
                 continue;
             }
-            let had_text = stale.iter().any(|id| {
-                self.pane(*id)
-                    .and_then(|p| p.doc.as_ref())
-                    .is_some_and(|d| d.error.is_none() && !d.doc.blocks.is_empty())
-            });
-            if had_text
-                && !r.doubted
-                && files::read_document(&r.path).map_or(true, |text| text.is_empty())
-            {
-                r.doubted = true;
-                r.due = now + RELOAD_DOUBT;
+            let shown = stale.iter().filter_map(|id| self.pane(*id)?.doc.as_ref());
+            let shown = shown.map(|d| d.len).max();
+            // Its length tells that already: a long one isn't read only to wait.
+            if now < r.due && !r.doubted && stamp.1 > 0 && shown > Some(stamp.1) {
+                r.shorter = true;
                 tx.wake_at(r.due);
                 self.reloads.push(r);
                 continue;
             }
+            let text = files::read_document(&r.path);
+            let len = text.as_ref().map_or(0, |text| text.len() as u64);
+            let shorter = shown > Some(len);
+            if shorter && !r.doubted && (len == 0 || now < r.due) {
+                r.doubted = true;
+                if len == 0 {
+                    r.due = r.due.max(now) + RELOAD_DOUBT;
+                }
+                tx.wake_at(r.due);
+                self.reloads.push(r);
+                continue;
+            }
+            // Loaded once for all the panes that show it.
+            let loaded = LoadedDoc::new(&r.path, 0, stamp, &text);
+            crate::perf::note(&format!("parse {}", files::display_name(&r.path)), started);
+            let found = self.find.as_ref().is_some_and(|f| stale.contains(&f.pane));
             for id in stale {
                 self.hold_place(id, tx);
                 let version = self.id();
                 let reload = if let Some(p) = self.pane_mut(id) {
-                    let doc = LoadedDoc::load(&r.path, version);
+                    let doc = LoadedDoc { version, ..loaded.clone() };
                     // A Notion page, opened before it was saved here.
                     let arrived =
                         doc.error.is_none() && p.doc.as_ref().is_some_and(|d| d.error.is_some());
@@ -1535,6 +1607,14 @@ impl App {
                     crate::webview::reload(&self.key, id);
                 }
             }
+            if found {
+                self.refresh_find();
+            }
+            let took = started.elapsed().as_secs_f64();
+            let docs = self.tabs.iter_mut().flat_map(|t| &mut t.panes);
+            for doc in docs.filter_map(|p| p.doc.as_mut()).filter(|d| d.path == r.path) {
+                doc.rest = now + took + reload_rest(took);
+            }
             self.assets_dirty = true;
             changed = true;
         }
@@ -1543,7 +1623,6 @@ impl App {
                 self.zoomed = None;
             }
             self.let_pictures_go(true);
-            self.refresh_find();
             tx.set_title(self.window_title());
         }
         changed
