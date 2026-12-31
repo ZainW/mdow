@@ -186,19 +186,20 @@ pub fn compare_names(a: &str, b: &str) -> Ordering {
 }
 
 #[cfg(test)]
-static SCANS: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+static SCANS: std::sync::Mutex<std::collections::BTreeMap<PathBuf, usize>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
 
 /// How many times `dir` or a folder in it was scanned, on any thread.
 #[cfg(test)]
 pub fn scans_in(dir: &Path) -> usize {
-    SCANS.lock().unwrap().iter().filter(|p| p.starts_with(dir)).count()
+    SCANS.lock().unwrap().iter().filter(|(p, _)| p.starts_with(dir)).map(|(_, n)| n).sum()
 }
 
 /// Documents under `root`, folders first, empty folders dropped, capped at `MAX_FILES`.
 pub fn scan_folder(root: &Path) -> Scan {
     #[cfg(test)]
     {
-        SCANS.lock().unwrap().push(root.to_path_buf());
+        *SCANS.lock().unwrap().entry(root.to_path_buf()).or_default() += 1;
         let on_thread = std::thread::current().name() == Some("scan");
         assert!(!on_thread || !root.join(".panic").exists(), "a test asked for this");
     }
