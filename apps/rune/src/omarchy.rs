@@ -364,8 +364,10 @@ mod tests {
                 let shown = load(&path.join("theme"), || 4.0);
                 let asked = tx.clone();
                 let rounding = move || {
+                    // Before the test hears of it, which may change them for the next question.
+                    let answer = *corners.lock().unwrap();
                     let _ = asked.send(Step::AskedHyprland);
-                    *corners.lock().unwrap()
+                    answer
                 };
                 follow(&path, shown, rounding, |next| {
                     let look = next.map(|p| (p.paper.hex()[..7].to_lowercase(), p.radius));
