@@ -465,9 +465,11 @@ impl Media {
 
     /// Has the pictures that got no answer from a server that `may` be asked now asked for again,
     /// unless they have been.
-    fn ask_again(&mut self, may: impl Fn(u64) -> bool) {
+    fn ask_again(&mut self, may: impl Fn(&str, u64) -> bool) {
         for (key, server) in &mut self.unanswered {
-            if server.is_some_and(&may) && matches!(self.assets.get(key), Some(Asset::Failed(_))) {
+            if server.is_some_and(|server| may(key, server))
+                && matches!(self.assets.get(key), Some(Asset::Failed(_)))
+            {
                 *server = None;
                 self.assets.remove(key);
                 self.again = true;
@@ -475,9 +477,12 @@ impl Media {
         }
     }
 
-    /// The reader came back to a document.
-    pub fn shown_again(&mut self) {
-        self.ask_again(|_| true);
+    /// The reader came back to a document with the pictures `wanted`.
+    pub fn shown_again(&mut self, wanted: impl FnOnce() -> HashSet<String>) {
+        if self.unanswered.values().any(Option::is_some) {
+            let wanted = wanted();
+            self.ask_again(|key, _| wanted.contains(key));
+        }
     }
 
     /// Fetches the remote pictures still waiting, in the order of `keys`.
@@ -518,6 +523,7 @@ impl Media {
             .retain(|k, a| picture(k, a) || wanted.contains(k) || matches!(a, Asset::Pending));
         let assets = &self.assets;
         self.depths.retain(|k, _| assets.contains_key(k));
+        self.unanswered.retain(|k, _| assets.contains_key(k) || wanted.contains(k));
     }
 
     /// Once pictures take more than `PICTURES_LIMIT`, or their files more than `FILES_LIMIT`,
@@ -750,6 +756,7 @@ impl Media {
                         continue;
                     }
                     self.coming.remove(&key);
+                    self.unanswered.remove(&key);
                     self.assets.insert(key, Asset::Ready(image, size));
                 }
                 Done::Decoding(key, image) => self.decoding.push((key, image)),
@@ -765,7 +772,7 @@ impl Media {
         }
         if !self.unanswered.is_empty() {
             let answering = self.answering.lock().unwrap().clone();
-            self.ask_again(|server| answering.contains(&server));
+            self.ask_again(|_, server| answering.contains(&server));
         }
         // Raster files report their size once Rune's decoder is done.
         let mut still = Vec::new();
@@ -799,6 +806,7 @@ impl Media {
                 _ => None,
             };
             self.short |= page == key && image.size() > before && !enough(&image, self.fit);
+            self.unanswered.remove(&key);
             self.assets.insert(key, Asset::Ready(image, size));
             changed = true;
         }
@@ -1958,6 +1966,33 @@ mod tests {
             }
             assert_eq!(dead.asked(), 20, "however often its tab comes forward");
         }
+    }
+
+    #[test]
+    fn a_tab_that_comes_forward_asks_for_its_own_pictures_only() {
+        let up = Arc::new(AtomicBool::new(false));
+        let line = up.clone();
+        let server =
+            Server::new(move |_, _, stream| line.load(SeqCst) && answer(stream, "200 OK", "", 40));
+        let dir = TempDir::new("own");
+        let picture = urls(&server, 1);
+        let media = started(SILENCE, SILENCE);
+        let documents = [picture.clone(), Vec::new(), Vec::new()];
+        let (mut rt, docs) = window("own", media, &dir, &documents);
+        docs.iter().for_each(|doc| rt.update(|s, tx| s.open_in_front(doc, true, tx)));
+        settle(&mut rt);
+        assert_eq!(server.asked(), 1);
+        for tab in [1, 2] {
+            rt.update(|s, tx| s.select_tab(tab, tx));
+            settle(&mut rt);
+        }
+        assert_eq!(server.asked(), 1, "the reader hasn't come back to it");
+        up.store(true, SeqCst);
+        rt.update(|s, tx| s.select_tab(0, tx));
+        settle(&mut rt);
+        assert!(shown(&rt, &picture[0]));
+        assert_eq!(server.asked(), 2);
+        assert!(rt.state.media.unanswered.is_empty(), "failing again, it's asked for again");
     }
 
     #[test]

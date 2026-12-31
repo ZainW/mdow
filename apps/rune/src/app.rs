@@ -517,6 +517,14 @@ thread_local! {
 
 const SQUEEZED_CARD: f32 = 280.0;
 
+/// What the pictures of `docs` are kept under.
+fn pictures_in(docs: &[Arc<Doc>], st: &reader::blocks::ReadStyle) -> HashSet<String> {
+    let mut wanted = Vec::new();
+    let blocks = docs.iter().flat_map(|doc| &doc.blocks);
+    blocks.for_each(|b| reader::blocks::wanted(b, st, &mut wanted));
+    wanted.iter().map(|w| w.key(0)).collect()
+}
+
 impl App {
     pub fn new(key: String, paths: Vec<PathBuf>) -> App {
         let prefs = prefs::get();
@@ -1073,11 +1081,7 @@ impl App {
         let Some(doc) = self.pane(id).and_then(|p| Some(p.doc.as_ref()?.doc.clone())) else {
             return;
         };
-        self.media.retry_remote(|| {
-            let mut wanted = Vec::new();
-            doc.blocks.iter().for_each(|b| reader::blocks::wanted(b, &st, &mut wanted));
-            wanted.iter().map(|w| w.key(0)).collect()
-        });
+        self.media.retry_remote(|| pictures_in(&[doc], &st));
         self.assets_dirty = true;
     }
 
@@ -1682,7 +1686,10 @@ impl App {
         if i < self.tabs.len() {
             crate::perf::mark(format!("switch to tab {}", i + 1));
             self.active = i;
-            self.media.shown_again();
+            let st = self.read_style();
+            let panes = self.tabs[i].panes.iter();
+            let docs: Vec<_> = panes.filter_map(|p| Some(p.doc.as_ref()?.doc.clone())).collect();
+            self.media.shown_again(|| pictures_in(&docs, &st));
             self.close_find();
             tx.set_title(self.window_title());
         }
