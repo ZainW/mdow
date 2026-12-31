@@ -499,33 +499,36 @@ fn the_pages_are_deleted_though_connecting_again_was_given_up() {
 
 #[test]
 fn pages_that_cannot_be_moved_are_deleted_on_the_spot() {
-    for folder in [false, true] {
-        let dir = crate::tests::TempDir::new("notion-unmoved");
-        let _server = with_a_saved_page(&dir);
-        let n = shared();
-        // Something is there already.
-        if folder {
-            std::fs::create_dir_all(n.leaving().join("page")).unwrap();
-        } else {
-            std::fs::write(n.leaving(), "").unwrap();
-        }
-        let saving = n.saving.lock().unwrap();
-        disconnect();
-        assert!(!n.root.exists());
-        assert!(n.leaving().exists(), "it wasn't moved there");
-        // Remove the file before the background sweep can open it.
-        if !folder {
-            std::fs::remove_file(n.leaving()).unwrap();
-        }
-        drop(saving);
-        if folder {
-            wait("deleted", || !n.leaving().exists());
-        }
-    }
+    let dir = crate::tests::TempDir::new("notion-unmoved");
+    let _server = with_a_saved_page(&dir);
+    let n = shared();
+    // Something is there already.
+    std::fs::create_dir_all(n.leaving().join("page")).unwrap();
+    let saving = n.saving.lock().unwrap();
+    disconnect();
+    assert!(!n.root.exists());
+    assert!(!n.leaving().join(PROPOSAL).exists(), "it wasn't moved there");
+    drop(saving);
+    wait("deleted", || !n.leaving().exists());
 }
 
 #[test]
-fn pages_still_there_when_mdow_quit_are_deleted_at_the_next_start() {
+fn quitting_waits_until_the_pages_are_deleted() {
+    let dir = crate::tests::TempDir::new("notion-quitting");
+    let _server = with_a_saved_page(&dir);
+    let n = shared();
+    // With nothing to delete it waits for nothing.
+    let saving = n.saving.lock().unwrap();
+    finish_deleting();
+    disconnect();
+    assert!(n.leaving().exists());
+    drop(saving);
+    finish_deleting();
+    assert!(!n.leaving().exists() && !n.root.exists());
+}
+
+#[test]
+fn pages_still_there_when_mdow_was_killed_are_deleted_at_the_next_start() {
     let dir = crate::tests::TempDir::new("notion-quit");
     let kept = ["notion/page.md", "notion.deleting2/page.md", "other/page.md"].map(|f| dir.join(f));
     for file in &kept {

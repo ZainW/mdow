@@ -290,6 +290,14 @@ impl Notion {
         deleted(std::fs::remove_dir_all(self.leaving()))
     }
 
+    /// Waits until nothing that [`Self::clear`] took away is left.
+    fn finish_deleting(&self) {
+        if self.leaving().symlink_metadata().is_ok() {
+            let _saving = self.saving.lock().unwrap_or_else(|e| e.into_inner());
+            let _ = self.sweep();
+        }
+    }
+
     fn save_library(&self, epoch: u64) {
         let _saving = self.saving.lock().unwrap_or_else(|e| e.into_inner());
         let library = {
@@ -314,7 +322,7 @@ impl Notion {
             (st.epoch, st.on) = (1, on);
             1
         };
-        // Mdow may have quit before the pages of a connection that ended were all deleted.
+        // Mdow may have been killed before the pages of a connection that ended were all deleted.
         self.spawn(|n| {
             let _saving = n.saving.lock().unwrap_or_else(|e| e.into_inner());
             let _ = n.sweep();
@@ -1166,6 +1174,12 @@ pub fn connect(token: SecretString) {
 
 pub fn disconnect() {
     shared().disconnect();
+}
+
+/// Deletes what is left of a connection that ended, as the app ends (`rune::fast_exit`): by then
+/// the windows are gone, and nobody's pages stay behind on a computer where Mdow isn't opened again.
+pub fn finish_deleting() {
+    shared().finish_deleting();
 }
 
 /// The titles as they stand.
