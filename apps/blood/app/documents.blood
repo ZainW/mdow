@@ -303,7 +303,7 @@ pub fn App.can_go(s: App, forward: bool) -> bool {
 
 /// ↑ and ↓ in the document in front.
 pub fn App.scroll_document(mut s: App, by: f32) -> bool {
-    let .Some(d) = s.here().doc else { return false }
+    let .Some(d) = s.document_here() else { return false }
     if d.html || d.error.is_some() { return false }
     let id = s.here().id
     let moved = false
@@ -313,7 +313,7 @@ pub fn App.scroll_document(mut s: App, by: f32) -> bool {
 
 /// Does with the document in front what a key would do on it. Whether there's one.
 fn App.scroll_document_with(mut s: App, move act: kit.RowsAct) -> bool {
-    let .Some(d) = s.here().doc else { return false }
+    let .Some(d) = s.document_here() else { return false }
     if d.html || d.error.is_some() { return false }
     let id = s.here().id
     let held: Option<kit.RowsAct> = .Some(move act)

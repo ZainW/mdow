@@ -490,6 +490,10 @@ pub fn App.document(s: App, id: u64) -> Option<view reader.LoadedDoc> from { s }
     if s.tabs[ti].panes[pi].doc is .Some(d) { .Some(d) } else { .None }
 }
 
+/// The document in front. A handler asks through this: with `mut s`, `s.here().doc is .Some(d)`
+/// binds a copy, and that of a long document takes longer than a frame.
+pub fn App.document_here(s: App) -> Option<view reader.LoadedDoc> from { s } { s.document(s.here().id) }
+
 /// The palette the window draws in: the settings', or the theme being tried on.
 pub fn App.palette(s: App, g: Shared) -> look.Palette {
     if s.themes is .Some(picker) { picker.palette(g, s.prefs) } else { g.worn(s.prefs) }

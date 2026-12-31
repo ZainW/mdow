@@ -487,13 +487,15 @@ priv fn card(g: mdow.Shared, s: mdow.App, p: look.Palette, pal: kit.Pal, size: u
 priv fn gone_halves(g: mdow.Shared, s: mdow.App, h: mdow.GoneSplit, size: ui.Size, p: look.Palette, style: ui.StyleId, mut v: ui.View<mdow.Msg>) {
     let limits = kit.split_limits(size.w, PANE_MIN, PANE_MIN)
     let first = (size.w - 1.0) * std.num.clamp(h.split, limits.min, limits.max)
+    let tab: view mdow.Tab = s.tab()
     v.row("gone-halves", ui.Box { w: .Fill, h: .Fill, style }) { mut v =>
         for i in 0u64..2u64 {
             if i == 1 { v.rect("between", ui.Box { w: .Fixed(1.0), h: .Fill, style: v.style(ui.Style { bg: .Some(p.line) }) }) }
-            let here: view mdow.Pane = if i == 0 { s.tab().panes[0] } else { h.other }
             let half = ui.Size { w: if i == 0 { first } else { size.w - 1.0 - first }, h: size.h }
             v.stack_ix(i, ui.Box { w: .Fixed(half.w), h: .Fill }) { mut v =>
-                if here.doc is .Some(d) && !d.html { page(g, s, here, if i == 0 { h.list } else { here.list }, GONE + i, half, p, mut v) }
+                // Not `let here = if …`, nor `s.tab().panes[0]`: each copies the pane, with its document.
+                if i == 0 { gone_half(g, s, tab.panes[0], h.list, GONE, half, p, mut v) }
+                else { gone_half(g, s, h.other, h.other.list, GONE + 1, half, p, mut v) }
                 if i == h.focus { focused_line(p, mut v) }
             }
         }
@@ -501,6 +503,10 @@ priv fn gone_halves(g: mdow.Shared, s: mdow.App, h: mdow.GoneSplit, size: ui.Siz
     v.decorative()
     v.rect("gone-cover", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { blocks_input: true }) })
     v.decorative()
+}
+
+priv fn gone_half(g: mdow.Shared, s: mdow.App, here: mdow.Pane, list: kit.Rows, id: u64, size: ui.Size, p: look.Palette, mut v: ui.View<mdow.Msg>) {
+    if here.doc is .Some(d) && !d.html { page(g, s, here, list, id, size, p, mut v) }
 }
 
 /// The panes of a closed Split View: no pane has their numbers, so what they say goes nowhere.
