@@ -3326,7 +3326,7 @@ fn a_document_changed_while_it_was_being_read_shows_as_it_is_now() {
         rt.update(|s, tx| {
             // The system says so, or the reader asks.
             match what {
-                "told" => _ = s.handle_changes(&paths[..2], tx),
+                "told" => s.handle_changes(&paths[..2], tx),
                 "reload" => s.run(Cmd::Reload, tx),
                 _ => {}
             }
@@ -3504,6 +3504,23 @@ impl Behind {
     }
 }
 
+/// The first row on the page in front, and how far below the page's top it starts. How far the page
+/// is scrolled says less: rows above that were never drawn count towards it with a guessed height.
+fn top_row(rt: &Runtime<App>) -> (u32, f32) {
+    let pane = rt.state.tab().pane();
+    let doc = pane.doc.as_ref().unwrap();
+    let all = rt.elements();
+    let rect = |key: String| {
+        all.iter().find(|e| !e.exiting && e.key.as_ref() == Some(&key)).map(|e| e.rect)
+    };
+    let page = rect(crate::reader::scroll_key(pane.id)).unwrap()[1];
+    let on_page = |row: &u32| {
+        let [_, y, _, h] = rect(crate::reader::row_key(pane.id, *row))?;
+        (y + h > page + 0.5).then(|| (*row, (y - page).round()))
+    };
+    doc.rows.iter().find_map(on_page).unwrap()
+}
+
 /// What a reader would find: each tab's documents, with their text and place, and the session.
 fn found_in(rt: &mut Runtime<App>, dir: &Path, been_gone: &HashSet<PathBuf>) -> Vec<String> {
     let short = |p: &Path| p.strip_prefix(dir).unwrap_or(p).display().to_string();
@@ -3527,7 +3544,7 @@ fn found_in(rt: &mut Runtime<App>, dir: &Path, been_gone: &HashSet<PathBuf>) -> 
             out.push(format!("  {} {error:?} {back:?} {forward:?} {text:?}", short(&d.path)));
         }
         let there = tab.pane().doc.as_ref().is_some_and(|d| d.error.is_none());
-        out.push(format!("  at {:?}", there.then(|| scrolled(rt).round())));
+        out.push(format!("  at {:?}", there.then(|| top_row(rt))));
     }
     let s = &rt.state;
     let list = |paths: &[PathBuf]| paths.iter().map(|p| short(p)).collect::<Vec<_>>();
@@ -3540,12 +3557,12 @@ fn found_in(rt: &mut Runtime<App>, dir: &Path, been_gone: &HashSet<PathBuf>) -> 
 }
 
 /// A pane as it is before everything is in: its document, and its text, unless that's still to
-/// come. For the one in front, how far it's scrolled.
+/// come. For the one in front, where it's scrolled to.
 #[derive(Debug, PartialEq)]
 struct Page {
     path: Option<PathBuf>,
     text: Option<String>,
-    at: Option<f32>,
+    at: Option<(u32, f32)>,
 }
 
 impl Page {
@@ -3569,7 +3586,7 @@ fn pages(rt: &Runtime<App>, dir: &Path) -> Vec<Page> {
             None => Some(crate::reader::plain_text(&d.doc).replace("a word or two. ", "")),
         };
         let path = Some(d.path.strip_prefix(dir).unwrap_or(&d.path).to_path_buf());
-        let at = (pane.id == front && d.error.is_none()).then(|| scrolled(rt).round());
+        let at = (pane.id == front && d.error.is_none()).then(|| top_row(rt));
         Page { path, text, at }
     };
     panes().map(page).collect()
