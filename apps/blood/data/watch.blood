@@ -39,6 +39,8 @@ pub struct Watcher {
     priv wanted: Set<str> = Set.new<str>()
     /// A wanted folder is missing: anything that happens may be it coming back.
     priv recheck: bool = false
+    /// What was renamed into its place, of what `changes` last gave.
+    priv moved: Set<str> = Set.new<str>()
     /// What to report that no event of this one's said.
     priv found: Vec<str> = []
     /// It `lost` changes since the app last asked.
@@ -194,8 +196,13 @@ priv fn Watcher.list(mut w: Watcher, dir: str) needs { std.sys.Fs } {
     for e in entries { w.found.push(data.paths.join(dir, e.name)) }
 }
 
+/// Whether the last of what `changes` gave for `path` was a rename to that name, with nothing done
+/// to it since. What was put together elsewhere is whole then.
+pub fn Watcher.moved_in(w: Watcher, path: str) -> bool { w.moved.contains(path) }
+
 /// Paths that changed since the last call, each once, in the order they did.
 pub fn Watcher.changes(mut w: Watcher) -> Vec<str> needs { std.sys.Fs } {
+    w.moved = Set.new<str>()
     let out: Vec<str> = []
     let seen = Set.new<str>()
     if w.ifd < 0 {
@@ -234,6 +241,7 @@ pub fn Watcher.changes(mut w: Watcher) -> Vec<str> needs { std.sys.Fs } {
             }
             for dir in folders {
                 let path = if name.is_empty() { dir.clone() } else { data.paths.join(dir, name) }
+                if mask & MOVED_TO != 0 { let _ = w.moved.insert(path.clone()) } else { let _ = w.moved.remove(path) }
                 if seen.insert(path.clone()) { out.push(path) }
             }
             // Its watch goes with it, and another folder may have its name by now.

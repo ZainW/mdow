@@ -75,6 +75,114 @@ test "a theme that's swapped is read again once it's quiet" {
     }
 }
 
+/// Omarchy's folder in a home of its own, with a theme in it that's worn and followed.
+priv fn desktop(home: str) -> (str, Omarchy) needs { std.sys.Fs } {
+    let current = data.paths.join(home, ".local/state/omarchy/current")
+    write_theme(current, "theme", "#101010")
+    let o = Omarchy { theme: .Some(Theme { colors: "bg = \"#101010\"", rounding: 4.0 }) }
+    follow(mut o, current)
+    (current, move o)
+}
+
+priv fn write_theme(current: str, folder: str, bg: str) needs { std.sys.Fs } {
+    let dir = data.paths.join(current, folder)
+    assert (try std.sys.Fs.make_dir_all(dir)).is_ok()
+    assert (try std.sys.write_text(data.paths.join(dir, "colors.toml"), "bg = \"$bg\"")).is_ok()
+}
+
+/// As `omarchy-theme-set` does it: the old theme goes and the next takes its name.
+priv fn swap(current: str, bg: str) needs { std.sys.Fs } {
+    write_theme(current, "next-theme", bg)
+    let theme = data.paths.join(current, "theme")
+    assert (try std.sys.Fs.remove_tree(theme)).is_ok()
+    assert (try std.sys.Fs.rename(data.paths.join(current, "next-theme"), theme)).is_ok()
+    assert (try std.sys.write_text(data.paths.join(current, "theme.name"), bg)).is_ok()
+}
+
+priv fn wears(o: Omarchy, bg: str, rounding: f32) -> bool {
+    o.theme == .Some(Theme { colors: "bg = \"$bg\"", rounding })
+}
+
+test "a theme renamed into place is worn at once, and its corners once it's quiet" {
+    if !(std.os.target() is .Linux) { return }
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("mdow-omarchy")?
+        let home = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let (current, o) = desktop(home)
+        // There's no Hyprland to ask, which makes the corners square.
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", home.clone())])?) } {
+            swap(current, "#202020")
+            assert o.watcher.wait(1000)
+            assert !o.poll(1000)
+            assert wears(o, "#202020", 4.0) && o.revision == 1
+            // Only the corners differ by then.
+            assert o.due() == .Some(1000 + SETTLE_NS) && o.poll(1000 + SETTLE_NS)
+            assert o.reload() && wears(o, "#202020", 0.0) && o.revision == 2
+            // The same theme again is nothing new, now or later.
+            swap(current, "#202020")
+            assert o.watcher.wait(1000)
+            assert !o.poll(1000)
+            assert o.poll(1000 + SETTLE_NS) && !o.reload() && o.revision == 2
+        }
+        o.close()
+    }
+}
+
+test "a theme written where it is waits until it's quiet" {
+    if !(std.os.target() is .Linux) { return }
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("mdow-omarchy")?
+        let home = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let (current, o) = desktop(home)
+        let theme = data.paths.join(current, "theme")
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", home.clone())])?) } {
+            // Made anew and half written; the same just after another was renamed there.
+            for renamed in [false, true] {
+                let before = o.revision
+                if renamed { swap(current, "#303030") }
+                std.sys.Fs.remove_tree(theme)?
+                write_theme(current, "theme", "#4")
+                assert o.watcher.wait(1000)
+                assert !o.poll(1000) && o.revision == before
+                write_theme(current, "theme", if renamed { "#505050" } else { "#404040" })
+                assert o.poll(1000 + SETTLE_NS) && o.reload()
+                assert wears(o, if renamed { "#505050" } else { "#404040" }, 0.0)
+            }
+            // Renamed into place and worn, then written over there.
+            swap(current, "#606060")
+            assert o.watcher.wait(1000)
+            assert !o.poll(1000) && wears(o, "#606060", 0.0)
+            write_theme(current, "theme", "#7")
+            std.sys.write_text(data.paths.join(current, "theme.name"), "again")?
+            assert o.watcher.wait(1000)
+            assert !o.poll(2000) && wears(o, "#606060", 0.0)
+        }
+        // Moved out to a backup, seen or not before it's made anew: leaving isn't arriving.
+        for seen in [true, false] {
+            swap(current, "#909090")
+            assert o.watcher.wait(1000)
+            assert !o.poll(3000) && wears(o, "#909090", 0.0)
+            std.sys.Fs.rename(theme, data.paths.join(home, "backup-$seen"))?
+            if seen {
+                assert o.watcher.wait(1000)
+                assert !o.poll(3000) && !o.watcher.moved_in(theme)
+            }
+            write_theme(current, "theme", "#a")
+            assert o.watcher.wait(1000)
+            assert !o.poll(4000) && wears(o, "#909090", 0.0)
+            assert o.due() == .Some(4000 + SETTLE_NS)
+        }
+        // With no theme before it, one that's renamed there waits too.
+        o.theme = .None
+        swap(current, "#808080")
+        assert o.watcher.wait(1000)
+        assert !o.poll(5000) && o.theme.is_none() && o.due() == .Some(5000 + SETTLE_NS)
+        o.close()
+    }
+}
+
 test "another theme bumps the revision and the same one doesn't" {
     let o = Omarchy {}
     assert !o.land(.None)

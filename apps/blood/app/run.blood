@@ -76,7 +76,9 @@ priv fn tend(mut d: Desk, mut r: ui.app.Runner<u64, Event>, now: u64)
     if d.wake is .Some(at) && at <= now { d.wake = .None }
     d.blink = .None
     d.shared.notion.tick(now.to_f64() / 1.0e9, std.time.wall_ns() / 1_000_000_000)
-    if d.shared.omarchy.poll(now) && d.shared.omarchy.reload() {
+    let worn = d.shared.omarchy.revision
+    if d.shared.omarchy.poll(now) { let _ = d.shared.omarchy.reload() }
+    if d.shared.omarchy.revision != worn {
         d.shared.dress()
         r.invalidate_all()
     }
