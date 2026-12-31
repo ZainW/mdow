@@ -104,6 +104,31 @@ pub fn answer(stream: &mut TcpStream, status: &str, headers: &str, width: u32) -
     write!(stream, "HTTP/1.1 {status}\r\n{headers}Content-Length: {length}\r\n\r\n{body}").is_ok()
 }
 
+/// A grey JPEG `w` by `h` pixels before its Exif `orientation` turns it. Each `n` is another file.
+pub fn jpeg(w: u16, h: u16, orientation: u8, n: u8) -> Vec<u8> {
+    let mut out = vec![0xff, 0xd8];
+    let mut segment = |marker: u8, body: &[u8]| {
+        out.extend([0xff, marker]);
+        out.extend((body.len() as u16 + 2).to_be_bytes());
+        out.extend(body);
+    };
+    let tag = [1, 0, 0x12, 1, 3, 0, 1, 0, 0, 0, orientation, 0, 0, 0, 0, 0, 0, 0];
+    segment(0xe1, &[b"Exif\0\0II*\0\x08\0\0\0".as_slice(), &tag].concat());
+    segment(0xfe, &[n]);
+    segment(0xdb, &[&[0][..], &[1; 64]].concat());
+    let ([h0, h1], [w0, w1]) = (h.to_be_bytes(), w.to_be_bytes());
+    segment(0xc0, &[8, h0, h1, w0, w1, 1, 1, 0x11, 0]);
+    // One code each, a single 0: no change in brightness, and no detail.
+    let codes = [&[1][..], &[0; 16]].concat();
+    segment(0xc4, &[&[0x00], &codes[..]].concat());
+    segment(0xc4, &[&[0x10], &codes[..]].concat());
+    segment(0xda, &[1, 1, 0, 0, 63, 0]);
+    let blocks = (w as usize).div_ceil(8) * (h as usize).div_ceil(8);
+    out.resize(out.len() + blocks.div_ceil(4), 0);
+    out.extend([0xff, 0xd9]);
+    out
+}
+
 fn fixture() -> TempDir {
     let dir = TempDir::new("rune-tests");
     std::fs::create_dir_all(dir.join("guide")).unwrap();
@@ -1176,6 +1201,135 @@ fn pictures_open_large_step_and_close() {
     rt.pointer_up(8.0, 400.0);
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.state.zoomed, None, "a click outside the picture closes it");
+}
+
+/// Draws frames until `done`.
+fn until(rt: &mut Runtime<App>, what: &str, done: impl Fn(&App) -> bool) {
+    let began = std::time::Instant::now();
+    while !done(&rt.state) {
+        assert!(began.elapsed().as_secs() < 20, "{what}");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        rt.frame(1.0 / 60.0);
+    }
+}
+
+/// A window `size` large at `scale`, showing `path` with its pictures loading.
+fn with_media(path: PathBuf, size: (f32, f32), scale: f32) -> Runtime<App> {
+    let mut rt = runtime(Vec::new());
+    rt.set_viewport(size, scale);
+    rt.frame(1.0 / 60.0);
+    rt.update(|s, tx| {
+        s.media.setup(std::sync::Arc::new(|| {}));
+        s.open_in_front(&path, false, tx);
+    });
+    rt
+}
+
+/// The pixels the page has of `path`, and its size in points, once it has loaded.
+fn picture(s: &App, path: &Path) -> Option<([u32; 2], [f32; 2])> {
+    let key = crate::media::image_key(&crate::doc::ImageSrc::File(path.into()));
+    match s.media.get(&key) {
+        Some(crate::media::Asset::Ready(image, size)) => Some((image.size()?, *size)),
+        _ => None,
+    }
+}
+
+#[test]
+fn a_photo_has_a_pixel_for_each_one_drawn_and_all_of_them_opened_large() {
+    let dir = fixture();
+    let photo = dir.join("photo.jpg");
+    std::fs::write(&photo, jpeg(3200, 2400, 1, 0)).unwrap();
+    std::fs::write(dir.join("photo.md"), "![Photo](photo.jpg)\n").unwrap();
+    let mut rt = with_media(dir.join("photo.md"), (1100.0, 800.0), 2.0);
+    let points = [3200.0, 2400.0];
+    // The column is 720 points wide, and the display has two pixels to a point.
+    until(&mut rt, "it loads", |s| picture(s, &photo) == Some(([1600, 1200], points)));
+    rt.frame(1.0 / 60.0);
+    let pane = rt.state.tab().pane().id;
+    let z = crate::zoom::Zoomed { pane, row: 0, index: 0 };
+    let drawn = |rt: &Runtime<App>| {
+        rt.elements().into_iter().find(|e| e.key.as_deref() == Some(&z.id())).map(|e| e.rect)
+    };
+    let place = drawn(&rt);
+    assert!(place.is_some());
+
+    let key = crate::media::image_key(&crate::doc::ImageSrc::File(photo.clone()));
+    let whole = |s: &App| s.media.whole(&key, points).and_then(|i| i.size());
+    rt.click(&z.id());
+    assert!(crate::zoom::shows(&rt.state, z), "it opens at once");
+    until(&mut rt, "the whole one loads", |s| whole(s) == Some([3200, 2400]));
+    rt.key(rune::KeyEvent { key: rune::Key::Escape, mods: Default::default() });
+    rt.frame(1.0 / 60.0);
+    rt.frame(2.0 / 60.0);
+    assert_eq!(whole(&rt.state), None, "closed, it's let go");
+
+    // A denser display: the one here shows until there's one with more pixels.
+    rt.set_viewport((1100.0, 800.0), 3.0);
+    let began = std::time::Instant::now();
+    loop {
+        rt.frame(1.0 / 60.0);
+        let (pixels, size) = picture(&rt.state, &photo).expect("it never goes away");
+        assert_eq!(size, points);
+        if pixels == [3200, 2400] {
+            break;
+        }
+        assert!(began.elapsed().as_secs() < 20, "it's loaded again");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn a_photo_is_loaded_again_for_a_wider_window() {
+    let dir = fixture();
+    let photo = dir.join("photo.jpg");
+    std::fs::write(&photo, jpeg(1400, 1050, 1, 0)).unwrap();
+    std::fs::write(dir.join("photo.md"), "![Photo](photo.jpg)\n").unwrap();
+    let mut rt = with_media(dir.join("photo.md"), (640.0, 800.0), 1.0);
+    // It's still on its way, at half its size.
+    rt.set_viewport((1300.0, 800.0), 1.0);
+    let whole = |s: &App| picture(s, &photo).is_some_and(|(pixels, _)| pixels == [1400, 1050]);
+    until(&mut rt, "all of it loads", whole);
+}
+
+#[test]
+fn closing_a_document_lets_its_pictures_go() {
+    let dir = fixture();
+    let mut doc = String::new();
+    // About 10 MB each, decoded.
+    for n in 0..12 {
+        std::fs::write(dir.join(format!("{n}.jpg")), jpeg(1600, 1200, 1, n)).unwrap();
+        doc += &format!("![{n}]({n}.jpg)\n\n");
+    }
+    std::fs::write(dir.join("photos.md"), &doc).unwrap();
+    let mut rt = with_media(dir.join("photos.md"), (1100.0, 800.0), 2.0);
+    let held =
+        |s: &App| (0..12).filter(|n| picture(s, &dir.join(format!("{n}.jpg"))).is_some()).count();
+    until(&mut rt, "they all load, and none is let go", |s| held(s) == 12);
+    rt.update(|s, tx| s.close_tab(0, tx));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(held(&rt.state), 0);
+}
+
+#[test]
+fn a_document_opened_in_anothers_place_lets_its_pictures_go_as_its_own_come() {
+    let dir = fixture();
+    // Three of about 10 MB each, decoded: there's room for one document's, not for two.
+    for (name, photos) in [("a.md", 0..3), ("b.md", 3..6)] {
+        let mut doc = String::new();
+        for n in photos {
+            std::fs::write(dir.join(format!("{n}.jpg")), jpeg(1600, 1200, 1, n)).unwrap();
+            doc += &format!("![{n}]({n}.jpg)\n\n");
+        }
+        std::fs::write(dir.join(name), doc).unwrap();
+    }
+    let mut rt = with_media(dir.join("a.md"), (1100.0, 800.0), 2.0);
+    let held = |s: &App, photos: std::ops::Range<u8>| {
+        photos.filter(|n| picture(s, &dir.join(format!("{n}.jpg"))).is_some()).count()
+    };
+    until(&mut rt, "the first one's load", |s| held(s, 0..3) == 3);
+    rt.update(|s, _| s.show(&dir.join("b.md")));
+    until(&mut rt, "the second one's load", |s| held(s, 3..6) == 3);
+    assert_eq!(held(&rt.state, 0..3), 0);
 }
 
 #[test]
