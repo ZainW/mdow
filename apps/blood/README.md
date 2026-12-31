@@ -7,14 +7,14 @@ Apple silicon, beside the Rust one: its settings are in `~/.config/mdow-blood` o
 
 ## Install
 
-You need Blood 0.0.26, a C compiler, `pkg-config`, and the development files of Wayland, xkbcommon,
+You need Blood 0.0.28, a C compiler, `pkg-config`, and the development files of Wayland, xkbcommon,
 xcb (with xcb-randr), FreeType, HarfBuzz, FriBidi and Fontconfig. It draws with Vulkan.
 
 ```sh
 tools/install.sh    # builds the release and installs it for you; --uninstall takes it away
 ```
 
-A Mac needs Blood 0.0.26 and Xcode's command line tools, and draws with Metal:
+A Mac needs Blood 0.0.28 and Xcode's command line tools, and draws with Metal:
 
 ```sh
 tools/package-mac.sh --install    # builds "Mdow (Blood).app" into ~/Applications
@@ -31,6 +31,7 @@ The app is signed for the Mac that built it only. Another Mac refuses to open a 
 | `blood check` | checks every package. The first run takes a minute or so, the next ones a moment. `blood check mdow` starts from nothing every time, so it only pays on a machine that checks once |
 | `tools/build.sh --dev -o bin/mdow` | builds it with lld when available; run it with `bin/mdow FILE` |
 | `tools/test.sh PACKAGE` | runs a package's tests (`mdow`, `reader`, `companion`, …); takes `blood test`'s flags |
+| `tools/tested.sh` | lists the packages that have tests, which are the ones GitHub runs |
 | `bin/mdow --snap out.png --scene NAME FILE` | draws a scene with no window; `--list-scenes` and `--help` list the rest |
 | `tools/refs.sh`, then `python3 -I tools/parity.py --all` | compares every scene with Rust's, in pixels and in what a screen reader is told; `parity/PIXELS.md` has the results |
 | `uv run tools/motion.py --all` | plays every interaction in both apps and compares them frame by frame; `parity/MOTION.md` has the results |

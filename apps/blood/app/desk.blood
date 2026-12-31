@@ -107,6 +107,7 @@ pub fn Desk.close(mut d: Desk, id: u64) needs { std.sys.Fs } {
     if d.windows[i].panel.is_some() {
         d.windows[i].hidden = true
         d.windows[i].focused = false
+        d.windows[i].bars.sheet = kit.Bar {}
         d.shared.windows.unregister(id)
         return
     }
@@ -159,10 +160,11 @@ pub fn Desk.command(mut d: Desk, move cmd: Cmd) {
 }
 
 /// Takes in one thing the Mac told.
-pub fn Desk.hear_mac(mut d: Desk, move h: mdow.mac.Heard) needs { std.sys.Fs } {
+pub fn Desk.hear_mac(mut d: Desk, move h: mdow.mac.Heard, now: f64 = 0.0) needs { std.sys.Fs } {
     match move h {
         .Dark(on) => if !d.themed { d.shared.system_dark = on; d.told = true }
         .Still(on) => d.shared.reduced_motion = on
+        .Bars { always, jumps } => { d.shared.scroll_bars_always = always; d.shared.scroll_jumps = jumps }
         .Speaking(on) => d.shared.speaking = on
         .Reopened => if !d.windows.any({ s => !s.hidden }) { d.show(mdow.windows.MAIN) }
         .Quit => d.quitting = true
@@ -172,6 +174,12 @@ pub fn Desk.hear_mac(mut d: Desk, move h: mdow.mac.Heard) needs { std.sys.Fs } {
             for i in mdow.menu.items(prefs.recents, prefs.reading_width, prefs.experimental_notion, d.shared.home) {
                 if i.id() == id && i.cmd is .Some(cmd) { d.command(cmd.clone()); break }
             }
+        }
+        // A press that closes a menu may have left another by now, which the system hasn't been asked for.
+        .Chose(id, picked) => if d.find(id) is .Some(i) && d.windows[i].popup is .Some(popup) && popup.asked {
+            let tx = Tx { now: std.num.max(d.windows[i].clock, now) }
+            d.on(Event { window: id, msg: .Chose(move picked) }, mut tx)
+            d.keep(id, move tx)
         }
         .Files(paths) => {
             let target = d.open_from_outside(move paths)

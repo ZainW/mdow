@@ -309,3 +309,24 @@ test "a cut theme name has a tip over it alone" {
         assert r.state().tips.target == 0
     }
 }
+
+
+test "the themes list has a bar that shows on a wheel and follows it" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = themes_runtime(false)?
+        defer r.close()
+        r.open_themes()
+        r.frame(1.0 / 60.0)
+        r.frame(1.0 / 60.0)
+        let list = r.settings_rect("themes-list")
+        let b = r.state().bars.themes
+        assert b.total > b.view && b.view > 100.0 && !b.shown
+        r.wheel(list.x + list.w * 0.5, list.y + 100.0, 0.0, 160.0)
+        r.frame(1.0 / 60.0)
+        let b = r.state().bars.themes
+        assert b.shown && b.offset > 0.0
+        let .Some(id) = element(r.scene, "themes-list") else { assert false; return }
+        assert std.f32.abs(b.offset - r.scene.scroll_of(id)) < 0.5
+        assert r.presented("themes-list-frame/bar/visual/track/thumb").is_some()
+    }
+}

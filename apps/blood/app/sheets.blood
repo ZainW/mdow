@@ -29,6 +29,7 @@ pub enum Msg {
     Step(Step, bool)
     Release
     Reset
+    Bar(kit.BarAct)
 }
 
 priv fn Step.enabled(step: Step, pr: data.prefs.Prefs) -> bool {
@@ -85,6 +86,7 @@ priv fn open(mut s: mdow.App, menu: Menu, at: ui.Rect, mut tx: mdow.Tx) {
             return
         }
     }
+    list.covers = menu == .Body || menu == .Code
     s.popup = .Some(mdow.popups.Popup { menu: move list, about: .Settings(menu) })
 }
 
@@ -106,7 +108,7 @@ pub fn picked(mut g: mdow.Shared, mut s: mdow.App, menu: Menu, id: str) needs { 
 
 pub fn on(mut g: mdow.Shared, mut s: mdow.App, move m: Msg, mut tx: mdow.Tx) needs { std.sys.Fs } {
     match move m {
-        .Close => s.sheet = .None
+        .Close => { s.sheet = .None; s.bars.sheet = kit.Bar {} }
         .Open(menu, at) => open(mut s, menu, at, mut tx)
         .Flip(toggle) => s.prefs = g.prefs.update { mut pr =>
             match toggle {
@@ -132,6 +134,7 @@ pub fn on(mut g: mdow.Shared, mut s: mdow.App, move m: Msg, mut tx: mdow.Tx) nee
         }
         .Release => s.held_step = .None
         .Reset => s.prefs = g.prefs.update { mut pr => pr.reset_reading() }
+        .Bar(act) => mdow.pages.bar_act(mut s.bars.sheet, move act, BODY, g, mut tx)
     }
 }
 
@@ -194,7 +197,8 @@ pub fn window_view(g: mdow.Shared, s: mdow.App, sheet: mdow.Sheet, p: look.Palet
 }
 
 priv fn body(g: mdow.Shared, s: mdow.App, sheet: mdow.Sheet, p: look.Palette, width: f32, mut v: ui.View<mdow.Msg>) {
-    v.scroll(BODY, ui.Box { h: .Fill }) { mut v =>
+    let look = mdow.pages.bar_look(g, p)
+    kit.scrolled(mut v, BODY, ui.Box { h: .Fill }, s.bars.sheet, look, { move a => mdow.Msg.Sheets(mdow.sheets.Msg.Bar(move a)) }) { mut v =>
         v.col("content", ui.Box { pad: ui.Insets.all(20.0), gap: 18.0 }) { mut v =>
             match sheet {
                 .Settings => settings(g, s, p, width - 40.0, mut v)

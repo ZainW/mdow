@@ -22,6 +22,8 @@ pub struct Rig {
     /// Timers go off by the clock of the frame before, as Rune's do: when that was.
     timers_behind: bool = false
     before: u64 = 0
+    /// Frames that were presented, not counting idle steps.
+    pub drawn: u64 = 0
 }
 
 priv const FRAME: u64 = 16_666_667
@@ -39,6 +41,7 @@ pub fn Rig.open(move desk: Desk, id: u64, w: f32, h: f32, dark: bool, scale: ui.
     if r.desk.find(id) is .Some(i) {
         r.desk.windows[i].window_width = w
         r.desk.windows[i].window_height = h
+        r.desk.windows[i].window_scale = if scale is .Retina2x { 2.0 } else { 1.0 }
     }
     r
 }
@@ -91,19 +94,49 @@ pub fn Rig.update<R>(mut r: Rig, change: |mut Shared, mut App, mut Tx| -> R) -> 
     out
 }
 
-fn Rig.step(mut r: Rig) needs { ui.WindowHost, std.sys.Fs } {
+fn Rig.step(mut r: Rig) -> bool needs { ui.WindowHost, std.sys.Fs } {
     let id = r.id
     if r.desk.find(id) is .Some(i) { r.desk.windows[i].set_faces(mut r.sh, r.desk.shared.fonts) }
     let pal = r.state().palette(r.desk.shared).kit()
     kit.focus_ring(mut r.scene, pal)
     let kind = r.scene.step_host_with(r.desk, mut r.sh) { d, v => draw(id, d, mut v) }
-    if !(kind is .Idle) { let _ = r.sh.present_offscreen(mut r.scene, kind, false) }
-    if r.desk.find(id) is .Some(i) && mdow.pages.drawn(mut r.desk.shared, mut r.desk.windows[i], mut r.scene) { r.scene.invalidate() }
+    if !(kind is .Idle) {
+        r.drawn = r.drawn + 1u64
+        let _ = r.sh.present_offscreen(mut r.scene, kind, false)
+    }
+    let again = r.desk.find(id) is .Some(i) && mdow.pages.drawn(mut r.desk.shared, mut r.desk.windows[i], mut r.scene)
+    if again { r.scene.invalidate() }
+    again
 }
 
 /// Draws the frame `secs` after the last.
 pub fn Rig.frame(mut r: Rig, secs: f64) needs { ui.WindowHost, std.sys.Fs, Work } {
     r.frame_at(r.now + (secs * 1.0e9 + 0.5).to_u64())
+}
+
+/// Does what waited for an element already on screen before the frame is built, as the app does,
+/// leaving the rest to its turn after the first draw.
+fn Rig.apply_early(mut r: Rig) -> bool {
+    let pending = std.mem.take(mut r.later)
+    let done = false
+    for e in move pending {
+        let early = e is .Focus(_, _) | .ScrollTo(_, _) | .ScrollIntoView(_) | .ScrollIntoViewIn(_, _)
+        if early && shown(r.scene, e) {
+            reach(mut r.scene, e)
+            done = true
+        } else {
+            r.later.push(move e)
+        }
+    }
+    done
+}
+
+/// Reads the plain scroll areas' positions back before a frame, so a bar moves with a scroll
+/// the app or the toolkit made before drawing.
+fn Rig.sync_bars(mut r: Rig) {
+    if r.desk.find(r.id) is .Some(i) {
+        if mdow.pages.follow_bars_at(r.desk.shared, mut r.desk.windows[i], r.scene, r.now) { r.scene.invalidate() }
+    }
 }
 
 /// Draws the frame at `now`, in nanoseconds.
@@ -117,20 +150,25 @@ pub fn Rig.frame_at(mut r: Rig, now: u64) needs { ui.WindowHost, std.sys.Fs, Wor
     work(mut r.desk)
     if r.desk.find(r.id) is .Some(i) && mdow.frame.blink(mut r.desk.windows[i], mut r.scene, r.desk.shared.reduced_motion, due) is .Some(at) { tx.wake_at(at) }
     if r.desk.find(r.id) is .Some(i) && mdow.pages.pictures(mut r.desk.windows[i], mut r.sh, r.now, mut tx) { r.scene.invalidate() }
-    let changed = !tx.effects.is_empty()
     r.settle(move tx)
     r.input(.Tick { now_ns: r.now })
-    r.step()
+    let early = Rig.apply_early(mut r)
+    Rig.sync_bars(mut r)
+    if early { r.scene.invalidate() }
+    let stepped = r.step()
     // What waits for an element to be there may move or focus it, which takes another pass.
     let later = std.mem.take(mut r.later)
-    if !later.is_empty() || changed {
+    if !later.is_empty() || stepped {
         for e in move later {
             if e.is_blur() || shown(r.scene, e) { reach(mut r.scene, e) } else if r.patience > 0 { r.later.push(move e) }
         }
+        Rig.sync_bars(mut r)
         // As the app does, give up on a key that never shows.
         r.patience = if r.later.is_empty() { PATIENCE } else { r.patience - 1 }
         r.scene.invalidate()
-        r.step()
+        let _ = r.step()
+    } else {
+        r.patience = PATIENCE
     }
 }
 

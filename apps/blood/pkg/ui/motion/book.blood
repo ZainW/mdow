@@ -32,6 +32,8 @@ struct SpringRollback {
 pub struct SpringBook {
     items: Vec<ui.engine.NamedSpring> = []
     pref: ui.MotionPref = ui.MotionPref.Full
+    /// Whether a draw has ever asked `View.still`, so what's drawn may go by `pref`.
+    asked: bool = false
     /// This draw only looks for who answers an input: it retargets nothing, and nothing it adds stays.
     probing: bool = false
     /// Counts draws, so a spring the last one left out can be told apart, and the book in use from the others.
