@@ -1,0 +1,22 @@
+/// Helpers the fork's own svg tests share.
+namespace svg
+
+priv fn approx(a: f64, b: f64, eps: f64) -> bool {
+    std.f64.abs(a - b) <= eps
+}
+
+priv fn px_at(c: Canvas, x: u64, y: u64) -> u32 {
+    std.bytes.load_u32_le(c.pixels, (y * c.width + x) << 2)
+}
+
+priv fn render_svg_test(data: [u8], req_w: u64, req_h: u64, bg_premul: u32) -> Canvas fails { Error } {
+    let ctx = svg_context_new()
+    let vp = probe_svg_viewport(data, req_w, req_h)?
+    let canvas = canvas_try_new(vp.width, vp.height)?
+    render_svg_into(data, vp, bg_premul, bg_premul != 0, mut canvas, mut ctx)
+    canvas
+}
+
+priv fn surface_pixel(s: Surface, x: u64, y: u64) -> u32 {
+    std.bytes.load_u32_le(s.pixels, (y * s.width + x) << 2)
+}

@@ -596,7 +596,21 @@ fn run(move g: Shared, move perf: mdow.perf.Perf, opt: Options, fonts: Fonts, mo
         let e = fork { worker(jobs, replies, host); let _ = done.send(true) }
         let saver = fork { data.prefs.keep(saves) }
         let fetchers: Vec<std.tasks.Task<(), std.tasks.NoError>> = []
-        for _ in 0..media.REMOTE_THREADS { fetchers.push(fork { worker(far, replies, host); let _ = done.send(true) }) }
+        // One per media.REMOTE_THREADS (12): written out because Blood 0.0.28's BIR
+        // ownership pass rejects a capturing fork inside a loop in this function.
+        fetchers.push(fork { worker(far, replies, host); let _ = done.send(true) })
+        fetchers.push(fork { worker(far, replies, host); let _ = done.send(true) })
+        fetchers.push(fork { worker(far, replies, host); let _ = done.send(true) })
+        fetchers.push(fork { worker(far, replies, host); let _ = done.send(true) })
+        fetchers.push(fork { worker(far, replies, host); let _ = done.send(true) })
+        fetchers.push(fork { worker(far, replies, host); let _ = done.send(true) })
+        fetchers.push(fork { worker(far, replies, host); let _ = done.send(true) })
+        fetchers.push(fork { worker(far, replies, host); let _ = done.send(true) })
+        fetchers.push(fork { worker(far, replies, host); let _ = done.send(true) })
+        fetchers.push(fork { worker(far, replies, host); let _ = done.send(true) })
+        fetchers.push(fork { worker(far, replies, host); let _ = done.send(true) })
+        fetchers.push(fork { worker(far, replies, host); let _ = done.send(true) })
+        assert fetchers.len() == media.REMOTE_THREADS
         let service = fork { attend(orders, replies, pages, host) }
         let outside = fork { follow(over, bells, !themed, replies, host) }
         let at_door = fork { if gate is .Some(g) { stand(g, replies, host) } }

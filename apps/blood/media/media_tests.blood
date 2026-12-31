@@ -30,7 +30,7 @@ priv fn pending(m: Media) -> bool {
 }
 
 test "a_full_cache_keeps_what_is_still_wanted" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, tls.Disabled } {
         let m = Media {}
         let n = CACHE_LIMIT + 10
         pass(mut m, n)
@@ -62,7 +62,7 @@ priv fn worker(jobs: [Job]) -> Vec<Landed> needs { Works } {
 // in for. And a formula is `Ready` only once a window has its picture, which a test has none of,
 // so the five hundred are counted where they wait for one.
 test "thousands_of_requests_share_a_few_threads_and_all_land" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.Host, tls.Disabled, std.tasks.PoolTasks } {
         let before = threads()
         let m = Media {}
         let p = look.Palette.get(false)
@@ -112,7 +112,7 @@ test "a formula's key is the one the Rust app gives it" {
 }
 
 test "a_server_that_never_answers_times_out" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, tls.Disabled } {
         let server = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
         defer std.sys.Net.close_quiet(move server)
         let url = "http://127.0.0.1:${std.sys.Net.local_port(server)?}/x.png"
@@ -155,7 +155,7 @@ priv fn serve(listener: std.os.Fd, count: u64) needs { std.sys.Net } {
 }
 
 test "a picture on the web is fetched, a redirect to it followed, and a missing one fails" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.tasks.PoolTasks, tls.Disabled } {
         let server = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
         defer std.sys.Net.close_quiet(move server)
         let base = "http://127.0.0.1:${std.sys.Net.local_port(server)?}"
@@ -191,7 +191,7 @@ priv fn blink() -> Vec<u8> {
 }
 
 test "a GIF that moves lands with every frame, and each is due in its turn" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, tls.Disabled } {
         let landed = decode("k", blink(), .None, WHOLE)
         let .Raster { w, h, rgba, size, motion, .. } = move landed else {
             assert false
@@ -241,7 +241,7 @@ priv fn icon_file() -> Vec<u8> {
 }
 
 test "an icon gives its picture of the most colours, cleared where its mask says" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, tls.Disabled } {
         let landed = decode("k", icon_file(), .None, WHOLE)
         assert landed is .Raster { w: 2, h: 1, rgba, size, motion: .None, .. } && rgba == [255u8, 0, 0, 255, 0, 255, 0, 0] && size == [2.0f32, 1.0]
         // One cut short is no picture.
@@ -251,7 +251,7 @@ test "an icon gives its picture of the most colours, cleared where its mask says
 }
 
 test "a kind of picture the Rust app doesn't read is refused" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, tls.Disabled } {
         let ppm: Vec<u8> = []
         ppm.push_bytes(b"P6\n1 1\n255\n\xff\x00\x00")
         assert decode("k", ppm, .None, WHOLE) is .Failed(_, why) && why == "unsupported image format"
@@ -281,7 +281,7 @@ priv fn lightest(l: Landed) -> u8 {
 }
 
 test "a drawing finds a family in either personal fonts directory on demand" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, tls.Disabled } {
         let temp = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move temp)
         let font = std.sys.Fs.read("kit/assets/fonts/Charter-Regular.ttf")?
@@ -304,7 +304,7 @@ test "a drawing finds a family in either personal fonts directory on demand" {
 }
 
 test "a drawing's words are drawn as the outlines of their letters" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, tls.Disabled } {
         let made = std.text.from_utf8_lossy(lettered(badge("tides &amp; times")))
         // The path keeps what the words were painted and placed with, and sits where they sat.
         assert !made.contains("<text") && made.contains("<path transform=\"scale(.1)\" d=\"M")
@@ -332,7 +332,7 @@ priv fn linked(dir: str, href: str, name: str) -> [u8; 4] needs { std.sys.Fs, st
 }
 
 test "a drawing shows the pictures it links to in files beside it" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, tls.Disabled } {
         let temp = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move temp)
         let red = image.png_encode(image.Image { w: 1, h: 1, pixels: [255, 0, 0, 255] })?
@@ -415,7 +415,7 @@ test "a halved picture is the average of its pixels' light, and what's clear add
 }
 
 test "a picture has the pixels it's drawn with, more once it's drawn wider, and its own size in points" {
-    provide { std.sys.Host, ui.WindowHost } {
+    provide { std.sys.Host, tls.Disabled, ui.WindowHost } {
         let dir = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move dir)
         let sh = ui.Window.open(100.0, 100.0, "", .Light, ui.SurfaceMode.Headless { scale: .Scale1x })
@@ -454,7 +454,7 @@ test "a picture has the pixels it's drawn with, more once it's drawn wider, and 
 }
 
 test "a picture opened large is whole, and let go once it's closed" {
-    provide { std.sys.Host, ui.WindowHost } {
+    provide { std.sys.Host, tls.Disabled, ui.WindowHost } {
         let dir = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move dir)
         let sh = ui.Window.open(100.0, 100.0, "", .Light, ui.SurfaceMode.Headless { scale: .Scale1x })
@@ -498,7 +498,7 @@ priv fn left(mut m: Media, mut sh: ui.Window, photos: [doc.ImageSrc], here: u64,
 }
 
 test "pictures no document shows go once there are many" {
-    provide { std.sys.Host, ui.WindowHost } {
+    provide { std.sys.Host, tls.Disabled, ui.WindowHost } {
         let dir = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move dir)
         let sh = ui.Window.open(100.0, 100.0, "", .Light, ui.SurfaceMode.Headless { scale: .Scale1x })
@@ -536,7 +536,7 @@ priv fn hand_out(listener: std.os.Fd, file: [u8], count: u64) needs { std.sys.Ne
 }
 
 test "only a picture that's too small now has the documents' asked for again" {
-    provide { std.sys.Host, ui.WindowHost } {
+    provide { std.sys.Host, tls.Disabled, ui.WindowHost } {
         let dir = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move dir)
         let sh = ui.Window.open(100.0, 100.0, "", .Light, ui.SurfaceMode.Headless { scale: .Scale1x })
@@ -582,7 +582,7 @@ test "a remote picture's file counts as well, and goes with it" {
 }
 
 test "a picture on the web is fetched once, however large it's drawn after" {
-    provide { std.sys.Host, ui.WindowHost, std.tasks.PoolTasks } {
+    provide { std.sys.Host, ui.WindowHost, std.tasks.PoolTasks, tls.Disabled } {
         let server = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
         defer std.sys.Net.close_quiet(move server)
         let sh = ui.Window.open(100.0, 100.0, "", .Light, ui.SurfaceMode.Headless { scale: .Scale1x })
@@ -643,7 +643,7 @@ test "the documents are gone through once for their own pictures, and again when
 }
 
 test "a drawing with no more pixels to give isn't made again when it's opened large" {
-    provide { std.sys.Host, ui.WindowHost } {
+    provide { std.sys.Host, tls.Disabled, ui.WindowHost } {
         let dir = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move dir)
         let sh = ui.Window.open(100.0, 100.0, "", .Light, ui.SurfaceMode.Headless { scale: .Scale1x })
