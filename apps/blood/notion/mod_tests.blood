@@ -666,6 +666,33 @@ test "a_long_pages_text_is_there_before_the_parts_left_out_of_it" {
     }
 }
 
+test "a page whose text can't be saved is still being read until its parts are here" {
+    provide { std.sys.Host, secrets.Store.Memory, ntn.Program.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        provide { Server(dir.path()), Script(dir.path()) } {
+            let n = connected(dir.path())?
+            leave_out(dir, "The start.")?
+            // A file is where the page's folder goes.
+            let folder = "${n.root}/$PROPOSAL"
+            std.sys.Fs.make_dir_all(n.root)?
+            std.sys.write_text(folder, "")?
+            n.read(PROPOSAL, true)
+            let text = work_one(mut n)?
+            // The worker goes straight on to the parts.
+            let .Some(parts) = text.take_rest() else { assert false; return }
+            n.land(move text)
+            n.read(PROPOSAL, true)
+            assert n.jobs.is_empty() && n.reading(PROPOSAL) == .Loading
+            std.sys.Fs.remove(folder)?
+            n.jobs.push(move parts)
+            settle(mut n)?
+            assert std.sys.Fs.read_text(n.page_path(PROPOSAL))?.contains("The start.\n\nThe end.\n")
+            assert n.reading(PROPOSAL) == .Done
+        }
+    }
+}
+
 test "a_saved_copy_stays_until_the_parts_of_the_new_one_are_here" {
     provide { std.sys.Host, secrets.Store.Memory, ntn.Program.Live } {
         let dir = std.r#test.TempDir.new()?

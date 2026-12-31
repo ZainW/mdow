@@ -93,10 +93,10 @@ pub struct Media {
     came: bool = false
     /// The bytes each picture takes.
     bytes: Map<str, u64> = Map.new()
-    /// Bytes came since `let_go` last looked.
+    /// Bytes came since `let_go` last looked, or a document was read again.
     pub grown: bool = false
     /// `let_go` has been through the documents since they changed, so what's here is theirs.
-    pub swept: bool = false
+    swept: bool = false
     /// The pictures on their way then that no document showed.
     late: Vec<str> = []
     /// The remote files of the pictures in `smaller`.
@@ -274,6 +274,12 @@ pub fn Media.let_go(mut m: Media, changed: bool, shown: || -> Set<str>) {
     for key in gone { m.forget(key) }
 }
 
+/// An open document may have lost pictures: the next `let_go` goes through them all.
+pub fn Media.reread(mut m: Media) {
+    m.swept = false
+    m.grown = true
+}
+
 pub fn Media.request_image(mut m: Media, src: doc.ImageSrc) {
     let key = image_key(src)
     // One drawn wider than it was is loaded again. What's here shows until the next has come.
@@ -431,7 +437,11 @@ pub fn Media.upload(mut m: Media, mut sh: ui.Window, now: u64) -> bool needs { u
         laid = true
         let image = sh.upload_image(rgba, w.to_u64(), h.to_u64())
         if image.is_none() {
-            if !(m.assets.get_view_str(key) is .Some(.Ready(_, _))) { m.assets.insert(move key, .Failed("No image cache")) }
+            if !(m.assets.get_view_str(key) is .Some(.Ready(_, _))) {
+                // Nothing will be made of its file.
+                let _ = m.files.remove(key)
+                m.assets.insert(move key, .Failed("No image cache"))
+            }
             continue
         }
         if m.assets.get_view_str(key) is .Some(.Ready(before, _)) { m.dropped.push(before) }
