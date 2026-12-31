@@ -437,7 +437,11 @@ pub fn Media.upload(mut m: Media, mut sh: ui.Window, now: u64) -> bool needs { u
         laid = true
         let image = sh.upload_image(rgba, w.to_u64(), h.to_u64())
         if image.is_none() {
-            if !(m.assets.get_view_str(key) is .Some(.Ready(_, _))) { m.assets.insert(move key, .Failed("No image cache")) }
+            if !(m.assets.get_view_str(key) is .Some(.Ready(_, _))) {
+                // Nothing will be made of its file.
+                let _ = m.files.remove(key)
+                m.assets.insert(move key, .Failed("No image cache"))
+            }
             continue
         }
         if m.assets.get_view_str(key) is .Some(.Ready(before, _)) { m.dropped.push(before) }
