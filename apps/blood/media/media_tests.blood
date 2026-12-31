@@ -581,6 +581,22 @@ test "a remote picture's file counts as well, and goes with it" {
     assert m.files.is_empty()
 }
 
+test "a remote picture the window can't take leaves no file behind" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let sh = ui.Window.open(100.0, 100.0, "", .Light, ui.SurfaceMode.Headless { scale: .Scale1x })
+        // A closed window takes no pictures.
+        sh.close()
+        let photo = doc.ImageSrc.Remote("http://silent/photo.png")
+        let m = Media { fit: 4.0 }
+        m.request_image(photo)
+        m.land(.File(image_key(photo), Vec.filled(9, 0u8)))
+        m.land(.Raster { key: image_key(photo), w: 4, h: 4, rgba: Vec.filled(64, 0u8), size: [8.0, 8.0], motion: .None, less: true })
+        let _ = m.upload(mut sh, 0)
+        assert m.get(image_key(photo)) is .Some(.Failed(_))
+        assert m.files.is_empty()
+    }
+}
+
 test "a picture on the web is fetched once, however large it's drawn after" {
     provide { std.sys.Host, ui.WindowHost, std.tasks.PoolTasks, tls.Disabled } {
         let server = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?

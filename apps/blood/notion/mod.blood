@@ -1052,28 +1052,26 @@ priv fn Notion.pictures(mut n: Notion, id: str, move page: Page) needs { std.sys
 
 priv fn Notion.downloaded(mut n: Notion, id: str, move page: Fetched, move rest: Option<Job>) needs { std.sys.Fs } {
     if page.left_out.is_empty() {
-        if n.save(id, page) is .Some(missing) { n.pictures(id, Page { busy: true, missing }) }
+        if n.save(id, page) is .Some(missing) {
+            n.pictures(id, Page { busy: true, missing })
+        } else {
+            n.finished(id, .Some(.Other("Mdow couldn’t save the page on this computer.")))
+        }
         return
     }
     // The text shows at once. But a saved copy may have those parts, so it stays until they're here.
-    if !data.paths.is_file(n.page_path(id)) && n.save(id, page).is_none() { return }
+    // The page is still being read, so one that can't be saved is tried again then.
+    if !data.paths.is_file(n.page_path(id)) { let _ = n.save(id, page) }
     if move rest is .Some(job) { n.jobs.push(move job) }
 }
 
-/// Saves a page's text and says which of its pictures are missing, or notes that it couldn't.
+/// Saves a page's text and says which of its pictures are missing. None when it couldn't.
 priv fn Notion.save(mut n: Notion, id: str, page: Fetched) -> Option<Vec<(str, str)>> needs { std.sys.Fs } {
     let Fetched { entry, text, .. } = page.clone()
     let converted = markdown.convert(text, markdown.Context { page_url: page_url(id), title_of: n.library })
     let body = "# ${markdown.escape(entry.title)}\n\n${converted.text}"
     n.library.add([entry])
-    match (try save_page(n.root, id, body, converted.images)) {
-        .Ok(missing) => .Some(missing),
-        .Err(_) => {
-            n.revision += 1
-            n.finished(id, .Some(.Other("Mdow couldn’t save the page on this computer.")))
-            .None
-        },
-    }
+    (try save_page(n.root, id, body, converted.images)).ok()
 }
 
 pub fn Notion.land(mut n: Notion, move landed: Landed) needs { std.sys.Fs } {
