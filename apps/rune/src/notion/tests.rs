@@ -522,7 +522,24 @@ fn quitting_waits_until_the_pages_are_deleted() {
     finish_deleting();
     disconnect();
     assert!(n.leaving().exists());
+    // The titles were being saved, which makes the folder again.
+    make_private(&n.root).unwrap();
+    replace(&n.library_file(), b"{}").unwrap();
     drop(saving);
+    finish_deleting();
+    assert!(!n.leaving().exists() && !n.root.exists());
+    assert_eq!(n.credentials.read(SERVICE).unwrap(), None);
+}
+
+#[test]
+fn quitting_deletes_the_pages_though_the_keychain_never_answers() {
+    let dir = crate::tests::TempDir::new("notion-keychain");
+    let _server = with_a_saved_page(&dir);
+    let n = shared();
+    // Held as by a thread that waits for the keychain.
+    let _saving = n.saving.lock().unwrap();
+    disconnect();
+    assert!(n.leaving().exists());
     finish_deleting();
     assert!(!n.leaving().exists() && !n.root.exists());
 }

@@ -21,6 +21,7 @@ use rune::SecretString;
 use rune::credentials::Credentials;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -197,7 +198,13 @@ pub struct Notion {
     ntn: Option<Ntn>,
     /// Held while the titles are saved, so an older list never lands on a newer one.
     saving: Mutex<()>,
+    /// Each hears from a thread that a disconnect left work to once the token is deleted, and hangs
+    /// up when all is.
+    ending: Mutex<Vec<Receiver<()>>>,
 }
+
+/// How long quitting waits for a token to be deleted: a keychain may never answer.
+const TOKEN_WAIT: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 5 });
 
 #[cfg(not(test))]
 fn shared() -> Arc<Notion> {
@@ -238,6 +245,7 @@ impl Notion {
             credentials: Credentials::system(),
             ntn: None,
             saving: Mutex::new(()),
+            ending: Mutex::default(),
         }
     }
 
@@ -290,8 +298,18 @@ impl Notion {
         deleted(std::fs::remove_dir_all(self.leaving()))
     }
 
-    /// Waits until nothing that [`Self::clear`] took away is left.
+    /// Waits until a disconnect has deleted the token, and nothing that [`Self::clear`] took away
+    /// is left.
     fn finish_deleting(&self) {
+        let ending = std::mem::take(&mut *self.ending.lock().unwrap_or_else(|e| e.into_inner()));
+        for thread in ending {
+            if thread.recv_timeout(TOKEN_WAIT) == Err(RecvTimeoutError::Timeout) {
+                // It holds `saving`, and may never let go.
+                let _ = self.sweep();
+                return;
+            }
+            let _ = thread.recv();
+        }
         if self.leaving().symlink_metadata().is_ok() {
             let _saving = self.saving.lock().unwrap_or_else(|e| e.into_inner());
             let _ = self.sweep();
@@ -633,11 +651,14 @@ impl Notion {
         };
         self.forget_recents();
         crate::windows::wake_all();
+        let (ended, ending) = channel();
+        self.ending.lock().unwrap_or_else(|e| e.into_inner()).push(ending);
         self.spawn(move |n| {
             // A save under way when the folder went would have made it again.
             let _saving = n.saving.lock().unwrap_or_else(|e| e.into_inner());
             if n.lock().epoch == epoch {
                 let _ = n.credentials.delete(SERVICE);
+                let _ = ended.send(());
                 let _ = std::fs::remove_dir_all(&n.root);
             }
             let _ = n.sweep();
