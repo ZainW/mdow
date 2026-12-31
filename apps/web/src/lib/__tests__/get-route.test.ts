@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { getReleases } from '~/lib/changelog'
-import { SYSTEMS } from '~/lib/download-links'
+import { downloadUrl, SYSTEMS } from '~/lib/download-links'
 import { Route } from '~/routes/get/$system'
 
 const asked = vi.fn<typeof fetch>()
@@ -31,10 +31,7 @@ describe('/get/$system', () => {
         const response = await click(id)
         expect(response.status).toBe(302)
         expect(response.headers.get('Cache-Control')).toBe('no-store')
-        const file = new RegExp(
-          `^https://github\\.com/ZainW/mdow/releases/download/v${version}/Mdow-${version}-[\\w.-]+$`,
-        )
-        expect(response.headers.get('Location')).toMatch(file)
+        expect(response.headers.get('Location')).toBe(downloadUrl(version, id))
       }
     },
   )
