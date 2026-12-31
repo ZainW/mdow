@@ -743,6 +743,38 @@ test "a chat that's dropped fades out as it was, over the greeting, and hears no
     }
 }
 
+/// The frames shown in a second of waiting for an agent, on a screen that shows 240.
+priv fn frames_of_waiting(calm: bool) -> u64 needs { std.sys.Env, std.sys.Process, std.sys.Fs, ui.WindowHost, Work, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Invalid } {
+    let r = companion_window()?
+    defer r.close()
+    if calm { r.keep_still() }
+    r.update { mut _, mut s, mut _ =>
+        s.companion.conversation.reset()
+        s.companion.conversation.append_user_message("What is this about?")
+        s.companion.conversation.begin_request(0)
+    }
+    // What moves as the question goes up is over after two seconds.
+    for _ in 0..480 { r.frame(1.0 / 240.0) }
+    assert r.presented("companion-working").is_some()
+    // `frame` draws whether or not anything moved, so the ticks of the screen go to the scene itself.
+    let before = r.drawn
+    for _ in 0..240 {
+        r.now += 4_166_667
+        r.input(.Tick { now_ns: r.now })
+        let _ = r.step()
+    }
+    r.drawn - before
+}
+
+/// They fade for as long as an agent works, so a fast screen mustn't draw them at its own rate.
+test "waiting_draws_thirty_frames_a_second_on_any_screen" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let frames = frames_of_waiting(false)?
+        assert frames >= 25 && frames <= 32
+        assert frames_of_waiting(true)? <= 2
+    }
+}
+
 test "a question asked while the last chat fades out leaves only the new one" {
     provide { std.sys.Host, ui.WindowHost, SettingsWork } {
         let r = asking()?
@@ -865,5 +897,32 @@ test "a wheel at the conversation's end still puts a tip away" {
         r.input(.Wheel { x: list.x + list.w / 2.0, y: list.y + list.h / 2.0, dx: 0.0, dy: 36.0 })
         r.frame(0.1)
         assert !r.state().tips.pending()
+    }
+}
+
+test "the companion conversation bar takes the system's bar settings and stays in step" {
+    provide { std.sys.Host, ui.WindowHost, SettingsWork } {
+        let r = companion_window()?
+        defer r.close()
+        r.update { mut _, mut s, mut _ =>
+            for i in 0..30 { s.companion.conversation.append_user_message("A long message number $i, with enough words to wrap a little in the column.") }
+        }
+        r.frame(0.1)
+        r.frame(0.1)
+        let list = r.state().companion_panel.list
+        assert list.total() > list.view_height() && list.view_height() > 100.0
+        r.update { mut g, mut _, mut _ => g.scroll_bars_always = true; g.scroll_jumps = true }
+        r.frame(0.1)
+        r.frame(0.1)
+        let list = r.state().companion_panel.list
+        assert list.bar.shown && list.bar.always && list.bar.jumps
+        let scroll = r.presented("companion-scroll") ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+        let thumb = r.presented("companion-list/bar/visual/track/thumb") ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+        assert thumb.h > 24.0 && thumb.x + thumb.w > scroll.x
+        r.update { mut g, mut _, mut _ => g.scroll_bars_always = false; g.scroll_jumps = false }
+        r.frame(0.1)
+        r.frame(0.1)
+        let list = r.state().companion_panel.list
+        assert !list.bar.always && !list.bar.jumps && !list.bar.shown
     }
 }

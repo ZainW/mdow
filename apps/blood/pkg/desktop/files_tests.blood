@@ -25,6 +25,7 @@ priv fn portal_address(path: str) -> str needs { std.sys.Fs, std.sys.Clock } fai
 }
 
 test "file actions and launch handover go through a private D-Bus session" {
+    if std.os.target_os() != 0u8 { return }
     provide { std.sys.Host, std.os.Libc, dbus.Kernel, dbus.Dial.Live, std.tasks.PoolTasks } {
         let folder = std.r#test.TempDir.with_prefix("mdow-portal")?
         defer folder.close_quiet()

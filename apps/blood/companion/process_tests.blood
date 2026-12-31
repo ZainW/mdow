@@ -93,7 +93,8 @@ test "this app's variables reach a program, set once" {
     assert environment_path(["/a", "/b"]) == "/a:/b" && environment_path(["/a:b"]) == ""
 }
 
-priv const SERVES: str = "echo \"$$@\" > \"$$HOME/args\"; echo \"$$OPENCODE_SERVER_PASSWORD|$$OPENCODE_PASSWORD\" > \"$$HOME/password\"; echo starting >&2; echo 'opencode server listening on http://127.0.0.1:4096'; exec sleep 60"
+// `sleep` by its whole path: the server is given /usr/bin alone, and a Mac has it in /bin.
+priv const SERVES: str = "echo \"$$@\" > \"$$HOME/args\"; echo \"$$OPENCODE_SERVER_PASSWORD|$$OPENCODE_PASSWORD\" > \"$$HOME/password\"; echo starting >&2; echo 'opencode server listening on http://127.0.0.1:4096'; exec /bin/sleep 60"
 
 test "the server says where it listens, and ends when it's stopped" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
@@ -109,6 +110,8 @@ test "the server says where it listens, and ends when it's stopped" {
         scope {
             let server = fork { provide { std.sys.Env.Fixed(env.clone()) } { serve(7, binary, ["/usr/bin"], running, { move r => let _ = reports.send(r) }) } }
             if (move reports.recv_timeout(10_000_000_000)) is .Ok(r) { seen.push(r) }
+            // Said first, as nothing after it holds for a server that never started.
+            std.r#test.assert_msg(seen.len() == 1 && seen[0] is .Started(_), "within ten seconds it said: ${std.text.show(seen)}")
             let recorded = std.sys.Fs.read_text(companion.testing.noted(home)) ?? ""
             assert recorded.ends_with(" ${std.sys.Process.pid()}")
             running.stop()

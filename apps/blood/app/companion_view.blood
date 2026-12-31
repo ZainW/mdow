@@ -541,10 +541,10 @@ priv fn one(g: mdow.Shared, s: mdow.App, at: Screen, o: Seen, p: look.Palette, w
             mdow.companion_messages.dots(p, mut v)
             kit.label(mut v, "t", "Starting ${o.c.agent.name()}…", kit.sans(12.5, 500.0), p.secondary)
         }
-        .SetUp => if to_set_up(o.c) is .Some(steps) { setup(Setup { s, agent: o.c.agent, list: o.list, selection: s.selection, steps, p, width }, if o.gone { unheard } else { said_by_setup }, mut v) }
+        .SetUp => if to_set_up(o.c) is .Some(steps) { setup(Setup { s, agent: o.c.agent, list: o.list, selection: s.selection, steps, p, width, always: g.scroll_bars_always, jumps: g.scroll_jumps }, if o.gone { unheard } else { said_by_setup }, mut v) }
         .Greeting => empty(g, s, o, p, width, mut v)
         .Talk => {
-            v.col("companion-scroll", ui.Box { w: .Fill, h: .Fill }) { mut v => conversation(s, o, p, width, mut v) }
+            v.col("companion-scroll", ui.Box { w: .Fill, h: .Fill }) { mut v => conversation(g, s, o, p, width, mut v) }
             under(g, s, o.c.conversation, p, width, mut v)
             mdow.companion_composer.view(g, s, o, p, width, false, mut v)
         }
@@ -569,6 +569,8 @@ struct Talk {
     selection: view kit.Selection
     version: u64
     look: mdow.companion_messages.Look
+    always: bool = false
+    jumps: bool = false
 }
 
 /// The panel is `p.chrome`: words on anything else say so with `pen.on`.
@@ -579,9 +581,10 @@ priv fn page_ink(p: look.Palette) -> kit.PageInk {
     }
 }
 
-priv fn conversation(s: mdow.App, o: Seen, p: look.Palette, width: f32, mut v: ui.View<mdow.Msg>) {
+priv fn conversation(g: mdow.Shared, s: mdow.App, o: Seen, p: look.Palette, width: f32, mut v: ui.View<mdow.Msg>) {
     let look = mdow.companion_messages.Look { p, width: width - LEADING - TRAILING, now: s.clock }
-    talk(Talk { chat: chat_of(s, o), list: o.list, selection: s.selection, version: o.version, look }, if o.gone { unheard } else { said_by_list }, mut v)
+    talk(Talk { chat: chat_of(s, o), list: o.list, selection: s.selection, version: o.version, look, always: g.scroll_bars_always, jumps: g.scroll_jumps },
+        if o.gone { unheard } else { said_by_list }, mut v)
 }
 
 fn chat_of(s: mdow.App, o: Seen) -> mdow.companion_messages.Chat from { s, o } {
@@ -592,7 +595,7 @@ fn chat_of(s: mdow.App, o: Seen) -> mdow.companion_messages.Chat from { s, o } {
 }
 
 priv fn talk(t: Talk, says: fn(move kit.PageAct) -> mdow.Msg, mut v: ui.View<mdow.Msg>) {
-    let look = kit.RowsLook { pane: PANE, version: t.version, sizing: t.look.width.to_bits().to_u64(), label: "Conversation", rows_light: true, from_gaps: true, keep_wheel: t.chat.app.wheel_tells(), ink: page_ink(t.look.p) }
+    let look = kit.RowsLook { pane: PANE, version: t.version, sizing: t.look.width.to_bits().to_u64(), label: "Conversation", rows_light: true, from_gaps: true, keep_wheel: t.chat.app.wheel_tells(), bar_always: t.always, bar_jumps: t.jumps, ink: page_ink(t.look.p) }
     kit.rows(mut v, "companion-list", t.list, t.selection, t.chat.names[..], look,
         |_| 120.0, |i| mdow.companion_messages.pieces(t.chat, i), { move act => says(move act) },
         |mut v, mut pen, list, i| mdow.companion_messages.row(t.chat, t.look, mut pen, list, i, mut v))
@@ -711,10 +714,12 @@ struct Setup {
     steps: view Steps
     p: look.Palette
     width: f32
+    always: bool = false
+    jumps: bool = false
 }
 
 priv fn setup(t: Setup, says: fn(move kit.PageAct) -> mdow.Msg, mut v: ui.View<mdow.Msg>) {
-    let look = kit.RowsLook { pane: SETUP, version: 0, sizing: t.width.to_bits().to_u64(), keep_wheel: t.s.wheel_tells(), ink: page_ink(t.p) }
+    let look = kit.RowsLook { pane: SETUP, version: 0, sizing: t.width.to_bits().to_u64(), keep_wheel: t.s.wheel_tells(), bar_always: t.always, bar_jumps: t.jumps, ink: page_ink(t.p) }
     kit.rows(mut v, "companion-setup", t.list, t.selection, [1u32], look, |_| 240.0, |_| setup_pieces(t.steps), { move act => says(move act) }, |mut v, mut pen, list, _| setup_row(t, mut pen, list, mut v))
 }
 

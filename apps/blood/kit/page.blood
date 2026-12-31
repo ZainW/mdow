@@ -34,6 +34,9 @@ pub struct RowsLook {
     pub from_gaps: bool = false
     /// Send a wheel that changes nothing inside the list, to put a tip away or light a caret.
     pub keep_wheel: bool = false
+    /// The system asks for scroll bars always shown, and a track press to jump.
+    pub bar_always: bool = false
+    pub bar_jumps: bool = false
     pub ink: kit.PageInk
 }
 
@@ -189,7 +192,7 @@ fn Rows.reach(l: kit.Rows, x: f32, y: f32, grain: u32, from: Option<kit.Caret>) 
 fn Rows.starts_at(l: kit.Rows, x: f32, y: f32, grain: u32, gaps: bool) -> bool {
     let .Some((i, px, py)) = l.text_near(x, y, .None) else { return false }
     let t: view kit.RowText = l.texts[i]
-    if py >= 0.0 && py < t.laid.tall && px >= 0.0 && px < t.w { return true }
+    if t.covers(px, py) { return true }
     if px < 0.0 && px >= -t.bullet && py >= 0.0 && !t.laid.rows.is_empty() && py < t.laid.rows[0].h { return true }
     gaps && grain == 1u32
 }
@@ -255,6 +258,10 @@ fn input<Msg>(mut v: ui.View<Msg>, l: kit.Rows, sel: kit.Selection, look: kit.Ro
                 // Its menu opens as the button comes up, as Rune's do.
                 if button is .Right { return if l.menu_at(e).is_some() { ui.Reply.Take } else { ui.Reply.Pass } }
                 if !(button is .Left) { return ui.Reply.Pass }
+                if kit.bar_hittable(l.bar, e.time_ns, look.bar_always) &&
+                    kit.bar_on_track(e.x, e.y, e.rect.w, e.rect.h, l.offset(), l.total()) {
+                    return ui.Reply.Send(send(.Rows(.Bar { y: e.y, press: true, jump: kit.bar_jumps(look.bar_jumps, e.mods.opt), now: e.time_ns })))
+                }
                 let grain = if clicks == 0u32 { 1u32 } else { (clicks - 1u32) % 3u32 + 1u32 }
                 if !l.starts_at(e.x, e.y, grain, look.from_gaps) { return ui.Reply.Send(send(.Selection(.Clear))) }
                 let .Some((from, to)) = l.reach(e.x, e.y, grain, if e.mods.shift && sel.pane == .Some(look.pane) { .Some(sel.a0) } else { .None }) else { return ui.Reply.Send(send(.Selection(.Clear))) }
@@ -262,9 +269,16 @@ fn input<Msg>(mut v: ui.View<Msg>, l: kit.Rows, sel: kit.Selection, look: kit.Ro
                 ui.Reply.Send(send(.Selection(.Press { from, to, grain, extend: e.mods.shift, x: e.x, y: e.y, link })))
             }
             .Move => {
+                if kit.bar_busy(l.bar) {
+                    return ui.Reply.Send(send(.Rows(.Bar { y: e.y, press: false, now: e.time_ns })))
+                }
                 if sel.held && sel.pane == .Some(look.pane) {
                     let .Some((from, to)) = l.reach(e.x, e.y, sel.grain, .Some(sel.a0)) else { return ui.Reply.Take }
                     return ui.Reply.Send(send(.Selection(.Drag { from, to, x: e.x, y: e.y })))
+                }
+                let (near, on_strip) = kit.bar_reach(e.x, e.y, e.rect.w, e.rect.h, l.offset(), l.total())
+                if near != l.bar.over || on_strip != l.bar.on_strip {
+                    return ui.Reply.Send(send(.Rows(.BarOver { over: near, on_strip, now: e.time_ns })))
                 }
                 let what = l.what_is_at(e.x, e.y)
                 let row: Option<u32> = if look.rows_light { l.row_at(e.y) } else { .None }
@@ -272,9 +286,10 @@ fn input<Msg>(mut v: ui.View<Msg>, l: kit.Rows, sel: kit.Selection, look: kit.Ro
                 if what == l.under && row == l.over && zone == l.zone { ui.Reply.Pass } else { ui.Reply.Send(send(.Rows(.Under { what, row, zone, at: l.link_box(what, e) }))) }
             }
             .Up { button: .Right } => if l.menu_at(e) is .Some(menu) { ui.Reply.Send(send(menu)) } else { ui.Reply.Pass }
-            .Up { button: _ } => ui.Reply.Send(send(.Selection(.Release)))
-            .Cancel => ui.Reply.Send(send(.Selection(.Release)))
+            .Up { button: _ } => if kit.bar_busy(l.bar) { ui.Reply.Send(send(.Rows(.BarRelease { now: e.time_ns }))) } else { ui.Reply.Send(send(.Selection(.Release))) },
+            .Cancel => if kit.bar_busy(l.bar) { ui.Reply.Send(send(.Rows(.BarRelease { now: e.time_ns }))) } else { ui.Reply.Send(send(.Selection(.Release))) },
             .Leave => {
+                if l.bar.over || l.bar.on_strip { return ui.Reply.Send(send(.Rows(.BarOver { over: false, on_strip: false, now: e.time_ns }))) }
                 // Onto a button in a row is still over the row.
                 let within = e.x >= 0.0 && e.y >= 0.0 && e.x < e.rect.w && e.y < e.rect.h
                 let row: Option<u32> = if look.rows_light && within { l.row_at(e.y) } else { .None }
@@ -340,9 +355,6 @@ pub fn key_act(key: ui.KeyIn, mods: ui.Mods, now: u64) -> Option<kit.RowsAct> {
     }
 }
 
-priv const BAR_FADE: motion.Token = motion.Token { enter: motion.Spring { duration: 0.14, bounce: 0.0 }, exit: motion.Spring { duration: 0.28, bounce: 0.0 } }
-priv const BAR_WIDEN: motion.Token = motion.Token { enter: motion.Spring { duration: 0.12, bounce: 0.0 }, exit: motion.Spring { duration: 0.12, bounce: 0.0 } }
-
 /// The menu for a press beside the rows or in them, about the text nearest to it.
 fn Rows.menu_at(l: kit.Rows, e: ui.InputEvent) -> Option<kit.PageAct> {
     if l.row_at(e.y).is_none() { return .None }
@@ -354,29 +366,19 @@ fn Rows.menu_at(l: kit.Rows, e: ui.InputEvent) -> Option<kit.PageAct> {
 
 /// The bar over the page's right edge: unseen until the page is scrolled or the pointer is on it.
 fn bar<Msg>(mut v: ui.View<Msg>, l: kit.Rows, look: kit.RowsLook, send: |move kit.PageAct| -> Msg) {
-    let (y, h) = l.thumb()
-    if h == 0.0 { return }
-    let seen = v.spring("bar-seen", if l.bar.shown { 1.0 } else { 0.0 }, BAR_FADE)
-    let wide = v.spring("bar-wide", if l.bar.over || l.bar.held { 10.0 } else { 6.0 }, BAR_WIDEN)
-    v.row("bar", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v =>
-        v.col("track", ui.Box { w: .Fixed(STRIP), h: .Fill, align: .End, pad: ui.Insets { top: y, right: BAR_EDGE } }) { mut v =>
-            v.decorative()
-            let fill = v.style(ui.Style { bg: .Some(if l.bar.over || l.bar.held { look.ink.thumb } else { look.ink.thumb_rest }), radius: wide / 2.0, opacity: seen })
-            v.rect("thumb", ui.Box { w: .Fixed(wide), h: .Fixed(h), style: fill })
-        }
-        v.on_input { move e =>
-            match e.kind {
-                .Down { button, clicks: _ } => if button is .Left { ui.Reply.Send(send(.Rows(.Bar { y: e.y, press: true, now: e.time_ns }))) }
-                    else if button is .Right && l.menu_at(e).is_some() { ui.Reply.Take } else { ui.Reply.Pass }
-                .Move => if l.bar.held || l.bar.paging != 0.0 { ui.Reply.Send(send(.Rows(.Bar { y: e.y, press: false, now: e.time_ns }))) }
-                    else if !l.bar.over { ui.Reply.Send(send(.Rows(.BarOver { over: true }))) } else { ui.Reply.Pass }
-                .Up { button: .Right } => if l.menu_at(e) is .Some(menu) { ui.Reply.Send(send(menu)) } else { ui.Reply.Pass }
-                .Up { button: _ } => ui.Reply.Send(send(.Rows(.BarRelease)))
-                .Cancel => ui.Reply.Send(send(.Rows(.BarRelease)))
-                .Leave => ui.Reply.Send(send(.Rows(.BarOver { over: false })))
-                _ => ui.Reply.Pass
-            }
-        }
-        v.input_pointer_only()
+    if l.bar.always != look.bar_always || l.bar.jumps != look.bar_jumps {
+        v.tell(send(.Rows(.BarMode { always: look.bar_always, jumps: look.bar_jumps })))
     }
+    kit.bar_overlay(mut v, l.bar, kit.BarLook { thumb: look.ink.thumb, rest: look.ink.thumb_rest, always: look.bar_always, jumps: look.bar_jumps },
+        l.offset(), l.total(), l.view, |move a| -> Msg {
+            match move a {
+                .Press { y, jump, now } => send(.Rows(.Bar { y, press: true, now, jump }))
+                .Drag { y, now } => send(.Rows(.Bar { y, press: false, now }))
+                .Release { now } => send(.Rows(.BarRelease { now }))
+                .Point { near, on_strip, now } => send(.Rows(.BarOver { over: near, on_strip, now }))
+                .Leave { now } => send(.Rows(.BarOver { over: false, on_strip: false, now }))
+                // A rows bar has no plain scroll area of its own.
+                .Area(_) => send(.Rows(.BarRelease { now: 0u64 }))
+            }
+        })
 }

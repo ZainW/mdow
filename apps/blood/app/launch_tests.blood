@@ -4,6 +4,12 @@ priv fn runtime(dir: str, token: str) -> std.sys.EnvMap fails { std.Malformed } 
     std.sys.EnvMap.from([("XDG_RUNTIME_DIR", dir.clone()), ("TMPDIR", dir.clone()), ("XDG_ACTIVATION_TOKEN", token.clone())])?
 }
 
+/// A Mac's socket has a path of 104 bytes at most, which the test runner's own folder there nearly fills.
+priv fn folder() -> std.r#test.TempDir needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    if !data.platform.MAC { return std.r#test.TempDir.new()? }
+    provide { std.sys.Env.Fixed(runtime("/tmp", "")?) } { std.r#test.TempDir.new()? }
+}
+
 /// What the system does to a process that's killed: its socket's file stays.
 priv fn kill(move d: Door) needs { std.sys.Net } {
     for fd in [d.gate.listener, d.gate.bell, d.rope, d.lock] { std.sys.Net.close_quiet(std.os.from_raw(fd)) }
@@ -11,7 +17,7 @@ priv fn kill(move d: Door) needs { std.sys.Net } {
 
 test "a second launch hands over its files, its folder and its leave to come forward" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
-        let temp = std.r#test.TempDir.new()?
+        let temp = folder()?
         defer std.r#test.TempDir.close_quiet(move temp)
         let .First(.Some(door)) = provide { std.sys.Env.Fixed(runtime(temp.path(), "")?) } { claim([], "/") } else { assert false; return }
         let dir = temp.path().clone()
@@ -46,7 +52,7 @@ test "a second launch hands over its files, its folder and its leave to come for
 
 test "the name is free again after its owner has gone, even one that crashed" {
     provide { std.sys.Host } {
-        let temp = std.r#test.TempDir.new()?
+        let temp = folder()?
         defer std.r#test.TempDir.close_quiet(move temp)
         provide { std.sys.Env.Fixed(runtime(temp.path(), "")?) } {
             let .First(.Some(a)) = claim([], "/") else { assert false; return }
@@ -61,7 +67,7 @@ test "the name is free again after its owner has gone, even one that crashed" {
 
 test "a launch that comes as Mdow quits isn't lost: it opens its files itself" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
-        let temp = std.r#test.TempDir.new()?
+        let temp = folder()?
         defer std.r#test.TempDir.close_quiet(move temp)
         let env = runtime(temp.path(), "")?
         let .First(.Some(door)) = provide { std.sys.Env.Fixed(env.clone()) } { claim([], "/") } else { assert false; return }
@@ -81,7 +87,7 @@ test "a launch that comes as Mdow quits isn't lost: it opens its files itself" {
 test "a launch's files are taken by a loop that opens them, and left to it by one that's quitting" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         for quitting in [false, true] {
-            let temp = std.r#test.TempDir.new()?
+            let temp = folder()?
             defer std.r#test.TempDir.close_quiet(move temp)
             let file = temp.join("a.md")?
             std.sys.write_text(file, "")?
@@ -150,7 +156,7 @@ priv layer BetweenFiles: std.sys.Fs needs { std.sys.Fs, Others } {
 /// and whether a third launch found one of them.
 priv fn meet(stale: bool, at: u64) -> (u64, u64, bool)
     needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Env, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed } {
-    let temp = std.r#test.TempDir.new()?
+    let temp = folder()?
     defer std.r#test.TempDir.close_quiet(move temp)
     let env = runtime(temp.path(), "")?
     if stale { std.sys.Net.close_quiet(std.sys.Unix.listen("${temp.path()}/mdow-blood.sock", 8)?) }

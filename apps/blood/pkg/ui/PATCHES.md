@@ -1,6 +1,6 @@
 # Patches to the vendored toolkit
 
-`pkg/ui` is vendored from v0.0.26 (`5e39bf1df33b6f948a10ad29dc8060682bf0233d`), plus the
+`pkg/ui` is vendored from v0.0.28 (`c3b7430d145ebedb7248e0b92a86780d14c8c211`), plus the
 changes below. Each is here because Mdow can't be drawn or run without it. An update of the
 vendored copy has to carry these diffs over.
 
@@ -17,6 +17,59 @@ that remain. Its Compose-aligned settle thresholds are left out: `eps_of` keeps 
 and 0.01 for lengths so fades and slides still end when Rune's do (the motion plays match the 0.0.25
 results).
 
+Upstream v0.0.28's changes since v0.0.26 are merged in as well: the field/field-stop work
+(`slab/field.blood`, `slab/field_stops.blood`, single-line field centring/caret/selection and
+punctuation word boundaries), Scroll/List `border_w` inset, the alert API (`UI_EV_ALERT = 21`),
+Mac alert/headless/policy changes, Windows renderer updates, and the new engine wheel notch/page
+easing (`Input.Wheel.notch`/`page`, `motion.WheelDeltaKind`, `ScrollAt.wheel`). The local
+decisions that remain in 0.0.28:
+
+- **Wheel notch stays off in Mdow's hosts.** `Input.Wheel` and the engine's notched-wheel ease are
+  present (and upstream's synthetic `wheel_ease_tests` pass), but `linux/wayland_linux.c` and
+  `linux/x11_linux.c` keep the fork's gains and 24 pt/notch distances without `UI_WHEEL_NOTCH`, and
+  `mac/shell_mac.m`'s `pack_wheel_mods` never sets `UI_WHEEL_NOTCH` (only `UI_WHEEL_PRECISE`
+  for precise deltas). Mdow's app paths therefore get `notch == false` and keep 0.0.26's exact
+  wheel distance and `kit/rows` glide, with no second easing. `linux_shell_tests` pins the host
+  mods/distances (and that Wayland `axis_discrete` is ignored while finger/continuous sets
+  `UI_WHEEL_PRECISE` with the 12x touchpad gain); `mac/smoke_mac.m`'s phase test pins the Mac
+  packing. The Windows host keeps upstream's notch bit because Mdow doesn't build or run there.
+- **Linux `text_linux.c` stays the fork's.** Its font fitting, RTL shaping, vclip logic and
+  `emit_wrapped` are kept whole; upstream's extraction into `ui_clips.h` helpers and its wrapped
+  line `text_align`/RTL leading-space trimming are refused (Mdow's wrapped lines stay at the box
+  leading edge, as in 0.0.26/Rune). `linux_shell_tests` slices the fork's `norm_line_metrics` into
+  its `emit_wrapped` probe and pins that behaviour.
+- **Linux/Wayland/X11 host stays the fork's.** The fork's wheel gains/deltas, horizontal wheel,
+  IME, file-drop, activation-token, `MAX_IMAGE_DIM` and shell patches remain; upstream's
+  `blood_ui_show_alert` stubs are taken. `ui_host_abi.h` keeps upstream `UI_EV_ALERT = 21` and
+  renumbers the fork events to `UI_EV_FILE_DROP = 24`, `UI_EV_ACTIVATION_TOKEN = 25`,
+  `UI_EV_PINCH = 26` (matching `window/drop.blood`, `window/activation.blood`, `window/core.blood`
+  and the embedded define in `linux_shell_tests`). `step.blood` takes upstream's
+  `next_wheel_probe` routing and extends it to `Input.Pinch` (probe role `.Wheel { x, y, idx,
+  owner }`).
+- **Scroll/List `border_w` inset, single-line field centring and punctuation word boundaries** are
+  taken as upstream code/tests; they don't change Mdow's screens: no `v.scroll`/`v.list` in
+  `app`/`kit`/`reader`/`companion` sets `border_w` (all are 0), and Mdow draws/edits with its own
+  `kit/fields.blood` editor and `kit/text.blood` word logic rather than `ui.TextField`/`View.field`
+  / `ui.edit_step`/`ui.edit_run`.
+- **Mac renderer files.** `mac/metal_mac.m` stays the fork's renderer with `MAX_IMAGES` set to
+  `UI_MAX_IMAGES` and ABI stubs `ui_metal_atlas_overflows`/`ui_metal_dropped_glyphs` returning 0;
+  it also takes upstream's explicit CoreText kerning switch for `-kern` and `kern=0`.
+  `mac/shaders_metallib.inc` and `mac/shaders.metal.inc` are the fork's (upstream changed only the
+  generator comment and no shader source, so the fork's metallib with hash `e9b6ed...` was kept and
+  not rebuilt). Upstream removed `build-shaders.sh` and `mac/build-metallib.sh` (moved into
+  `blood-dev`); both scripts are kept here because the README and tests use them.
+  `mac/shell_mac.m` merges upstream alert/headless/policy changes
+  with the fork's desk/web/drop/tip/own-menus/`pass_keyboard_on` patches. `mac/smoke_mac.m`
+  takes upstream's checks (adapted to the fork's no-notch wheel packing); `mac_smoke_tests.blood`
+  stays at our 0.0.26 version (upstream's renderer-internal subpixel/kern tests are left out);
+  `mac_alert_tests.blood` is kept (asserts `UI_EV_ALERT == 21`); `mac_shell_tests.blood` takes
+  upstream's new app-menu/close-key tests and helper updates. These Mac files were not compiled on
+  this Linux machine.
+- **Deleted vendor dirs/files stay deleted**: `android/`, `web/`, `terminal/`, `examples/`,
+  `desktop/`, `android_vk_tests.blood`, `linux/a11y_linux.c`, `linux/shaders_wgsl.h` (and the
+  test lines about files that aren't vendored, including the Android block in
+  `field/offsets_tests.blood`).
+
 Dropped in the v0.0.25 update because upstream v0.0.25 provided them: right and middle buttons, pointer
 and wheel modifiers, `wp_cursor_shape_v1`/X11 cursor shapes, and the `smoke_linux.c` PNG pixel-free
 order.
@@ -24,7 +77,8 @@ order.
 ## The app shell
 
 - `linux/shell_linux.c`: `blood_ui_interface_setting` reads the two GNOME theme
-  keys through optional libgio, checking the schema before opening settings.
+  keys and the boolean `overlay-scrolling` through optional libgio, checking the schema before
+  opening settings.
 - `linux/shell_linux.c`, `shell_linux.h`, `wayland_linux.c`, `x11_linux.c`: the Compose
   table is opened and a Wayland keymap is compiled on the first key or modifier, not before
   the first frame; an early key compiles both before it is read, and a modifier held across a
@@ -318,8 +372,13 @@ Blood:
   a `View.scope` goes through its `wrap` like the scope's other messages.
 - `View.input_pointer_only` (`view.blood`, `routing/routes.blood`): a node with an `on_input` that the pointer
   alone uses, left out of the Tab order. A tip on plain words made them a stop.
+- `View.input_keeps_focus` (`view.blood`, `accept_input_down` in `step.blood`): a press the node takes leaves the
+  keyboard where it was, for a scroll bar beside a search field.
 - `Drift.Breathe.behind_ns` and `Drift.Radar` (`canvas.blood`): strokes that breathe one after another,
-  and the dots of rune-kit's spinner, which step 30 times a second.
+  and the dots of rune-kit's spinner. Both step 30 times a second, and a window in which nothing else moves
+  is painted only as they step (`Decl.drifted` in `slab/slab.blood`, `moving` in `step.blood`).
+- `View.still` (`view.blood`): whether the window was asked for less motion. `Scene.prefer` (`step.blood`) has a
+  window that asked drawn again when the answer changes.
 - `View.spring_from(name, from, …)` (`view.blood`, `motion/book.blood`): a number for something that comes into an
   open window, which starts at `from`. A tab grows with it.
 
@@ -392,7 +451,7 @@ Mdow's screens are compared with the Rust app's pixel by pixel (`parity/PIXELS.m
 
 - **Colours are mixed as the bytes on the screen are** (`shaders.wgsl.inc`, `wgpu_linux.c`, `paint_linux.c`), as Rune,
   Skia and browsers mix them, and not in linear light: the target is a plain 8-bit one and `shown` encodes each
-  colour. A letter's coverage gets Rune's own correction. Metal and HLSL still mix linear light, and
+  colour. A letter's coverage gets Rune's own correction. Metal does the same (`blend_srgb`). HLSL still mixes linear light, and
   `build-shaders.sh --check` knows the difference.
 - **Boxes meet the pixels** (`routing/grid.blood`, `slab/slab.blood`, `gpu/`). Layout stays fractional. What a row
   paints goes to the nearest whole pixels, one centred in a box that paints keeps equal gaps, and one that moves
@@ -458,7 +517,8 @@ Getting a Vulkan card ready takes 40 to 100 ms, and all of it came before the fi
 An app draws whenever something may have changed, and often nothing on the screen has. The host keeps
 a copy of the last frame's instances (`Kept`) and doesn't draw one that equals them. On Wayland it
 commits only the request for the next refresh, so an animating app stays in step. X11 windows and
-headless ones draw every frame, as before.
+headless ones draw every frame, as before. It still asks the card what it has finished, which frees
+what uploads went through (`leave_shown`).
 
 A frame the toolkit knows to be the same doesn't get that far. Where a rebuild declared what is on
 screen and is shown as the last frame was (`same_shown`, `slab/same_decl.blood`), it is neither
@@ -661,11 +721,25 @@ the 0.0.26 run picks 1,918 tests where 0.0.25 picked 1,961 (see `perf/round26.md
   their weight, slant and features, and colour emoji. `#italic` and `#fallback` are read from a font's name here too.
 - `ui_metal_measure_box` answers `View.font_box`, `font_routes` and `route_box`, as the Linux host does. Without it text
   stood too high in its line.
+- A line is placed once, from the box's middle, and to a whole pixel (`single_line_origin`).
+- Colours are mixed in sRGB (`blend_srgb`), as on Linux.
+- Icons are drawn without font smoothing (`draws_icons`), and an emoji is as wide as its text is tall (`copy_emoji_font`).
+  Upstream's tests of its own renderer's insides (subpixel bins, `--metal-startup`) are left out, `smoke_mac.m`
+  doesn't judge `text_shift` and `evicted`, and stem weight by polarity is tested on Windows alone.
 - `shell_mac.m` has the calls Mdow makes beside the toolkit's own (`Wake` in `app/run.blood`).
 - `desk_mac.m` and `web_mac.m` are Mdow's own (`PORTING.md`, "Platforms"). While they run, the app's menu bar takes the
   toolkit's place (`ui_shell_own_menus`), keys go to the menus inside Edit too, and AppKit doesn't save windows.
+- `desk_mac.m` reads the system's scroll bar style and paging preference (`AppleShowScrollBars`,
+  `NSScroller.preferredScrollerStyle`, `AppleScrollerPagingBehavior`), sends them on the desk queue as `'b'`, and follows
+  `NSPreferredScrollerStyleDidChangeNotification`.
 - A press isn't passed on to AppKit (`mouseDown:`): the title bar lies under the view, and moved the window by any press.
-- The next window gets the keyboard when the one that had it closes or hides (`pass_keyboard_on`).
+- Between two events the wait for the next one can open a pop-up menu (`ui_shell_menu_soon`), and what moves in
+  the windows goes on under it. The menu takes the pointer and the release of the button that opened it, so the app is told
+  that they left (`ui_shell_menu_opens`), and the press that closes it on its own button isn't passed on.
+- `View.edit_cursor` also says whether words are selected in the field, for its Cut and Copy.
+- `UiMetalView` shows AppKit's tooltips for a rect the pointer is already in (`showTip:`), as WebKit does.
+- The next eligible window gets the keyboard when the key window closes (upstream `detach_appkit`);
+  `pass_keyboard_on` still handles hiding a window.
 - `blood_ui_field_offsets` answers `View.bidi_levels` with ICU's levels, from `libicucore`. A run the app has sorted right
   to left (alignment 3) is drawn that way, signs mirrored and its last space at the left.
 - The accessibility tree is built from the first time something looks inside a window (`looked_inside`), as `set_heard`
@@ -682,3 +756,11 @@ The engine records keep their fields private. Where Mdow reads one, it asks a me
 (what a following press or input attaches to), `SemTree.nodes()` and `SemTree.bytes()` (the tree and names a
 reader sees), `Runner.frame_count(slot)`, and `kit.ImageZoom.shown` in `kit`. `Document`'s text and revision,
 `Fence`'s serial and `Runner.live` have no outside readers.
+
+With Blood 0.0.28, `blood test ui` (default scope) picks 1,556 tests (all passing, 2 Windows-only
+skipped); `tools/test.sh ui --all-reaching` picks 2,020 (all passing, 2 skipped), and the nested
+packages are run separately. The fork
+test adaptations in this round are `linux_shell_tests` (wheel expectations, `emit_wrapped` slice
+and fork leading-edge assertions, `UI_EV_FILE_DROP = 24`), `field/offsets_tests` (Android file
+block removed), `mac_smoke_tests` (our version), `mac/shell_mac.m`/`mac/smoke_mac.m` no-notch
+wheel packing, and the existing fork-shaped pins listed above.

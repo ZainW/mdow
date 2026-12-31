@@ -36,9 +36,8 @@ Workspace {
     default: ["app"]
     // For `http`, which `companion` talks to its server on this computer with.
     grants: [
-        Grant { via: ["http", "schedule"], caps: [.Clock] }
-        Grant { via: ["http", "tls"], caps: [.Fs] }
-        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+        Grant { source: .Blood, via: ["http", "schedule"], caps: [.Clock] }
+        Grant { source: .Blood, via: ["http", "tls.io"], caps: [.Fs, .Net] }
     ]
-    toolchain: "0.0.26"
+    toolchain: "0.0.28"
 }

@@ -1535,7 +1535,7 @@ fn the_reader_keeps_its_place_as_the_sidebar_comes_and_goes() {
     assert_eq!(scrolled(&rt), 1440.0, "from the button too");
 }
 
-fn reading(rt: &Runtime<App>) -> (String, f32) {
+pub fn reading(rt: &Runtime<App>) -> (String, f32) {
     let view = crate::reader::scroll_key(rt.state.tab().panes[0].id);
     let all = rt.elements();
     let top = all.iter().find(|e| !e.exiting && e.key.as_ref() == Some(&view)).unwrap().rect[1];
@@ -1548,7 +1548,7 @@ fn reading(rt: &Runtime<App>) -> (String, f32) {
     (name.into(), first.rect[1] - top)
 }
 
-fn tall(from: usize, to: usize) -> String {
+pub fn tall(from: usize, to: usize) -> String {
     (from..to)
         .map(|i| format!("Paragraph {i}. {}\n\n", "The tide came in. ".repeat(12 + i * 7 % 40)))
         .collect()
@@ -1556,7 +1556,7 @@ fn tall(from: usize, to: usize) -> String {
 
 /// Scrolls to about `y`, and on until that's partway into a paragraph: the system's text decides
 /// where they start.
-fn read_into(rt: &mut Runtime<App>, y: f32) -> (String, f32) {
+pub fn read_into(rt: &mut Runtime<App>, y: f32) -> (String, f32) {
     let places = (0..10).map(|i| y + i as f32 * 15.0);
     for y in places {
         scroll_to(rt, y);

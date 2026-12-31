@@ -4,8 +4,12 @@ test "what the Mac tells is read" {
     assert heard("") is .None
     assert heard("d1") == .Some(.Dark(true))
     assert heard("r0") == .Some(.Still(false))
+    assert heard("b1\u{0}1") == .Some(.Bars { always: true, jumps: true })
+    assert heard("b0\u{0}0") == .Some(.Bars { always: false, jumps: false })
     assert heard("q") == .Some(.Quit)
     assert heard("mFile/Open…/mod+o") == .Some(.Menu("File/Open…/mod+o"))
+    assert heard("c7\u{0}reload") == .Some(.Chose(7, .Some("reload")))
+    assert heard("c7") == .Some(.Chose(7, .None))
     assert heard("p/a b.md\u{0}/c.md") == .Some(.Files(["/a b.md", "/c.md"]))
     assert heard("f7\u{0}/a.md") == .Some(.Picked(7, "/a.md"))
     assert heard("s7\u{0}/a.pdf") == .Some(.Save(7, "/a.pdf"))
@@ -34,4 +38,18 @@ test "the menu bar is an item a line, whatever a document is called" {
     // The last line ends too.
     assert lines.len() == items.len() + 1
     for l in lines.view_of()[..items.len()] { assert l.split("\u{0}").len() == 6 }
+}
+
+test "a menu is an item a line, one in a menu of its own under that one's title" {
+    let sub = Vec.new()
+    sub.push(kit.PopupItem { ticked: true, ..kit.PopupItem.new("m:a", "A") })
+    let items = [kit.PopupItem { symbol: "folder", ..kit.PopupItem.new("finder", "Look Up “two\nlines”") }, kit.PopupItem.line()
+        kit.PopupItem { enabled: false, ..kit.PopupItem.new("effort", "Effort") }, kit.PopupItem { sub: move sub, ..kit.PopupItem.new("Maker", "Maker") }]
+    assert popup_rows(items, "").split("\n") == [
+        "\u{0}finder\u{0}Look Up “two lines”\u{0}folder\u{0}0\u{0}0"
+        "\u{0}\u{0}\u{0}\u{0}0\u{0}0"
+        "\u{0}effort\u{0}Effort\u{0}\u{0}0\u{0}1"
+        "Maker\u{0}m:a\u{0}A\u{0}\u{0}1\u{0}0"
+        ""
+    ]
 }
