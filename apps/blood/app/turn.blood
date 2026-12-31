@@ -21,6 +21,21 @@ priv fn measure(mut r: ui.app.Runner<u64, Event>, mut g: Desk) needs { mdow.mac.
     }
 }
 
+/// Brings each plain scroll area's bar up to date with its viewport before a frame is built, so
+/// a scroll made outside the bar shows with its thumb in the same frame.
+fn sync_bars(mut g: Desk, mut r: ui.app.Runner<u64, Event>) {
+    let now = r.now_ns()
+    for i in 0..g.windows.len() {
+        let key = g.windows[i].key
+        let .Some(ix) = r.find_slot(key) else { continue }
+        if r.take_slot(ix) is .Some(slot) {
+            let changed = mdow.pages.follow_bars_at(g.shared, mut g.windows[i], slot.session.scene, now)
+            r.restore_slot(ix, move slot)
+            if changed { r.invalidate(key) }
+        }
+    }
+}
+
 /// Gives windows that just opened Mdow's fonts, before anything is drawn or measured in them, and
 /// the first one the desktop's light or dark. False
 /// when a file couldn't be read.
@@ -83,6 +98,7 @@ fn turn(mut r: ui.app.Runner<u64, Event>, mut g: Desk, looks: std.sync.Channel<O
                     r.wake_now()
                 }
                 if r.take_shell_then_step() {
+                    sync_bars(mut g, mut r)
                     let step = r.begin_step()
                     if !(step is .Done) { pump = move step; continue }
                 }
@@ -99,7 +115,10 @@ fn turn(mut r: ui.app.Runner<u64, Event>, mut g: Desk, looks: std.sync.Channel<O
                 let id = r.slot_id(slot)
                 let leased = r.take_slot(slot)
                 if move leased is .Some(w) {
-                    if g.find(id) is .Some(i) { g.windows[i].set_faces(mut w.sh, g.shared.fonts) }
+                    if g.find(id) is .Some(i) {
+                        g.windows[i].set_faces(mut w.sh, g.shared.fonts)
+                        let _ = mdow.pages.follow_bars_at(g.shared, mut g.windows[i], w.session.scene, r.now_ns())
+                    }
                     defer r.restore_slot(slot, move w)
                     draw(id, g, mut w.session.scene.draft)
                 }

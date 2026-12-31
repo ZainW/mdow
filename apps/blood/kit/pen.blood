@@ -62,8 +62,9 @@ fn RowText.link_at(t: kit.RowText, px: f32, py: f32) -> Option<u32> {
     .None
 }
 
-/// Whether there are words at `(px, py)`, rather than the room beside or under them.
-fn RowText.covers(t: kit.RowText, px: f32, py: f32) -> bool { py >= 0.0 && py < t.laid.tall && px >= 0.0 && px <= t.laid.right + 1.0 }
+/// Whether `(px, py)` is in the text's box: its words or the room beside them, where a press starts
+/// a selection and the pointer is an I-beam.
+fn RowText.covers(t: kit.RowText, px: f32, py: f32) -> bool { py >= 0.0 && py < t.laid.tall && px >= 0.0 && px < t.w }
 
 /// The colours of what lies over a page's texts.
 @derive(Copy)

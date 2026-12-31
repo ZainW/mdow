@@ -218,11 +218,12 @@ pub fn items(g: mdow.Shared, s: mdow.App, query: str) -> Vec<Item> {
     out
 }
 
-pub enum Msg { Edit(kit.EditAct), Step(bool, u64), Choose(u64, bool), Hover(u64), Close }
+pub enum Msg { Edit(kit.EditAct), Step(bool, u64), Choose(u64, bool), Hover(u64), Close, Bar(kit.BarAct) }
 
 pub fn on(mut g: mdow.Shared, mut s: mdow.App, move m: Msg, mut tx: mdow.Tx) needs { std.sys.Fs } {
     match move m {
-        .Close => s.quick_open = .None
+        .Close => { s.quick_open = .None; s.bars.quick_open = kit.Bar {} }
+        .Bar(act) => mdow.pages.bar_act(mut s.bars.quick_open, move act, "quick-open-list", g, mut tx)
         .Edit(a) => if s.quick_open.take() is .Some(q) {
             let result = q.query.apply(move a)
             if !result.copy.is_empty() { tx.copy_text(move result.copy) }
@@ -242,6 +243,7 @@ pub fn on(mut g: mdow.Shared, mut s: mdow.App, move m: Msg, mut tx: mdow.Tx) nee
             if list.is_empty() { return }
             let action = list[std.num.min(i, list.len() - 1)].action.clone()
             s.quick_open = .None
+            s.bars.quick_open = kit.Bar {}
             match move action {
                 .Heading(pane, row) => s.scroll_to_row(pane, row)
                 .File(path) => s.open_in_front(mut g, path, cmd || tx.cmd())
@@ -345,7 +347,9 @@ pub fn view(g: mdow.Shared, s: mdow.App, q: mdow.QuickOpen, p: look.Palette, hei
                 let clip = v.style(ui.Style { radius, clip_children: true, border_w: 1.0, border: .Some(p.float_line()) })
                 v.col("panel", ui.Box { style: clip }) { mut v =>
                     field(g, q, p, n, selected, if n > 0 { list[selected].title.clone() } else { "" }, mut v)
-                    v.scroll("quick-open-list", ui.Box { h: .Fixed(h) }) { mut v =>
+                    let bar_look = mdow.pages.bar_look(g, p)
+                    kit.scrolled(mut v, "quick-open-list", ui.Box { h: .Fixed(h) }, s.bars.quick_open, bar_look,
+                        { move a => mdow.Msg.QuickOpen(mdow.quick_open.Msg.Bar(move a)) }) { mut v =>
                         v.col("rows", ui.Box { pad: ui.Insets.all(6.0) }) { mut v =>
                             kit.say(mut v, "Results", 0, "")
                             v.part(.Listbox)

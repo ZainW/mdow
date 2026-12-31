@@ -2,6 +2,7 @@ namespace mdow
 
 layer SidebarWork: Work needs { std.sys.Fs, std.sys.Clock } {
     fn run(move job: Job, mut out: Vec<Landed>) {
+        if job is .Recents(j) { out.push(.Recents(data.recents.run(j))); return }
         if move job is .Search(id, j) {
             if j is .Pause(generation) { out.push(.Search(id, .Paused(generation))); return }
             let found: Vec<data.search.Landed> = []
@@ -669,6 +670,11 @@ test "a_long_list_draws_the_rows_it_is_scrolled_to" {
         assert row.h == 26.0
         assert row.y >= top.y - 26.0 && row.y < 760.0
         assert r.presented(first) is .None
+        let b = r.state().bars.files
+        assert b.shown && b.offset > 0.0
+        let .Some(id) = element(r.scene, "viewport") else { assert false; return }
+        assert std.f32.abs(b.offset - r.scene.scroll_of(id)) < 1.0
+        assert r.presented("viewport-frame/bar/visual/track/thumb").is_some()
     }
 }
 
@@ -890,5 +896,104 @@ test "the_memoised_outline_follows_width" {
         r.frame(1.0)
         r.frame(1.0 / 60.0)
         assert r.state().tips.target != 0u64 && !r.state().tips.quiet
+    }
+}
+
+
+test "the outline's bar shows on a wheel, follows the scroll and fades" {
+    provide { std.sys.Host, ui.WindowHost, SidebarWork } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let path = temp.join("outline.md")?
+        let text = ""
+        for i in 0..200 { text.push("# Part $i\n\n") }
+        std.sys.write_text(path, text)?
+        let r = sidebar_rig([path])?
+        defer r.close()
+        r.side_mode(.Outline)
+        r.frame(1.0 / 60.0)
+        r.frame(1.0 / 60.0)
+        r.frame(1.0 / 60.0)
+        let list = r.side_rect("outline")
+        let b = r.state().bars.outline
+        assert b.total > b.view && b.view > 100.0 && !b.shown
+        r.wheel(list.x + list.w * 0.5, list.y + 100.0, 0.0, 200.0)
+        r.frame(1.0 / 60.0)
+        let b = r.state().bars.outline
+        assert b.shown && b.offset > 0.0
+        let .Some(id) = element(r.scene, "outline") else { assert false; return }
+        assert std.f32.abs(b.offset - r.scene.scroll_of(id)) < 0.5
+        let .Some(thumb) = r.presented("outline-frame/bar/visual/track/thumb") else { assert false; return }
+        let track = list.h - 4.0
+        let h = std.num.max<f32>(track * b.view / b.total, 24.0)
+        let expect = list.y + 2.0 + (track - h) * (b.offset / (b.total - b.view))
+        assert std.f32.abs(thumb.y - expect) < 0.6 && std.f32.abs(thumb.w - 6.0) < 0.2
+        r.frame(0.6)
+        assert r.state().bars.outline.shown
+        r.frame(0.25)
+        assert !r.state().bars.outline.shown
+        // Once the fade is over the window asks for no more frames.
+        for _ in 0..20 { r.frame(0.1) }
+        assert !r.scene.wants_frame_now() && r.wake.is_none()
+    }
+}
+
+test "a wheel tick over the outline scrolls it and draws one frame" {
+    provide { std.sys.Host, ui.WindowHost, SidebarWork } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let path = temp.join("outline.md")?
+        let text = ""
+        for i in 0..120 { text.push("# Part $i\n\n") }
+        std.sys.write_text(path, text)?
+        let r = sidebar_rig([path])?
+        defer r.close()
+        r.side_mode(.Outline)
+        r.frame(1.0 / 60.0)
+        r.frame(1.0 / 60.0)
+        let list = r.side_rect("outline")
+        let before = r.drawn
+        r.wheel(list.x + list.w * 0.5, list.y + list.h * 0.5, 0.0, 120.0)
+        r.frame(1.0 / 60.0)
+        // The wheel's effect and the bar's move land in the same one draw.
+        assert r.drawn == before + 1u64
+        let b = r.state().bars.outline
+        assert b.shown && b.offset > 0.0
+        let .Some(id) = element(r.scene, "outline") else { assert false; return }
+        assert std.f32.abs(b.offset - r.scene.scroll_of(id)) < 0.01
+        let .Some(thumb) = r.presented("outline-frame/bar/visual/track/thumb") else { assert false; return }
+        let track = list.h - 4.0
+        let h = std.num.max<f32>(track * b.view / b.total, 24.0)
+        let expect = list.y + 2.0 + (track - h) * (b.offset / (b.total - b.view))
+        assert std.f32.abs(thumb.y - expect) < 0.6
+    }
+}
+
+test "the recents bar shows and follows its scroll" {
+    provide { std.sys.Host, ui.WindowHost, SidebarWork } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let paths: Vec<str> = []
+        for i in 0..40 {
+            let path = temp.join("doc-$i.md")?
+            std.sys.write_text(path, "# $i\n")?
+            paths.push(path)
+        }
+        let r = sidebar_rig([])?
+        defer r.close()
+        r.update { mut g, mut s, mut _ => s.prefs = g.prefs.update { mut p => p.recents = paths.clone() } }
+        r.side_mode(.Recents)
+        r.frame(1.0 / 60.0)
+        r.frame(1.0 / 60.0)
+        let list = r.side_rect("recents")
+        let b = r.state().bars.recents
+        assert b.total > b.view && b.view > 100.0
+        r.wheel(list.x + list.w * 0.5, list.y + 100.0, 0.0, 250.0)
+        r.frame(1.0 / 60.0)
+        let b = r.state().bars.recents
+        assert b.shown && b.offset > 0.0
+        let .Some(id) = element(r.scene, "recents") else { assert false; return }
+        assert std.f32.abs(b.offset - r.scene.scroll_of(id)) < 0.5
+        assert r.presented("recents-frame/bar/visual/track/thumb").is_some()
     }
 }

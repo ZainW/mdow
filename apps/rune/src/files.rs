@@ -2,6 +2,7 @@
 
 #![allow(dead_code)]
 
+use crate::watch::Known;
 use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -119,6 +120,9 @@ pub struct Scan {
     pub dirs: Vec<PathBuf>,
     /// Those directories and the documents listed, each with whether it's a directory.
     listed: std::collections::HashMap<PathBuf, bool>,
+    /// Folders not read, being too deep or read already, each with whether it's a link.
+    passed: Vec<(PathBuf, bool)>,
+    began: Option<std::time::Instant>,
 }
 
 impl Scan {
@@ -151,6 +155,15 @@ impl Scan {
     pub fn lists_document(&self, path: &Path) -> bool {
         self.listed.get(path) == Some(&false)
     }
+
+    /// What it found, for the watcher.
+    pub fn known(&self) -> impl Iterator<Item = (PathBuf, Known)> {
+        let read = Known::Read { began: self.began, cut: self.truncated };
+        let listed = self.listed.iter();
+        listed
+            .map(move |(p, dir)| (p.clone(), if *dir { read } else { Known::Document }))
+            .chain(self.passed.iter().map(|(p, link)| (p.clone(), Known::Passed { link: *link })))
+    }
 }
 
 const IGNORED_DIRS: [&str; 8] =
@@ -174,6 +187,8 @@ struct Walk {
     count: usize,
     truncated: bool,
     dirs: Vec<PathBuf>,
+    passed: Vec<(PathBuf, bool)>,
+    began: std::time::Instant,
     /// The real path of every folder scanned, so a symlink back into the tree isn't followed.
     seen: HashSet<PathBuf>,
     root: PathBuf,
@@ -207,6 +222,8 @@ pub fn scan_folder(root: &Path) -> Scan {
         count: 0,
         truncated: false,
         dirs: Vec::new(),
+        passed: Vec::new(),
+        began: std::time::Instant::now(),
         seen: Default::default(),
         root: std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf()),
     };
@@ -219,7 +236,14 @@ pub fn scan_folder(root: &Path) -> Scan {
         .map(|p| (p, false))
         .chain(walk.dirs.iter().map(|d| (d.clone(), true)))
         .collect();
-    Scan { tree, truncated: walk.truncated, dirs: walk.dirs, listed }
+    Scan {
+        tree,
+        truncated: walk.truncated,
+        dirs: walk.dirs,
+        listed,
+        passed: walk.passed,
+        began: Some(walk.began),
+    }
 }
 
 /// Scans `folder` again if any of `changed` came or went since `scan`, or if some were `missed`.
@@ -239,6 +263,7 @@ fn scan_into(dir: &Path, real: PathBuf, depth: usize, walk: &mut Walk) -> Vec<Tr
     }
     // A folder seen already, or one the root is inside, is a symlink loop.
     if !walk.seen.insert(real.clone()) || (depth > 0 && walk.root.starts_with(&real)) {
+        walk.passed.push((dir.to_path_buf(), dir.is_symlink()));
         return Vec::new();
     }
     if walk.dirs.len() >= MAX_DIRS {
@@ -274,6 +299,7 @@ fn scan_into(dir: &Path, real: PathBuf, depth: usize, walk: &mut Walk) -> Vec<Tr
         }
         if is_dir {
             if depth >= MAX_DEPTH {
+                walk.passed.push((path, link));
                 continue;
             }
             // Only a symlink can lead somewhere else: any other folder is where its name says.
@@ -296,6 +322,14 @@ fn scan_into(dir: &Path, real: PathBuf, depth: usize, walk: &mut Walk) -> Vec<Tr
         }
     }
     nodes
+}
+
+/// Whether a scan may list `entry`: a document, or a folder that isn't skipped.
+pub fn may_list(entry: &std::fs::DirEntry) -> bool {
+    let is_dir =
+        |kind: std::fs::FileType| kind.is_dir() || kind.is_symlink() && entry.path().is_dir();
+    !skip(&entry.file_name().to_string_lossy())
+        && (is_document(&entry.path()) || entry.file_type().is_ok_and(is_dir))
 }
 
 pub fn flatten_files(nodes: &[TreeNode], out: &mut Vec<PathBuf>) {
@@ -522,11 +556,11 @@ pub fn display_name(path: &Path) -> String {
         .unwrap_or_else(|| path.display().to_string())
 }
 
-/// The icon a folder or document is listed with.
-pub fn glyph(path: &Path) -> &'static rune::Icon {
+/// The icon a recent folder or document is listed with.
+pub fn glyph(path: &Path, kind: crate::recents::Kind) -> &'static rune::Icon {
     if crate::notion::page_id(path).is_some() {
         &crate::icons::NOTION
-    } else if path.is_dir() {
+    } else if kind == crate::recents::Kind::Folder {
         &crate::icons::FOLDER
     } else {
         &crate::icons::DOC

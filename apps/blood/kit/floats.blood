@@ -352,6 +352,16 @@ fn caps_of(keys: [str]) -> Vec<str> {
     move out
 }
 
+/// What the tip says, its keys after its words.
+pub fn Tips.words(t: kit.Tips) -> str {
+    let words = t.text.clone()
+    for i in 0..t.keys.len() {
+        words.push(if i == 0 { "  " } else if std.os.target() is .MacOs { "" } else { "+" })
+        words.push(t.keys[i])
+    }
+    words
+}
+
 /// How Mdow draws a tip: one line of plain words, its keys after them.
 pub struct HelpLook {
     pub fill: ui.Color
@@ -365,11 +375,7 @@ pub struct HelpLook {
 /// shows is the app's to say.
 pub fn help_tip<Msg>(mut v: ui.View<Msg>, look: kit.HelpLook, t: kit.Tips) {
     if t.target == 0 || t.quiet || t.text.is_empty() { return }
-    let words = t.text.clone()
-    for i in 0..t.keys.len() {
-        words.push(if i == 0 { "  " } else { "+" })
-        words.push(t.keys[i])
-    }
+    let words = t.words()
     let ty = kit.sans(12.0, kit.REGULAR).lh_pt(16.0)
     // The words take 300 points, and the padding comes on top.
     let most = std.num.max<f32>(std.num.min<f32>(300.0, v.vp().w - 8.0 - 14.0), 1.0)

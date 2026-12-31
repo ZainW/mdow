@@ -199,21 +199,34 @@ struct Reload {
     doubted: bool = false
 }
 
+/// A folder to scan again, once its changes stop for a moment.
+struct Rescan { folder: str, due: f64, since: f64 }
+
 priv const RELOAD_WAIT: f64 = 0.1
 priv const RELOAD_WAIT_MAX: f64 = 1.0
 priv const RELOAD_DOUBT: f64 = 0.3
+
+/// When what changes now, and first did at `since`, has settled: soon after the last change, or a
+/// second after the first when they keep coming.
+priv fn settled(now: f64, since: f64) -> f64 { std.num.min(now + RELOAD_WAIT, std.num.max(since + RELOAD_WAIT_MAX, now)) }
 
 /// What Rust Mdow keeps in statics: every window shares it.
 pub struct Shared {
     pub home: str = ""
     pub prefs: data.prefs.Store
     pub notion: notion.Notion
+    pub recents: data.recents.Recents = data.recents.Recents.new()
     pub omarchy: data.omarchy.Omarchy = data.omarchy.Omarchy.new()
     pub omarchy_palette: Option<look.Palette> = .None
     pub windows: mdow.windows.Table = mdow.windows.Table.new()
     /// The system's own light or dark, whatever the windows are drawn in.
     pub system_dark: bool = false
     pub reduced_motion: bool = false
+    /// The system says scroll bars stay shown, and a click on the track jumps there.
+    pub scroll_bars_always: bool = false
+    pub scroll_jumps: bool = false
+    /// The desktop's own portal answered for the scroll bars, over any fallback.
+    bars_known: bool = false
     /// The next Settings window opens at its Notion section.
     pub notion_wanted: bool = false
     /// Nothing outside this process: a capture, a script or a test.
@@ -222,7 +235,8 @@ pub struct Shared {
     pub fonts: str = ""
     /// The Mac's voice is reading.
     pub speaking: bool = false
-    /// The system has a menu bar with the app's shortcuts in it.
+    /// The system is a Mac with a screen: it has a menu bar with the app's shortcuts in it, and opens
+    /// the app's menus and tooltips as its own.
     pub menu_bar: bool = false
 }
 
@@ -258,6 +272,17 @@ pub struct Faces {
 @derive(Copy)
 pub struct Controls { pub start: f32 = 0.0, pub end: f32 = 0.0 }
 
+/// The scroll bars of the plain scrolling areas, one for each.
+pub struct Bars {
+    pub sheet: kit.Bar = kit.Bar {}
+    pub quick_open: kit.Bar = kit.Bar {}
+    pub themes: kit.Bar = kit.Bar {}
+    pub outline: kit.Bar = kit.Bar {}
+    pub recents: kit.Bar = kit.Bar {}
+    pub files: kit.Bar = kit.Bar {}
+    pub search: kit.Bar = kit.Bar {}
+}
+
 pub struct App {
     /// This window's id in `windows`.
     pub key: u64
@@ -286,6 +311,7 @@ pub struct App {
     dressed: bool = false
     pub media: media.Media = media.Media.new()
     pub files_filter: kit.TextEdit = kit.TextEdit.new("")
+    pub bars: Bars = Bars {}
     pub sidebar: mdow.sidebar.State = mdow.sidebar.State.new()
     pub folder_search: data.search.FolderSearch = data.search.FolderSearch.new()
     pub search_query: kit.TextEdit = kit.TextEdit.new("")
@@ -342,6 +368,10 @@ pub struct App {
     pub tip_due: Option<f64> = .None
     /// When a tip last went: another shows at once for a moment after.
     tip_gone: Option<f64> = .None
+    /// What the tooltip the system was last given is for.
+    tip_told: u64 = 0
+    /// How the system was last told a field lies under the pointer.
+    pub over_field: mdow.mac.UnderPointer = mdow.mac.UnderPointer {}
     /// The Notion token, as it's typed in Settings.
     pub notion_token: kit.SecretInput = kit.SecretInput.empty()
     notion_revision: u64 = 0
@@ -364,10 +394,13 @@ pub struct App {
     /// The keyboard's ring is showing, for the page when a wheel changes nothing.
     pub focus_visible: bool = false
     pub window_width: f32 = 1.0e9
+    /// Pixels a point, or 0 until the window has said.
+    pub window_scale: f32 = 0.0
     pub window_height: f32 = 800.0
     pub controls: Controls = Controls {}
     next_id: u64 = 1
     reloads: Vec<Reload> = []
+    rescans: Vec<Rescan> = []
     watch_dirty: bool = true
     pub assets_dirty: bool = true
     /// The theme assets were last requested for.
@@ -457,6 +490,10 @@ pub fn App.document(s: App, id: u64) -> Option<view reader.LoadedDoc> from { s }
     if s.tabs[ti].panes[pi].doc is .Some(d) { .Some(d) } else { .None }
 }
 
+/// The document in front. A handler asks through this: with `mut s`, `s.here().doc is .Some(d)`
+/// binds a copy, and that of a long document takes longer than a frame.
+pub fn App.document_here(s: App) -> Option<view reader.LoadedDoc> from { s } { s.document(s.here().id) }
+
 /// The palette the window draws in: the settings', or the theme being tried on.
 pub fn App.palette(s: App, g: Shared) -> look.Palette {
     if s.themes is .Some(picker) { picker.palette(g, s.prefs) } else { g.worn(s.prefs) }
@@ -489,6 +526,9 @@ pub fn App.wheel_tells(s: App) -> bool { s.tips.pending() || s.focus_visible }
 pub fn App.dark(s: App, g: Shared) -> bool { s.palette(g).dark }
 
 pub fn App.sidebar_shown(s: App) -> bool { s.prefs.sidebar_open && !s.companion_hides_sidebar() }
+
+/// Whether the folder search is on screen.
+fn App.search_shown(s: App) -> bool { s.sidebar_shown() && s.themes.is_none() && s.prefs.sidebar_mode == .Search }
 
 /// Whether the companion is open in a window too narrow for the sidebar as well.
 pub fn App.companion_hides_sidebar(s: App) -> bool {
@@ -548,14 +588,19 @@ pub fn App.poll(mut s: App, mut g: Shared, now: f64, mut tx: Tx) -> bool needs {
         s.assets_palette = .Some(palette)
         s.assets_dirty = true
     }
-    if std.mem.replace(mut s.assets_dirty, false) { s.request_assets(g) }
+    let refit = s.media.refit(s.picture_fit())
+    if std.mem.replace(mut s.assets_dirty, false) || refit { s.request_assets(g) }
     // Another document in the pane, and nobody waits for the page any longer.
     if s.web.reveal is .Some(r) && !(s.document(r.pane) is .Some(d) && d.html && d.path == r.path) { s.web.reveal = .None }
     let changes = s.watcher.changes()
-    if !changes.is_empty() && s.handle_changes(changes, mut tx) { changed = true }
+    if !changes.is_empty() { s.handle_changes(changes, mut tx) }
+    if !s.rescans.is_empty() && s.rescan_changed(mut tx) { changed = true }
     if s.sync_notion(mut g, mut tx) { changed = true }
+    if s.watcher.missed() { s.look_again(mut tx); changed = true }
     if !s.reloads.is_empty() && s.reload_changed(mut g, mut tx) { changed = true }
-    if std.mem.replace(mut s.watch_dirty, false) { s.update_watches() }
+    let watch = std.mem.replace(mut s.watch_dirty, false)
+    if watch { s.update_watches() }
+    if watch || s.media.grown { s.let_pictures_go(watch) }
     if s.copied_code is .Some((_, until)) {
         if now >= until { s.copied_code = .None; changed = true } else { tx.wake_at(until) }
     }
@@ -567,6 +612,7 @@ pub fn App.poll(mut s: App, mut g: Shared, now: f64, mut tx: Tx) -> bool needs {
         if popup.menu.due() is .Some(due) { tx.wake_at(due.to_f64() / 1.0e9) }
         s.popup = .Some(move popup)
     }
+    if g.menu_bar { s.tell_mac(mut tx) }
     // A message waits for the window to be looked at.
     s.watched = s.focused || g.headless
     s.toasts.apply(.Page { visible: s.watched, now: nanoseconds(now) })
@@ -586,7 +632,7 @@ pub fn App.poll(mut s: App, mut g: Shared, now: f64, mut tx: Tx) -> bool needs {
     let split_until: Option<f64> = if s.gone_split is .Some(h) { .Some(h.until) } else { .None }
     if split_until is .Some(at) { if at <= now { s.gone_split = .None } else { tx.wake_at(at) } }
     if std.mem.replace(mut s.reveal_find, false) { s.reveal_match() }
-    if s.sync_derived(g, mut tx) { changed = true }
+    if s.sync_derived(mut g, mut tx) { changed = true }
     // The main window's tabs come back at the next launch.
     if s.key == mdow.windows.MAIN && !g.headless {
         let session = s.session()
@@ -603,6 +649,7 @@ pub fn App.poll(mut s: App, mut g: Shared, now: f64, mut tx: Tx) -> bool needs {
     let front = s.front()
     for p in mut s.tabs[front].panes { if rest_bar(mut p.list, now, mut tx) { changed = true } }
     if mdow.companion_view.rest_bars(mut s, now, mut tx) { changed = true }
+    if mdow.pages.poll_bars(g, mut s, now, mut tx) { changed = true }
     if s.picture_zoom.gliding() && s.picture_zoom.poll(nanoseconds(tx.now)) { changed = true }
     changed
 }
@@ -678,9 +725,20 @@ priv fn App.sync_notion(mut s: App, mut g: Shared, mut tx: Tx) -> bool needs { s
     true
 }
 
+/// After changes the watcher missed: scans the folders again, whether or not anything in them looks
+/// changed, and has the open documents checked. One that's as it was isn't loaded again.
+priv fn App.look_again(mut s: App, mut tx: Tx) needs { std.sys.Fs } {
+    // A scan is for every tab on its folder.
+    let seen = Set.new<str>()
+    for ti in 0..s.tabs.len() { if s.tabs[ti].folder.clone() is .Some(f) && seen.insert(f) { s.rescan_tab(ti) } }
+    let open: Vec<str> = []
+    for t in s.tabs { for p in t.panes { if p.path() is .Some(path) { open.push(path.to_owned()) } } }
+    s.handle_changes(open, mut tx)
+}
+
 /// Brings what follows the tabs and their documents up to date with them. Checking each frame
 /// costs a few comparisons, and catches every place the tabs and documents change.
-priv fn App.sync_derived(mut s: App, g: Shared, mut tx: Tx) -> bool needs { std.sys.Fs } {
+priv fn App.sync_derived(mut s: App, mut g: Shared, mut tx: Tx) -> bool needs { std.sys.Fs } {
     let changed = false
     // A tab that opens or comes forward scrolls into the tab strip's view.
     let front = s.front()
@@ -697,13 +755,17 @@ priv fn App.sync_derived(mut s: App, g: Shared, mut tx: Tx) -> bool needs { std.
     // The Files tree in front follows the filter and the document; the others catch up as they
     // come forward.
     if s.sync_files() { changed = true }
-    if mdow.sidebar.sync(g, mut s, mut tx) { changed = true }
+    if mdow.sidebar.sync(mut g, mut s, mut tx) { changed = true }
     let tab: view Tab = s.tabs[front]
-    if s.folder_search.poll(tab.folder, data.space.trim(s.search_query.text), g.headless, { =>
+    if !s.search_shown() { s.folder_search.poll_hidden(tab.folder) }
+    else if s.folder_search.poll(tab.folder, data.space.trim(s.search_query.text), g.headless, { =>
         let paths: Vec<str> = []
         if tab.scan is .Some(scan) { data.files.flatten_files(scan.tree, mut paths) }
         paths
     }) { changed = true }
+    let (spun, spins_at) = s.folder_search.poll_spinner(s.clock)
+    if spun { changed = true }
+    if spins_at is .Some(at) { tx.wake_at(at) }
     if s.sync_zoom() { changed = true }
     changed
 }
@@ -721,12 +783,17 @@ fn App.hold_place(mut s: App, id: u64) {
 priv fn sync_tree(mut t: Tab, filter: str) -> bool {
     let .Some(folder) = t.folder else { return false }
     let doc: Option<str> = if t.path() is .Some(path) { .Some(path.to_owned()) } else { .None }
-    t.files.sync(folder, filter, doc)
+    let old = !t.files.made()
+    if old && t.scan is .Some(scan) { t.files.make(scan.tree) }
+    t.files.sync(folder, filter, doc) || old
 }
 
 pub fn App.sync_files(mut s: App) -> bool {
     sync_tree(mut s.tabs[s.front()], s.files_filter.text)
 }
+
+/// The most pixels a picture in a document is drawn across: its column's, were the window all document.
+priv fn App.picture_fit(s: App) -> f32 { reader.column_width(s.prefs, s.window_width) * s.window_scale }
 
 pub fn App.request_assets(mut s: App, g: Shared) needs { std.sys.Fs } {
     let p = s.palette(g)
@@ -742,8 +809,8 @@ pub fn App.request_assets(mut s: App, g: Shared) needs { std.sys.Fs } {
     let keys = Set.new<str>()
     for w in wanted {
         match w {
-            // Not one still on its way from Notion.
-            .Image(src) => if !(src is .File(path) && g.notion.awaits(path)) { s.media.request_image(src) }
+            // Not one still on its way from Notion, nor any before it's known how large they're drawn.
+            .Image(src) => if s.media.fit > 0.0 && !(src is .File(path) && g.notion.awaits(path)) { s.media.request_image(src) }
             .Math(tex, size) => s.media.request_math(tex, p, size)
             .InlineMath(tex, size) => s.media.request_inline_math(tex, p, size)
         }
@@ -751,6 +818,20 @@ pub fn App.request_assets(mut s: App, g: Shared) needs { std.sys.Fs } {
         if s.media.before is .Some(before) { let _ = keys.insert(w.key(before)) }
     }
     s.media.retain(keys)
+}
+
+priv fn App.let_pictures_go(mut s: App, changed: bool) {
+    let st = s.read_style()
+    let tabs: view Vec<Tab> = s.tabs
+    s.media.let_go(changed) { =>
+        let wanted: Vec<reader.Wanted> = []
+        for t in tabs {
+            for pane in t.panes { if pane.doc is .Some(d) { for b in d.doc.blocks { reader.wanted(b, st, mut wanted) } } }
+        }
+        let keys = Set.new<str>()
+        for w in wanted { let _ = keys.insert(w.key(0)) }
+        keys
+    }
 }
 
 priv fn App.update_watches(mut s: App) needs { std.sys.Fs } {
@@ -770,32 +851,37 @@ priv fn App.update_watches(mut s: App) needs { std.sys.Fs } {
     s.watcher.set(move files, move dirs)
 }
 
-pub fn App.handle_changes(mut s: App, changes: [str], mut tx: Tx) -> bool needs { std.sys.Fs } {
-    let changed = false
+pub fn App.handle_changes(mut s: App, changes: [str], mut tx: Tx) needs { std.sys.Fs } {
+    let now = s.clock
     // Compare resolved paths: what the system reports may be through another name.
     let real: Vec<str> = []
     for c in changes { real.push(data.files.real(c)) }
-    let rescans: Vec<u64> = []
-    let front = s.front()
+    let stale: Vec<str> = []
+    let seen = Set.new<str>()
+    let front = s.tab().folder.clone()
     for ti in 0..s.tabs.len() {
         let tab: view Tab = s.tabs[ti]
         let .Some(folder) = tab.folder else { continue }
         let .Some(scan) = tab.scan else { continue }
+        // The tabs on a folder have the same scan of it.
+        if !seen.insert(folder.clone()) { continue }
         let base = data.files.real(folder.clone())
         // The scan lists paths under the folder as it was opened.
         let paths: Vec<str> = []
         for c in real {
             if data.files.strip_prefix(c, base) is .Some(rel) { paths.push("$folder/$rel") }
         }
-        if paths.any({ p => scan.changed_by(folder, p) }) { rescans.push(ti) }
+        if paths.any({ p => scan.changed_by(folder, p) }) { stale.push(folder.clone()) }
         // An edit leaves the listing as it was, but not what search finds.
-        else if ti == front && paths.any({ p => scan.lists_document(p) }) { s.folder_search.rescan() }
+        else if front == .Some(folder.clone()) && paths.any({ p => scan.lists_document(p) }) { s.folder_search.rescan() }
     }
-    for ti in rescans {
-        s.rescan_tab(ti)
-        changed = true
+    for folder in stale {
+        let i = s.rescans.find_index({ r => r.folder == folder }) ?? s.rescans.len()
+        if i == s.rescans.len() { s.rescans.push(Rescan { folder: folder.clone(), due: now, since: now }) }
+        s.rescans[i].due = settled(now, s.rescans[i].since)
+        tx.wake_at(s.rescans[i].due)
     }
-    if !s.prefs.reload_on_change { return changed }
+    if !s.prefs.reload_on_change { return }
     let open: Vec<str> = []
     for t in s.tabs {
         for p in t.panes {
@@ -806,16 +892,28 @@ pub fn App.handle_changes(mut s: App, changes: [str], mut tx: Tx) -> bool needs 
             if !open.contains(path) && real.any({ c => data.files.strip_prefix(at, c).is_some() }) { open.push(move path) }
         }
     }
-    let now = s.clock
     for path in open {
         let i = s.reloads.find_index({ r => r.path == path }) ?? s.reloads.len()
         if i == s.reloads.len() { s.reloads.push(Reload { path: path.clone(), due: now, since: now }) }
-        let latest = std.num.max(s.reloads[i].since + RELOAD_WAIT_MAX, now)
-        s.reloads[i].due = std.num.min(now + RELOAD_WAIT, latest)
+        s.reloads[i].due = settled(now, s.reloads[i].since)
         s.reloads[i].doubted = false
         tx.wake_at(s.reloads[i].due)
     }
-    if changed { s.refresh_find() }
+}
+
+/// Scans the folders whose changes have settled. Whether there were any.
+priv fn App.rescan_changed(mut s: App, mut tx: Tx) -> bool needs { std.sys.Fs } {
+    let changed = false
+    let rescans = std.mem.take(mut s.rescans)
+    for r in move rescans {
+        if s.clock < r.due {
+            tx.wake_at(r.due)
+            s.rescans.push(move r)
+        } else if s.tabs.find_index({ t => t.folder is .Some(f) && f == r.folder }) is .Some(ti) {
+            s.rescan_tab(ti)
+            changed = true
+        }
+    }
     changed
 }
 
@@ -868,10 +966,12 @@ priv fn App.reload_changed(mut s: App, mut g: Shared, mut tx: Tx) -> bool needs 
             if reload { s.web.reload.push(id) }
             if arrived && g.notion.page_id(r.path).is_some() {
                 s.prefs = g.prefs.update { mut p => p.note_recent(r.path) }
+                g.recents.note(r.path, .File)
                 s.watch_dirty = true
             }
         }
         s.assets_dirty = true
+        s.media.reread()
         changed = true
     }
     if changed {
@@ -881,17 +981,30 @@ priv fn App.reload_changed(mut s: App, mut g: Shared, mut tx: Tx) -> bool needs 
     changed
 }
 
-/// Scans tab `ti`'s folder again, keeping the Files tree's open folders, and searches it again.
+/// Scans tab `ti`'s folder again.
 fn App.rescan_tab(mut s: App, ti: u64) needs { std.sys.Fs } {
     let folder = s.tabs[ti].folder.clone()
     if folder is .Some(folder) {
-        let scan = data.files.scan_folder(folder)
-        s.tabs[ti].files.rescan(scan.tree)
-        s.tabs[ti].scan = .Some(move scan)
+        s.share_scan(folder, data.files.scan_folder(folder))
     }
-    s.folder_search.rescan()
     // New folders in it need watching.
     s.watch_dirty = true
+}
+
+/// Shows a new `scan` of `folder` in every tab on it, with the Files tree's open folders kept, and
+/// searches it again.
+fn App.share_scan(mut s: App, folder: str, move scan: data.files.Scan) {
+    // What waited for its files to settle is in it.
+    s.rescans.retain { r => r.folder != folder }
+    let on: Vec<u64> = [i for i in 0..s.tabs.len() if s.tabs[i].folder is .Some(f) && f == folder]
+    for i in on { s.tabs[i].files.forget() }
+    // A copy is of every name in the folder, so the last tab gets the scan itself.
+    if (try on.pop()).ok() is .Some(last) {
+        for i in on { s.tabs[i].scan = .Some(scan.clone()) }
+        s.tabs[last].scan = .Some(move scan)
+    }
+    let _ = s.sync_files()
+    s.folder_search.rescan()
 }
 
 /// The rows a frame drew. Whether what shows of them elsewhere changed: the outline's place.
@@ -970,6 +1083,19 @@ fn App.forget_memos(mut s: App) {
     ui.scope_memo_drop<reader.Msg>(std.mem.replace(mut s.doc_memo, 0u64))
 }
 
+/// Has the Mac open the menu a handler left, and show or hide a tooltip.
+priv fn App.tell_mac(mut s: App, mut tx: Tx) {
+    if s.popup.take() is .Some(popup) {
+        if !popup.asked { popup.asked = true; tx.push(.Mac(.Popup)) }
+        s.popup = .Some(move popup)
+    }
+    let tip = if s.tips.pending() { s.tips.target } else { 0 }
+    if tip != s.tip_told {
+        s.tip_told = tip
+        tx.push(.Mac(.Tip(if tip != 0 { s.tips.words() } else { "" })))
+    }
+}
+
 /// Back to one empty tab, as a closed window comes back.
 pub fn App.reset(mut s: App) {
     s.tabs = []
@@ -980,6 +1106,7 @@ pub fn App.reset(mut s: App) {
     s.quick_open = .None
     s.sheet = .None
     s.themes = .None
+    s.bars = Bars {}
     s.zoomed = .None
     s.popup = .None
     s.web.reveal = .None

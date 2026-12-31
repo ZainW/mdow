@@ -1,4 +1,5 @@
 User-agent: *
 Allow: /
+Disallow: /get/
 
 Sitemap: https://mdow.wania.app/sitemap.xml

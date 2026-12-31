@@ -7,6 +7,7 @@ use crate::media::Media;
 use crate::notion;
 use crate::prefs::{self, Appearance, Prefs, ReadingWidth, SidebarMode};
 use crate::reader::{self, Match};
+use crate::recents;
 use crate::sidebar::FilesTree;
 use crate::watch::Watcher;
 use crate::windows;
@@ -312,6 +313,8 @@ pub struct QuickOpen {
     pub notion_only: bool,
     /// Notion's titles as they were when the query last changed, so no result moves by itself.
     pub titles: Arc<notion::library::Library>,
+    /// What the results go by, so that a key finds the list that was drawn.
+    pub recents: Arc<recents::Known>,
     /// The query changed, and Notion hasn't been asked for it yet.
     asking: bool,
     ask_at: Option<f64>,
@@ -326,12 +329,17 @@ impl QuickOpen {
         query.focused = true;
         notion::list();
         let titles = notion::titles();
-        QuickOpen { query, selected: 0, notion_only, titles, asking: false, ask_at: None }
+        if !notion_only {
+            recents::look(&prefs::get().recents, recents::ALL);
+        }
+        let recents = recents::known();
+        QuickOpen { query, selected: 0, notion_only, titles, recents, asking: false, ask_at: None }
     }
 
     pub fn query_changed(&mut self) {
         self.selected = 0;
         self.titles = notion::titles();
+        self.recents = recents::known();
         self.ask_at = None;
         // Only a search of Notion's own goes to Notion: this one may be for a private file.
         self.asking = self.notion_only && notion::searchable(&self.query.text);
@@ -472,6 +480,8 @@ pub struct App {
     pub clock: f64,
     pub focused: bool,
     pub window_width: std::cell::Cell<f32>,
+    /// The display's pixels per point.
+    scale: f32,
     next_id: u64,
     reloads: Vec<Reload>,
     pub(crate) rescans: Vec<Rescan>,
@@ -481,10 +491,18 @@ pub struct App {
     assets_palette: Option<u32>,
     theme_revision: u64,
     assets_font: f32,
+    /// The most pixels pictures were last requested for.
+    assets_fit: f32,
     started: bool,
     frame_saved: bool,
     actions_done: usize,
     menu_recents: Vec<PathBuf>,
+    /// The recents shown in the page or the sidebar when the disk was last asked about them, and
+    /// whether this window was in front.
+    looked: Option<(bool, Vec<PathBuf>)>,
+    /// How many of them those show.
+    looked_for: usize,
+    recents_revision: u64,
     saved_session: Vec<PathBuf>,
 }
 
@@ -543,6 +561,7 @@ impl App {
             clock: 0.0,
             focused: false,
             window_width: std::cell::Cell::new(f32::INFINITY),
+            scale: 1.0,
             next_id: 1,
             reloads: Vec::new(),
             rescans: Vec::new(),
@@ -551,10 +570,14 @@ impl App {
             assets_palette: None,
             theme_revision: 0,
             assets_font: 0.0,
+            assets_fit: f32::INFINITY,
             started: false,
             frame_saved: false,
             actions_done: 0,
             menu_recents: Vec::new(),
+            looked: None,
+            looked_for: 0,
+            recents_revision: 0,
             saved_session: Vec::new(),
         };
         app.add_tab();
@@ -695,13 +718,13 @@ impl App {
             self.refresh_find();
             changed = true;
         }
+        changed |= self.sync_recents(tx);
         if self.prefs.font_size() != self.assets_font {
             self.assets_font = self.prefs.font_size();
             self.assets_dirty = true;
         }
-        if self.media.poll() {
-            changed = true;
-        }
+        let landed = self.media.poll();
+        changed |= landed;
         // A theme change (the setting, the system's, or `omarchy theme set`) redraws the window
         // and the diagrams and formulas in it.
         if crate::omarchy::revision() != self.theme_revision {
@@ -720,7 +743,9 @@ impl App {
             self.assets_palette = Some(palette);
             self.assets_dirty = true;
         }
-        if self.assets_dirty {
+        self.scale = tx.scale();
+        self.assets_dirty |= std::mem::take(&mut self.media.short);
+        if self.assets_dirty || self.assets_fit != self.picture_fit() {
             self.assets_dirty = false;
             self.request_assets();
         }
@@ -740,9 +765,15 @@ impl App {
         if !self.rescans.is_empty() && self.rescan_changed(tx) {
             changed = true;
         }
-        if self.watch_dirty {
-            self.watch_dirty = false;
+        let moved = std::mem::take(&mut self.watch_dirty);
+        if moved {
             self.update_watches();
+        }
+        if moved || landed {
+            self.let_pictures_go(moved);
+        }
+        if std::mem::take(&mut self.watcher.edited) {
+            self.folder_search.rescan();
         }
         changed |= self.copy.poll(now);
         if self.poll_toast(tx) {
@@ -776,6 +807,30 @@ impl App {
             changed = true;
         }
         changed
+    }
+
+    /// Asks what the recents are now as they come into view or change, and as the window comes
+    /// forward: files are deleted in other apps.
+    fn sync_recents(&mut self, tx: &mut Tx) -> bool {
+        let listed = self.sidebar_shown() && self.prefs.sidebar_mode == SidebarMode::Recents;
+        let shown = listed || self.tab().panes.iter().any(|p| p.doc.is_none());
+        let looked = self.looked.as_ref().map(|(front, paths)| (*front, &paths[..]));
+        let now =
+            (shown && self.panel.is_none()).then_some((self.focused, &self.prefs.recents[..]));
+        let enough = if listed { recents::ALL } else { crate::welcome::CARDS };
+        if looked != now || self.looked_for != enough {
+            self.looked = now.map(|(front, paths)| (front, paths.to_vec()));
+            self.looked_for = enough;
+            if let Some((_, paths)) = &self.looked {
+                recents::look(paths, enough);
+            }
+        }
+        let revision = recents::revision();
+        let news = std::mem::replace(&mut self.recents_revision, revision) != revision;
+        if news {
+            crate::quick_open::answered(self, tx);
+        }
+        news
     }
 
     /// Keeps the Notion pages in front current, and shows what was read of them.
@@ -896,7 +951,13 @@ impl App {
             }
             paths
         };
-        if self.folder_search.poll(tab.folder.as_deref(), paths, self.waker.clone()) {
+        // The theme picker takes the sidebar's place.
+        if !self.sidebar_shown()
+            || self.themes.is_some()
+            || self.prefs.sidebar_mode != SidebarMode::Search
+        {
+            self.folder_search.poll_hidden(tab.folder.as_deref());
+        } else if self.folder_search.poll(tab.folder.as_deref(), paths, self.waker.clone()) {
             changed = true;
         }
         if self.sync_web_views() {
@@ -949,6 +1010,12 @@ impl App {
         files.sync(folder, &self.files_filter.text, doc)
     }
 
+    /// The most pixels a picture in a document is drawn across: its column's, were the window all
+    /// document.
+    fn picture_fit(&self) -> f32 {
+        self.prefs.column_width(self.window_width.get()) * self.scale
+    }
+
     fn request_assets(&mut self) {
         use reader::blocks::Wanted;
         let (p, st) = (self.palette(), self.read_style());
@@ -962,8 +1029,19 @@ impl App {
                 }
             }
         }
+        let first = self.assets_fit.is_infinite();
+        self.assets_fit = self.picture_fit();
+        self.media.fit = self.assets_fit;
+        if first && cfg!(target_os = "linux") {
+            // Wayland tells a window its scale only once it has drawn, too late for the pictures
+            // it opens with, which would all be loaded twice.
+            let densest = rune::displays().iter().fold(self.scale, |s, d| s.max(d.scale as f32));
+            self.media.fit *= densest / self.scale;
+        }
         for w in &wanted {
             match w {
+                // The first frame hasn't said how wide the window is.
+                Wanted::Image(_) if self.assets_fit.is_infinite() => {}
                 // Still on its way from Notion.
                 Wanted::Image(doc::ImageSrc::File(path)) if notion::awaits(path) => {}
                 Wanted::Image(src) => self.media.request_image(src),
@@ -975,6 +1053,17 @@ impl App {
         let keys =
             palettes.into_iter().flatten().flat_map(|id| wanted.iter().map(move |w| w.key(id)));
         self.media.retain(&keys.collect());
+    }
+
+    fn let_pictures_go(&mut self, changed: bool) {
+        let st = self.read_style();
+        let docs = self.tabs.iter().flat_map(|t| &t.panes).filter_map(|p| p.doc.as_ref());
+        self.media.let_go(changed, || {
+            let mut shown = Vec::new();
+            docs.flat_map(|d| &d.doc.blocks)
+                .for_each(|b| reader::blocks::wanted(b, &st, &mut shown));
+            shown.iter().map(|w| w.key(0)).collect()
+        });
     }
 
     fn update_watches(&mut self) {
@@ -994,6 +1083,7 @@ impl App {
                 folders.extend(tab.folder.clone());
             } else if let Some(scan) = &tab.scan {
                 dirs.extend(scan.dirs.iter().cloned());
+                self.watcher.known.extend(scan.known());
             }
         }
         self.watcher.set(files, folders, dirs);
@@ -1233,6 +1323,7 @@ impl App {
             if self.zoomed.is_some_and(|z| !crate::zoom::shows(self, z)) {
                 self.zoomed = None;
             }
+            self.let_pictures_go(true);
             self.refresh_find();
             tx.set_title(self.window_title());
         }
@@ -1409,6 +1500,7 @@ impl App {
         self.find_origin = 0;
         if ok {
             self.prefs = prefs::update(|p| p.note_recent(&path));
+            recents::opened(&path);
         }
         self.assets_dirty = true;
         self.watch_dirty = true;
@@ -1729,6 +1821,7 @@ impl App {
             crate::webview::reload(&self.key, id);
         }
         self.assets_dirty = true;
+        self.let_pictures_go(true);
         self.refresh_find();
     }
 

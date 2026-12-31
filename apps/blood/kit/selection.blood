@@ -56,6 +56,8 @@ pub enum SelectionAct {
 /// The text selected, as copying gives it: empty for none. It is right from the frame after the
 /// selection last changed, and while a drag goes on it is what was selected before.
 pub fn Selection.text(s: kit.Selection) -> view str from { s } { s.text }
+/// Whether that is still to be read: the only time a list's texts are asked for.
+pub fn Selection.unread(s: kit.Selection) -> bool { !s.held && s.read != s.serial }
 /// The list the selected text is in and the name of the row it starts in.
 pub fn Selection.start(s: kit.Selection) -> Option<(u64, u32)> {
     if s.pane is .Some(pane) && s.row is .Some(row) { .Some((pane, row)) } else { .None }

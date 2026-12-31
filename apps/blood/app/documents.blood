@@ -9,7 +9,6 @@ pub fn App.add_tab(mut s: App) -> u64 {
     if s.active < s.tabs.len() {
         tab.folder = s.tabs[s.active].folder.clone()
         tab.scan = s.tabs[s.active].scan.clone()
-        if tab.scan is .Some(scan) { tab.files = mdow.sidebar.FilesTree.new(scan.tree) }
     }
     s.tabs.push(move tab)
     s.active = s.tabs.len() - 1
@@ -81,13 +80,14 @@ pub fn App.set_folder(mut s: App, mut g: Shared, folder: str) needs { std.sys.Fs
     let first = first_document(scan.tree, folder)
     let front = s.front()
     s.tabs[front].folder = .Some(folder.clone())
-    s.tabs[front].files = mdow.sidebar.FilesTree.new(scan.tree)
-    s.tabs[front].scan = .Some(move scan)
+    s.tabs[front].files = mdow.sidebar.FilesTree.empty()
+    s.share_scan(folder, move scan)
     s.prefs = g.prefs.update { mut p =>
         p.note_recent(folder)
         p.sidebar_open = true
         p.sidebar_mode = .Files
     }
+    g.recents.note(folder, .Folder)
     if s.here().doc.is_none() && first is .Some(first) {
         let id = s.here().id
         s.navigate(mut g, id, first)
@@ -151,7 +151,10 @@ priv fn App.navigate(mut s: App, mut g: Shared, id: u64, path: str) needs { std.
     s.tabs[ti].panes[pi].go(move loaded)
     s.tabs[ti].panes[pi].notion_title = g.notion.title(path)
     s.find_origin = 0
-    if ok { s.prefs = g.prefs.update { mut p => p.note_recent(path) } }
+    if ok {
+        s.prefs = g.prefs.update { mut p => p.note_recent(path) }
+        g.recents.note(path, .File)
+    }
     s.assets_dirty = true
     s.watch_dirty = true
     s.refresh_find()
@@ -300,7 +303,7 @@ pub fn App.can_go(s: App, forward: bool) -> bool {
 
 /// ↑ and ↓ in the document in front.
 pub fn App.scroll_document(mut s: App, by: f32) -> bool {
-    let .Some(d) = s.here().doc else { return false }
+    let .Some(d) = s.document_here() else { return false }
     if d.html || d.error.is_some() { return false }
     let id = s.here().id
     let moved = false
@@ -310,7 +313,7 @@ pub fn App.scroll_document(mut s: App, by: f32) -> bool {
 
 /// Does with the document in front what a key would do on it. Whether there's one.
 fn App.scroll_document_with(mut s: App, move act: kit.RowsAct) -> bool {
-    let .Some(d) = s.here().doc else { return false }
+    let .Some(d) = s.document_here() else { return false }
     if d.html || d.error.is_some() { return false }
     let id = s.here().id
     let held: Option<kit.RowsAct> = .Some(move act)

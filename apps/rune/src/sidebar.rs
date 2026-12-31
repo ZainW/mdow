@@ -508,8 +508,9 @@ fn recents(s: &App, p: &Palette, k: &rune_kit::Kit) -> El {
         return empty("Documents and folders you open appear here.", p);
     }
     let mut c = col().w_full().px(8.0).role("list").label("Recents").focus_group();
+    let known = crate::recents::known();
     for (i, path) in recents.iter().enumerate() {
-        let glyph = files::glyph(path);
+        let glyph = files::glyph(path, known.kind(path));
         let label = files::display_name(path);
         let detail = files::display_dir(path);
         let help = if crate::notion::page_id(path).is_some() {

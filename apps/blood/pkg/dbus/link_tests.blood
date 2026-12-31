@@ -203,10 +203,14 @@ priv fn talk(where: [Place], mut l: Link, mut c: Client, mut l2: Link, mut c2: C
 }
 
 test "two programs meet on a real bus" {
+    // A Mac has no `dbus-daemon`, and nothing there talks to one.
+    if !(std.os.target() is .Linux) { return }
     provide { System, Dial.Live, Kernel, std.os.Libc } { meet("unix:path=FOLDER/bus")? }
 }
 
 test "a real bus with a name only the kernel knows is reached" {
+    // A Mac has no `dbus-daemon`, and nothing there talks to one.
+    if !(std.os.target() is .Linux) { return }
     provide { System, Dial.Live, Kernel, std.os.Libc } { meet("unix:abstract=FOLDER/bus")? }
 }
 
