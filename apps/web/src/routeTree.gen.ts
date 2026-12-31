@@ -14,6 +14,7 @@ import { Route as ChangelogRouteImport } from './routes/changelog'
 import { Route as DownloadRouteImport } from './routes/download'
 import { Route as DocsIndexRouteImport } from './routes/docs/index'
 import { Route as DocsSplatRouteImport } from './routes/docs/$'
+import { Route as GetSystemRouteImport } from './routes/get/$system'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -40,12 +41,18 @@ const DocsSplatRoute = DocsSplatRouteImport.update({
   path: '/docs/$',
   getParentRoute: () => rootRouteImport,
 } as any)
+const GetSystemRoute = GetSystemRouteImport.update({
+  id: '/get/$system',
+  path: '/get/$system',
+  getParentRoute: () => rootRouteImport,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/changelog': typeof ChangelogRoute
   '/download': typeof DownloadRoute
   '/docs/$': typeof DocsSplatRoute
+  '/get/$system': typeof GetSystemRoute
   '/docs/': typeof DocsIndexRoute
 }
 export interface FileRoutesByTo {
@@ -53,6 +60,7 @@ export interface FileRoutesByTo {
   '/changelog': typeof ChangelogRoute
   '/download': typeof DownloadRoute
   '/docs/$': typeof DocsSplatRoute
+  '/get/$system': typeof GetSystemRoute
   '/docs': typeof DocsIndexRoute
 }
 export interface FileRoutesById {
@@ -61,14 +69,23 @@ export interface FileRoutesById {
   '/changelog': typeof ChangelogRoute
   '/download': typeof DownloadRoute
   '/docs/$': typeof DocsSplatRoute
+  '/get/$system': typeof GetSystemRoute
   '/docs/': typeof DocsIndexRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths: '/' | '/changelog' | '/download' | '/docs/$' | '/docs/'
+  fullPaths:
+    '/' | '/changelog' | '/download' | '/docs/$' | '/get/$system' | '/docs/'
   fileRoutesByTo: FileRoutesByTo
-  to: '/' | '/changelog' | '/download' | '/docs/$' | '/docs'
-  id: '__root__' | '/' | '/changelog' | '/download' | '/docs/$' | '/docs/'
+  to: '/' | '/changelog' | '/download' | '/docs/$' | '/get/$system' | '/docs'
+  id:
+    | '__root__'
+    | '/'
+    | '/changelog'
+    | '/download'
+    | '/docs/$'
+    | '/get/$system'
+    | '/docs/'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -76,6 +93,7 @@ export interface RootRouteChildren {
   ChangelogRoute: typeof ChangelogRoute
   DownloadRoute: typeof DownloadRoute
   DocsSplatRoute: typeof DocsSplatRoute
+  GetSystemRoute: typeof GetSystemRoute
   DocsIndexRoute: typeof DocsIndexRoute
 }
 
@@ -116,6 +134,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof DocsSplatRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/get/$system': {
+      id: '/get/$system'
+      path: '/get/$system'
+      fullPath: '/get/$system'
+      preLoaderRoute: typeof GetSystemRouteImport
+      parentRoute: typeof rootRouteImport
+    }
   }
 }
 
@@ -124,6 +149,7 @@ const rootRouteChildren: RootRouteChildren = {
   ChangelogRoute: ChangelogRoute,
   DownloadRoute: DownloadRoute,
   DocsSplatRoute: DocsSplatRoute,
+  GetSystemRoute: GetSystemRoute,
   DocsIndexRoute: DocsIndexRoute,
 }
 export const routeTree = rootRouteImport

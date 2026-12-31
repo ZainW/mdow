@@ -1,8 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { getReleases } from './changelog'
-import { latestRelease } from './latest-release'
+import { latestVersion } from './latest-release'
 
-const [newest, previous] = getReleases()
+/** Two of these came out within hours of each other. */
+const releases = [
+  { version: 'v1.16.3', date: '2026-10-23T15:43:32Z' },
+  { version: 'v1.16.2', date: '2026-10-23T13:57:54Z' },
+  { version: 'v1.16.1', date: '2026-10-20T02:45:26Z' },
+]
+vi.mock('./changelog', () => ({ getReleases: () => releases }))
 
 function githubAnswers(status: number, location?: string) {
   vi.stubGlobal('fetch', async () => {
@@ -12,7 +17,7 @@ function githubAnswers(status: number, location?: string) {
 
 const HOUR = 60 * 60 * 1000
 function hoursAfterNewest(hours: number) {
-  vi.useFakeTimers({ now: Date.parse(newest.date!) + hours * HOUR, toFake: ['Date'] })
+  vi.useFakeTimers({ now: Date.parse(releases[0].date) + hours * HOUR, toFake: ['Date'] })
 }
 
 afterEach(() => {
@@ -20,18 +25,10 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-describe('latestRelease', () => {
+describe('latestVersion', () => {
   it('offers the version GitHub has published, while a newer one is still building', async () => {
-    githubAnswers(302, `https://github.com/ZainW/mdow/releases/tag/${previous.version}`)
-    expect(await latestRelease()).toEqual({
-      release: { version: previous.version.slice(1), date: previous.date },
-      confirmed: true,
-    })
-  })
-
-  it('has no date for a version the changelog doesn’t list', async () => {
-    githubAnswers(302, 'https://github.com/ZainW/mdow/releases/tag/v99.0.0')
-    expect((await latestRelease()).release).toEqual({ version: '99.0.0', date: null })
+    githubAnswers(302, 'https://github.com/ZainW/mdow/releases/tag/v1.16.2')
+    expect(await latestVersion()).toBe('1.16.2')
   })
 
   it.each([
@@ -47,14 +44,14 @@ describe('latestRelease', () => {
   ])('still offers the changelog’s newest version when GitHub %s', async (_, github) => {
     hoursAfterNewest(24)
     github()
-    expect(await latestRelease()).toEqual({
-      release: { version: newest.version.slice(1), date: newest.date },
-      confirmed: false,
-    })
+    expect(await latestVersion()).toBe('1.16.3')
   })
-  it('offers the version before when GitHub doesn’t answer and the newest may still be building', async () => {
-    hoursAfterNewest(0.25)
+
+  it('offers the newest that has had time to build when GitHub doesn’t answer', async () => {
     githubAnswers(429)
-    expect((await latestRelease()).release.version).toBe(previous.version.slice(1))
+    hoursAfterNewest(0.25)
+    expect(await latestVersion()).toBe('1.16.1')
+    hoursAfterNewest(2.9)
+    expect(await latestVersion()).toBe('1.16.2')
   })
 })
