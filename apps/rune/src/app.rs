@@ -694,7 +694,11 @@ impl App {
             self.assets_dirty = false;
             self.request_assets();
         }
-        let changes = self.watcher.changes();
+        let mut changes = self.watcher.changes();
+        if std::mem::take(&mut self.watcher.missed) {
+            changes.extend(self.look_again());
+            changed = true;
+        }
         if !changes.is_empty() && self.handle_changes(&changes, tx) {
             changed = true;
         }
@@ -710,6 +714,9 @@ impl App {
         }
         if moved || landed {
             self.let_pictures_go(moved);
+        }
+        if std::mem::take(&mut self.watcher.edited) {
+            self.folder_search.rescan();
         }
         changed |= self.copy.poll(now);
         if self.poll_toast(tx) {
@@ -1016,9 +1023,20 @@ impl App {
                 folders.extend(tab.folder.clone());
             } else if let Some(scan) = &tab.scan {
                 dirs.extend(scan.dirs.iter().cloned());
+                self.watcher.known.extend(scan.known());
             }
         }
         self.watcher.set(files, folders, dirs);
+    }
+
+    /// After changes the watcher missed: reads the folders again, and gives every open document as
+    /// changed. One that's as it was isn't loaded again.
+    fn look_again(&mut self) -> Vec<PathBuf> {
+        for ti in 0..self.tabs.len() {
+            self.rescan_tab(ti);
+        }
+        let panes = self.tabs.iter().flat_map(|t| &t.panes);
+        panes.filter_map(|p| p.path().map(Path::to_path_buf)).collect()
     }
 
     pub(crate) fn handle_changes(&mut self, changes: &[PathBuf], tx: &mut Tx) -> bool {
