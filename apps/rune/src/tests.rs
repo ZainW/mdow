@@ -3441,6 +3441,27 @@ impl HeldReads {
     }
 }
 
+#[test]
+fn a_match_in_a_document_thats_still_being_read_opens_at_once() {
+    let dir = fixture();
+    let paths = session_docs(&dir, 3);
+    std::fs::write(&paths[1], "Needle.\n\nNeedle.\n\nNeedle.\n").unwrap();
+    let mut rt = restored(&paths);
+    let _reads = HeldReads::hold(&mut rt);
+    rt.update(|s, tx| {
+        s.run(Cmd::SelectTab(1), tx);
+        s.set_folder(&dir);
+        s.run(Cmd::FindInFolder, tx);
+        s.folder_search.query.replace_text("needle");
+    });
+    finish_search(&mut rt);
+    assert_eq!(opening(&rt), 2);
+    rt.update(|s, tx| crate::folder_search::open_hit(s, &paths[1], 2, false, tx));
+    let find = rt.state.find.as_ref().unwrap();
+    assert_eq!((find.matches.len(), find.current, opening(&rt)), (3, Some(2), 1));
+    assert!(rt.state.tab().pane().back.is_empty(), "it was here already");
+}
+
 /// Stands in for a share that stops answering, in the app's own reading: the thread is held up
 /// for good after its first document, and what's asked for since never comes.
 #[test]

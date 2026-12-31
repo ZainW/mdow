@@ -733,8 +733,8 @@ impl App {
             if doc.error.is_none() {
                 recents::opened(&path);
             }
-            self.give_to_waiting(&doc);
-            if self.files_changed {
+            let shown = self.give_to_waiting(&doc);
+            if shown && self.files_changed {
                 let now = self.clock;
                 self.reloads.push(Reload {
                     path: path.clone(),
@@ -756,14 +756,17 @@ impl App {
         shows
     }
 
-    /// Shows `doc` in the panes that wait for it.
-    fn give_to_waiting(&mut self, doc: &LoadedDoc) {
+    /// Shows `doc` in the panes that wait for it. Returns whether there are any.
+    fn give_to_waiting(&mut self, doc: &LoadedDoc) -> bool {
+        let mut shown = false;
         for pane in self.tabs.iter_mut().flat_map(|t| &mut t.panes) {
             if pane.opening() && pane.path() == Some(&doc.path) {
                 self.next_id += 1;
                 pane.doc = Some(LoadedDoc { version: self.next_id, ..doc.clone() });
+                shown = true;
             }
         }
+        shown
     }
 
     /// Document `path`: from the disk, unless a thread is still to read it, maybe from one that
@@ -1704,10 +1707,11 @@ impl App {
         let path = files::normalize(path);
         let version = self.id();
         let Some(pane) = self.pane_mut(id) else { return };
-        if pane.path() == Some(path.as_path()) {
+        let here = pane.path() == Some(path.as_path());
+        if here && !pane.opening() {
             return;
         }
-        if let Some(d) = &pane.doc {
+        if let Some(d) = pane.doc.as_ref().filter(|_| !here) {
             pane.back.push(Location { path: d.path.clone(), row: pane.visible.start, offset: 0.0 });
             pane.forward.clear();
         }
@@ -1724,7 +1728,9 @@ impl App {
             self.give_to_waiting(&doc);
         }
         if ok {
-            self.prefs = prefs::update(|p| p.note_recent(&path));
+            if !here {
+                self.prefs = prefs::update(|p| p.note_recent(&path));
+            }
             recents::opened(&path);
         }
         self.retry_pictures(id);
