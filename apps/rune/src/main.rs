@@ -80,19 +80,14 @@ static THEME: LazyLock<()> = LazyLock::new(omarchy::start);
 
 fn init_main() -> App {
     let cwd = std::env::current_dir().unwrap_or_default();
-    let mut paths = paths_in(rune::extra_args(), &cwd);
-    if paths.is_empty() && !rune::is_headless() && platform::keeps_windows() {
+    let paths = paths_in(rune::extra_args(), &cwd);
+    let main = windows::MAIN.to_string();
+    let app = if paths.is_empty() && !rune::is_headless() && platform::keeps_windows() {
         // Reopen last session's tabs, when "Close windows when quitting an application" is off.
-        paths = prefs::get()
-            .session
-            .into_iter()
-            .next()
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|p| p.exists())
-            .collect();
-    }
-    let app = App::new(windows::MAIN.to_string(), paths);
+        App::restore(main, prefs::get().session.into_iter().next().unwrap_or_default())
+    } else {
+        App::new(main, paths)
+    };
     #[cfg(target_os = "linux")]
     if !rune::is_headless() {
         warm_layout();
@@ -371,7 +366,10 @@ fn main() {
     } else {
         rune::prewarm_gpu();
     }
-    rune::fast_exit(companion::stop_server);
+    rune::fast_exit(|| {
+        companion::stop_server();
+        notion::finish_deleting();
+    });
     let app = ui::draw_menus(rune::App::new(spec(init_main)))
         .on_window(|w| webview::attach(windows::MAIN, w))
         .on_open_files(|_, paths, _| open_from_outside(paths.to_vec()))

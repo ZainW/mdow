@@ -363,7 +363,8 @@ pub fn document(s: &App, pane_id: u64, doc: &LoadedDoc, width: f32, p: &Palette)
 }
 
 pub fn error(kind: crate::files::ErrorKind, path: &std::path::Path, pane: u64, p: &Palette) -> El {
-    if let Some(id) = crate::notion::page_id(path) {
+    let opening = kind == crate::files::ErrorKind::Opening;
+    if let Some(id) = crate::notion::page_id(path).filter(|_| !opening) {
         return unread(&id, &crate::files::display_name(path), pane, p);
     }
     let sep = std::path::MAIN_SEPARATOR_STR;
@@ -406,15 +407,15 @@ pub fn error(kind: crate::files::ErrorKind, path: &std::path::Path, pane: u64, p
                     .min_w(0.0),
             ),
         )
-        .child(
+        .children((!opening).then(|| {
             rune_kit::Button::new("Try Again")
                 .on_press(move |s: &mut App| {
                     crate::windows::send(&s.key, crate::app::Cmd::ReloadPane(pane))
                 })
                 .build(&p.kit())
                 .key("error-retry")
-                .mt(8.0),
-        )
+                .mt(8.0)
+        }))
 }
 
 /// A Notion page that isn't saved here: on its way, or why it isn't.
