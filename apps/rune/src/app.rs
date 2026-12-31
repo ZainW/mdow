@@ -1554,10 +1554,18 @@ impl App {
             if stale.is_empty() {
                 continue;
             }
+            let shown = stale.iter().filter_map(|id| self.pane(*id)?.doc.as_ref());
+            let shown = shown.map(|d| d.len).max();
+            // Its length tells that already: a long one isn't read only to wait.
+            if now < r.due && !r.doubted && stamp.1 > 0 && shown > Some(stamp.1) {
+                r.doubted = true;
+                tx.wake_at(r.due);
+                self.reloads.push(r);
+                continue;
+            }
             let text = files::read_document(&r.path);
             let len = text.as_ref().map_or(0, |text| text.len() as u64);
-            let shown = stale.iter().filter_map(|id| self.pane(*id)?.doc.as_ref());
-            let shorter = shown.map(|d| d.len).max() > Some(len);
+            let shorter = shown > Some(len);
             if shorter && !r.doubted && (len == 0 || now < r.due) {
                 r.doubted = true;
                 if len == 0 {

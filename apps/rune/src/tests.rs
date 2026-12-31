@@ -4069,6 +4069,20 @@ impl Behind {
     }
 }
 
+/// Runs frames until every document that's here is up to date: one rests a second at most after a
+/// reload, and one that's gone shows for a moment longer. Another may land in the last of them.
+fn catch_up(rt: &mut Runtime<App>) {
+    loop {
+        let before = opening(rt);
+        for _ in 0..5 {
+            rt.frame(0.4);
+        }
+        if opening(rt) == before {
+            return;
+        }
+    }
+}
+
 /// The first row on the page in front, and how far below the page's top it starts. How far the page
 /// is scrolled says less: rows above that were never drawn count towards it with a guessed height.
 fn top_row(rt: &Runtime<App>) -> (u32, f32) {
@@ -4221,10 +4235,7 @@ fn random_session(seed: u64, steps: usize, behind: bool) -> (Vec<Vec<Page>>, Vec
             reads.give_back(rt);
         }
         wait_for_documents(rt, false);
-        // And one that has changed is up to date: a page that's gone shows for a moment longer.
-        for _ in 0..4 {
-            rt.frame(0.2);
-        }
+        catch_up(rt);
     };
 
     for _ in 0..steps {
@@ -4339,9 +4350,7 @@ fn random_session(seed: u64, steps: usize, behind: bool) -> (Vec<Vec<Page>>, Vec
                     rt.update(|s, tx| {
                         s.handle_changes(&[doc], tx);
                     });
-                    for _ in 0..5 {
-                        rt.frame(0.2);
-                    }
+                    catch_up(&mut rt);
                     seen.push(pages(&rt, dir));
                 }
             }
@@ -4378,10 +4387,7 @@ fn random_session(seed: u64, steps: usize, behind: bool) -> (Vec<Vec<Page>>, Vec
             rt.frame([0.0, 1.0 / 60.0, 0.12, 0.4][i % 4]);
         }
         if i % 3 == 0 {
-            // What has changed is looked at within a second.
-            for _ in 0..5 {
-                rt.frame(0.2);
-            }
+            catch_up(&mut rt);
             seen.push(pages(&rt, dir));
         }
     }
@@ -4391,10 +4397,7 @@ fn random_session(seed: u64, steps: usize, behind: bool) -> (Vec<Vec<Page>>, Vec
     }
     there(&mut rt, &mut away);
     wait_for_documents(&mut rt, true);
-    // Changes are looked at again after a while.
-    for _ in 0..10 {
-        rt.frame(0.2);
-    }
+    catch_up(&mut rt);
     (seen, found_in(&mut rt, dir, &been_gone))
 }
 
