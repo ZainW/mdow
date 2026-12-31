@@ -1699,14 +1699,17 @@ mod tests {
             stream.write_all(&[head.as_bytes(), &photo].concat()).is_ok()
         });
         let drawings = stalling();
-        let mut media = started(SILENCE, Duration::from_millis(20));
+        // Long enough for a busy machine to answer in, and waited out twice below.
+        let patience = Duration::from_millis(500);
+        let mut media = started(SILENCE, patience);
         let drawing = media.drawing.clone();
         let mut places: Vec<_> = (0..DRAWN_AT_ONCE).map(|_| drawing.place()).collect();
         let (drawn, seen): (Vec<_>, Vec<_>) =
             (0..20).map(|i| (drawings.picture(i), photos.picture(i))).unzip();
         drawn.iter().chain(&seen).for_each(|src| media.request_image(src));
         until(&mut media, "the photos come", |m| seen.iter().all(|src| here(m, src)));
-        for _ in 0..50 {
+        let began = Instant::now();
+        while began.elapsed() < 2 * patience {
             std::thread::sleep(Duration::from_millis(5));
             media.poll();
         }
