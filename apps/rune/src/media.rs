@@ -12,7 +12,7 @@ use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::io::Read;
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use ureq::http::Uri;
 
@@ -36,6 +36,9 @@ const PATIENCE: Duration = Duration::from_secs(3);
 /// so that a struggling one isn't asked for ever more and leaves room for the others.
 const HOST_THREADS: usize = 12;
 const REMOTE_THREADS: usize = 32;
+/// Remote pictures drawn at once, each on the thread that fetched it: an SVG takes its pixels'
+/// memory twice over until it's done.
+const DRAWN_AT_ONCE: usize = 4;
 
 #[derive(Clone)]
 pub enum Asset {
@@ -168,6 +171,31 @@ struct Remote {
     start: fn(Job) -> std::io::Result<()>,
 }
 
+/// How many remote pictures are being drawn.
+#[derive(Default)]
+struct Drawing {
+    now: Mutex<usize>,
+    done: Condvar,
+}
+
+/// One of the `DRAWN_AT_ONCE`, until it's dropped, by a panic too.
+struct Place<'a>(&'a Drawing);
+
+impl Drawing {
+    fn place(&self) -> Place<'_> {
+        let now = self.now.lock().unwrap();
+        *self.done.wait_while(now, |now| *now >= DRAWN_AT_ONCE).unwrap() += 1;
+        Place(self)
+    }
+}
+
+impl Drop for Place<'_> {
+    fn drop(&mut self) {
+        *self.0.now.lock().unwrap() -= 1;
+        self.0.done.notify_one();
+    }
+}
+
 fn start_thread(work: Job) -> std::io::Result<()> {
     std::thread::Builder::new().name("mdow-remote".into()).spawn(work).map(drop)
 }
@@ -222,6 +250,7 @@ pub struct Media {
     rx: Receiver<Done>,
     local: Pool,
     remote: Remote,
+    drawing: Arc<Drawing>,
     /// Fetches every remote picture, so that those from one server share its connections.
     agent: ureq::Agent,
     /// The servers that answered the last time one of their pictures was settled.
@@ -254,6 +283,7 @@ impl Default for Media {
             rx,
             local: Pool::new(std::thread::available_parallelism().map_or(2, |n| n.get().min(4))),
             remote: Remote { queue: Arc::default(), patience: PATIENCE, start: start_thread },
+            drawing: Default::default(),
             agent: agent(SILENCE),
             answering: Default::default(),
             unanswered: HashMap::new(),
@@ -459,7 +489,7 @@ impl Media {
             }
             ImageSrc::Remote(url) => {
                 let (agent, server, of) = (self.agent.clone(), server(&url), key.clone());
-                let answering = self.answering.clone();
+                let (answering, drawing) = (self.answering.clone(), self.drawing.clone());
                 let heard = Arc::new(Mutex::new(Instant::now()));
                 let last = heard.clone();
                 let job = self.job(move || {
@@ -472,7 +502,14 @@ impl Media {
                     _ = if none { answering.remove(&server) } else { answering.insert(server) };
                     drop(answering);
                     match got {
-                        Ok(bytes) => decode(key, bytes, None),
+                        Ok(bytes) => {
+                            let _place = looks_svg(&bytes).then(|| {
+                                // Its server isn't silent: no other is fetched in its stead.
+                                *last.lock().unwrap() = Instant::now() + FETCH_TIMEOUT;
+                                drawing.place()
+                            });
+                            decode(key, bytes, None)
+                        }
                         Err(e) if none => Done::Unanswered(key, server, e.to_string()),
                         Err(e) => Done::Failed(key, e.to_string()),
                     }
@@ -866,6 +903,49 @@ mod tests {
         until(&mut media, "the others are asked", |_| asked() >= REMOTE_THREADS);
         settle(&mut media);
         assert_eq!(asked(), REMOTE_THREADS);
+    }
+
+    #[test]
+    fn a_few_are_drawn_at_once_and_photos_do_not_wait_for_them() {
+        let photo = rune::encode_png_rgba8(2, 2, &[200; 16]).unwrap();
+        let photos = Server::new(move |_, _, stream| {
+            use std::io::Write;
+            let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", photo.len());
+            stream.write_all(&[head.as_bytes(), &photo].concat()).is_ok()
+        });
+        let drawings = stalling();
+        let mut media = started(SILENCE, Duration::from_millis(20));
+        let drawing = media.drawing.clone();
+        let mut places: Vec<_> = (0..DRAWN_AT_ONCE).map(|_| drawing.place()).collect();
+        let (drawn, seen): (Vec<_>, Vec<_>) =
+            (0..20).map(|i| (drawings.picture(i), photos.picture(i))).unzip();
+        drawn.iter().chain(&seen).for_each(|src| media.request_image(src));
+        until(&mut media, "the photos come", |m| seen.iter().all(|src| here(m, src)));
+        for _ in 0..50 {
+            std::thread::sleep(Duration::from_millis(5));
+            media.poll();
+        }
+        assert!(!drawn.iter().any(|src| here(&media, src)));
+        assert_eq!(drawings.asked(), PER_HOST, "no more are fetched to wait beside them");
+        places.truncate(1);
+        until(&mut media, "the drawings come", |m| drawn.iter().all(|src| here(m, src)));
+    }
+
+    #[test]
+    fn a_drawing_that_panics_leaves_its_place_to_the_next() {
+        let server = stalling();
+        let mut media = started(SILENCE, SILENCE);
+        let drawing = media.drawing.clone();
+        for _ in 0..DRAWN_AT_ONCE {
+            let drawn = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _place = drawing.place();
+                panic!("while it's drawn");
+            }));
+            assert!(drawn.is_err());
+        }
+        let picture = server.picture(0);
+        media.request_image(&picture);
+        until(&mut media, "it comes", |m| here(m, &picture));
     }
 
     #[test]
